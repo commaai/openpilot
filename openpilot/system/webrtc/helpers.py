@@ -13,6 +13,8 @@ class StreamRequestBody:
   bridge_services_in: list[str] = field(default_factory=list)
   bridge_services_out: list[str] = field(default_factory=list)
   raw: bool = False  # bridge services as raw capnp bytes instead of JSON
+  services: list[str] = field(default_factory=list)  # sent as logged, a capnp Event per message on the "cereal" channel
+  files: bool = False  # the "files" channel: the log root, read-only (device/files.py)
 
 
 def post_stream_request(body: StreamRequestBody) -> dict:

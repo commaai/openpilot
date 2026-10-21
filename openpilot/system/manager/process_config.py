@@ -119,7 +119,7 @@ procs = [
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),
 
   # debug procs
-  PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),
+  PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(only_offroad, notcar)),  # a livestream only starts offroad
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 ]
 

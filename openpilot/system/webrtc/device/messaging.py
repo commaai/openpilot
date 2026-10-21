@@ -102,3 +102,19 @@ class DynamicPubMaster(messaging.PubMaster):
       for service in services:
         if service not in self.sock:
           self.sock[service] = messaging.pub_sock(service)
+
+
+class CerealEventChannel:
+  """the "cereal" data channel: each message of services as it's logged, one capnp Event per message. While the
+  channel's backed up (a send that had to queue), the rest of that poll's messages are dropped"""
+  def __init__(self, channel, services: list[str]):
+    self.channel = channel
+    self.socks = [messaging.sub_sock(s) for s in services]
+
+  async def run(self):
+    while True:
+      sending = self.channel.is_open()
+      for sock in self.socks:
+        while (dat := sock.receive(non_blocking=True)) is not None:
+          sending = sending and self.channel.send(dat)
+      await asyncio.sleep(0.01)

@@ -15,14 +15,17 @@ from urllib.parse import urlparse, parse_qs
 from typing import Any
 
 from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
-from openpilot.system.webrtc.device.messaging import CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
+from openpilot.system.webrtc.device.files import FilesChannel
+from openpilot.system.webrtc.device.messaging import CerealEventChannel, CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
 from openpilot.system.webrtc.helpers import StreamRequestBody
 from openpilot.system.webrtc.schema import generate_field
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.cereal import messaging, log
+from openpilot.cereal.services import SERVICE_LIST
 
 SESSION_TIMEOUT_SECONDS = 300
+MAX_DATA_SESSIONS = 4  # sessions without video (files, services) at once; more replace the oldest
 
 
 # ice candidate parser for logging
@@ -63,7 +66,20 @@ class StreamSession:
       self.video_tracks.append(track)
       builder.add_video_stream(camera, track)
     self.stream = builder.stream()
-    self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
+    # with no video, a session takes nothing another one needs: any number of them, and a stream, can run at once
+    self.video = bool(self.video_tracks)
+    self.bitrate_controller: LivestreamBitrateController | None = None
+    if self.video:
+      self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
+
+    # the browser's "files" and "cereal" channels beside teleoprtc's "data"
+    self.loop = asyncio.get_running_loop()
+    self.services = [s for s in body.services if s in SERVICE_LIST]
+    self.files_enabled = body.files
+    self.channels: list = []
+    self.files: FilesChannel | None = None
+    self.cereal: CerealEventChannel | None = None
+    self.stream.peer_connection.on_data_channel(self.on_data_channel)
 
     # start proxies
     self.raw = body.raw
@@ -84,9 +100,28 @@ class StreamSession:
     # logger
     self.logger = logging.getLogger("webrtcd")
     cloudlog.warning(
-      "New stream session (%s), video cameras %s, video enabled %s, incoming services %s, outgoing services %s, raw %s",
+      "New stream session (%s), video cameras %s, video enabled %s, incoming services %s, outgoing services %s, raw %s, services %s, files %s",
       self.identifier, [t.id for t in self.video_tracks], body.enabled, body.bridge_services_in, body.bridge_services_out, body.raw,
+      self.services, body.files,
     )
+
+  # called on libdatachannel's thread
+  def on_data_channel(self, channel):
+    if channel.label() in ("files", "cereal"):
+      self.loop.call_soon_threadsafe(self.add_channel, channel)
+    else:
+      self.stream._on_incoming_datachannel(channel)
+
+  def add_channel(self, channel):
+    if self._cleanup_done:
+      self.stream._retained_messaging_channels.append(channel)  # see post_run_cleanup
+      return
+    self.channels.append(channel)
+    if channel.label() == "files" and self.files_enabled and self.files is None:
+      self.files = FilesChannel(channel, self.loop)
+    elif channel.label() == "cereal" and self.services and self.cereal is None:
+      self.cereal = CerealEventChannel(channel, self.services)
+      self.background_tasks.append(asyncio.create_task(self.cereal.run()))
 
   def start(self):
     self.run_task = asyncio.create_task(self.run())
@@ -151,7 +186,7 @@ class StreamSession:
 
   async def run_normal_session(self):
     try:
-      await asyncio.wait_for(self.stream.wait_for_disconnection(), timeout=SESSION_TIMEOUT_SECONDS)
+      await asyncio.wait_for(self.stream.wait_for_disconnection(), timeout=SESSION_TIMEOUT_SECONDS if self.video else None)
     except TimeoutError:
       self.logger.warning("Stream session (%s) timed out after %d s", self.identifier, SESSION_TIMEOUT_SECONDS)
       try:
@@ -164,7 +199,7 @@ class StreamSession:
 
   async def run(self):
     try:
-      if self.video_enabled:
+      if self.video and self.video_enabled:
         self.params.put("LivestreamRequestKeyframe", True)
 
       # avoid datachannel race by adding messange_handler immediately
@@ -201,11 +236,17 @@ class StreamSession:
       if self._cleanup_done:
         return
       self._cleanup_done = True
-      self.params.put("LivestreamRequestKeyframe", False)
+      if self.video:
+        self.params.put("LivestreamRequestKeyframe", False)
       for task in self.background_tasks:
         task.cancel()
       await asyncio.gather(*self.background_tasks, return_exceptions=True)
       self.background_tasks.clear()
+      if self.files is not None:
+        self.files.stop()
+      # as teleoprtc keeps its "data" channel: freeing a channel's wrapper as it closes can deadlock
+      self.stream._retained_messaging_channels.extend(self.channels)
+      self.channels.clear()
       for track in self.video_tracks:
         track.stop()
       self.video_tracks.clear()
@@ -224,7 +265,7 @@ def schedule_teardown(state: ServerState):
     state.teardown.cancel()
 
   def clear():
-    if not state.streams:
+    if not any(s.video for s in state.streams.values()):
       Params().put_bool("IsLiveStreaming", False)
 
   # if nothing connects for 5 seconds, tear down livestreaming processes
@@ -247,12 +288,19 @@ async def handle_get_stream(state: ServerState, raw_body: bytes, content_type: s
   body = StreamRequestBody(**json.loads(raw_body))
 
   async with state.stream_lock:
-    # don't remove existing connection on prewarm request
-    enabled = any(s.run_task and not s.run_task.done() and s.video_enabled for s in stream_dict.values())
-    if enabled and not body.enabled:
-      return _json_response({"error": "busy", "message": "someone else is connected."})
+    if body.cameras:
+      # don't remove existing connection on prewarm request
+      enabled = any(s.video and s.run_task and not s.run_task.done() and s.video_enabled for s in stream_dict.values())
+      if enabled and not body.enabled:
+        return _json_response({"error": "busy", "message": "someone else is connected."})
+      replaced = [sid for sid, s in stream_dict.items() if s.video]
+    else:
+      data_sessions = [sid for sid, s in stream_dict.items() if not s.video]
+      replaced = data_sessions[:max(0, len(data_sessions) - MAX_DATA_SESSIONS + 1)]
 
-    for sid, s in list(stream_dict.items()):
+    for sid in replaced:
+      if (s := stream_dict.get(sid)) is None:
+        continue
       if s.run_task and not s.run_task.done():
         try:
           ch = s.stream.get_messaging_channel()

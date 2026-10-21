@@ -801,11 +801,17 @@ def getNetworkMetered() -> bool:
   return HARDWARE.get_network_metered(network_type)
 
 
-@dispatcher.add_method(sdp=regex(r'[\x20-\x7e\r\n]*'), enabled=boolean)
-def startStream(sdp: str, enabled: bool) -> dict:
+@dispatcher.add_method(sdp=regex(r'[\x20-\x7e\r\n]*'), enabled=boolean,
+                       services=either(one_of(None), list_of(one_of(*SERVICE_LIST))),
+                       cameras=either(one_of(None), list_of(one_of("road", "wideRoad", "driver"))), files=boolean)
+def startStream(sdp: str, enabled: bool, services: list[str] | None = None, cameras: list[str] | None = None, files: bool = False) -> dict:
+  """a WebRTC session with webrtcd. Asked for nothing more, it's the wide road camera with carState and deviceState as JSON;
+  else the cameras asked for, the services as logged on a "cereal" channel, and with files, the log root on a "files" one"""
   from openpilot.system.webrtc.helpers import StreamRequestBody, post_stream_request, wait_for_webrtcd
   params = Params()
   bridge_services_in = []
+  stock = services is None and cameras is None and not files
+  cameras = ["wideRoad"] if stock else list(cameras or [])
 
   # stale car params case taken care of by webrtcd being shut off on ignition
   cp_bytes = params.get("CarParamsPersistent")
@@ -815,9 +821,10 @@ def startStream(sdp: str, enabled: bool) -> dict:
         bridge_services_in.append("testJoystick")
 
   if params.get_bool("IsOffroad"):
-    # manager owns camerad/stream_encoderd/webrtcd; flip the param and let it bring them up.
-    # webrtcd clears IsLiveStreaming when the session ends
-    params.put_bool("IsLiveStreaming", True)
+    # manager owns camerad/stream_encoderd/webrtcd; flip the param and let it bring them up (webrtcd alone runs
+    # whenever offroad). webrtcd clears IsLiveStreaming when the session ends
+    if cameras:
+      params.put_bool("IsLiveStreaming", True)
     # wait for webrtcd end points to wake up
     try:
       wait_for_webrtcd()
@@ -825,7 +832,8 @@ def startStream(sdp: str, enabled: bool) -> dict:
       cloudlog.event("athena.startStream.webrtcd_offroad_start_timeout", error=True)
       raise
 
-  return post_stream_request(StreamRequestBody(sdp, ["wideRoad"], enabled, bridge_services_in, ["carState", "deviceState"]))
+  return post_stream_request(StreamRequestBody(sdp, cameras, enabled, bridge_services_in, ["carState", "deviceState"] if stock else [],
+                                               list(services or []), files))
 
 
 def get_logs_to_send_sorted() -> list[str]:
