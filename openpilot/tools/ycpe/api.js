@@ -247,8 +247,10 @@ export const api = {
   // public routes need no share credentials
   qcameraUrl: (route) => `${API}/v1/route/${route.fullname}/qcamera.m3u8` +
     (route.share_sig ? "?" + new URLSearchParams({exp: route.share_exp, sig: route.share_sig}) : ""),
-  // per-segment derived assets live next to the route on the CDN; null for routes not in the API (no url)
-  segmentAsset: (route, segment, name) => route.url ? `${route.url}/${segment}/${name}` : null,
+  // per-segment derived assets live next to the route on the CDN, or are derived from what its device has (route.p2p,
+  // data/live/p2p.js); null for routes in neither
+  segmentAsset: (route, segment, name) => route.p2p?.segs.has(segment) ? `${route.p2p.base}${route.fullname.split("|")[1]}--${segment}/${name}`
+    : route.url ? `${route.url}/${segment}/${name}` : null,
 };
 
 // connect's version check: "0.10" is at least "0.9.4"; a device that doesn't say is older than anything

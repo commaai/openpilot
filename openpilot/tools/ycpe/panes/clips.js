@@ -1,7 +1,8 @@
 // connect's clips (DriveView/ClipMenu.jsx, api/clips.js). The device cuts and encodes them itself, over athena:
 // createClip queues a range of one camera, getClipState lists what's queued, encoding and ready (and, for a route, the
-// ranges each camera covers), deleteClip cancels or deletes one, and a ready clip comes back in base64 chunks
-// (getClipChunk). Downloaded clips stay in the Cache API, so they play again without asking the device.
+// ranges each camera covers), deleteClip cancels or deletes one, and a ready clip comes straight from the device, peer
+// to peer, or else in base64 chunks (getClipChunk). Downloaded clips stay in the Cache API, so they play again without
+// asking the device.
 // clipButton(ctx) is the drive view's Clip button, deviceClips(device) a device's clips
 import {api, memo, versionAtLeast} from "/api.js";
 import {deviceRecord} from "/devices.js";
@@ -79,8 +80,36 @@ async function chunk(dongle, filename, offset, attempt = 0) {
 // decoded by the browser off the main thread, not a loop over the string
 const bytes = async (b64) => new Uint8Array(await (await fetch(`data:application/octet-stream;base64,${b64}`)).arrayBuffer());
 
-// the first chunk says the size and the chunk length, then CHUNKS at a time
+// the clip straight from the device while it's online, peer to peer (data/live/p2p.js), else through athena
 async function fetchClip(dongle, filename, progress, cancelled) {
+  const url = await import("/data/live/p2p.js").then((m) => m.clipUrl(dongle, filename)).catch(() => null);
+  if (url) {
+    try {
+      return await direct(url, progress, cancelled);
+    } catch (e) {
+      if (cancelled()) throw e;  // else athena may reach it still
+    }
+  }
+  return chunked(dongle, filename, progress, cancelled);
+}
+
+async function direct(url, progress, cancelled) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const parts = [], total = +resp.headers.get("content-length"), reader = resp.body.getReader();
+  for (let r, loaded = 0; !(r = await reader.read()).done;) {
+    if (cancelled()) {
+      reader.cancel();
+      throw new Error("Clip download cancelled");
+    }
+    parts.push(r.value);
+    progress(loaded += r.value.length, total);
+  }
+  return new Blob(parts, {type: "video/mp4"});
+}
+
+// through athena: the first chunk says the size and the chunk length, then CHUNKS at a time
+async function chunked(dongle, filename, progress, cancelled) {
   const parts = [];
   let size, step = 0, next = 0;
   while (size === undefined || next < size) {

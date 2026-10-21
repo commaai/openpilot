@@ -138,6 +138,11 @@ export const SOURCES = {
       return new Map(segs.filter((s) => bySeg.has(s)).map((s) => [s, bySeg.get(s)]));
     },
   },
+  // the device itself while it's online: its files over WebRTC (data/live/p2p.js), uploaded or not
+  p2p: {
+    label: "device (peer to peer)",
+    find: async (sr, segs, kind) => (await import("./live/p2p.js")).find(sr, segs, KINDS[kind]),
+  },
   openpilotci: {label: "openpilotci", daemon: true, find: daemonOnly},
   carSegments: {
     label: "commaCarSegments",
@@ -162,7 +167,8 @@ export const SOURCES = {
   },
 };
 
-export const AUTO = ["internal", "api", "openpilotci", "carSegments"];
+// the device first while it's online: what it still has comes straight from it, uploaded or not
+export const AUTO = ["p2p", "internal", "api", "openpilotci", "carSegments"];
 
 // the source a route's files come from: "auto" (AUTO's order) or one SOURCES name, kept per route
 export const routeSource = {
@@ -176,32 +182,32 @@ export const routeSource = {
 const cacheName = (f) => f.source === "carSegments" && !f.file.startsWith("ccs-") ? {...f, file: `ccs-${f.file}`} : f;
 
 // file_sources' walk: for each kind, each source in turn on the segments still without it. Partial results are kept,
-// not raised. "auto" is the daemon's order, or without it AUTO's sources a browser reaches.
+// not raised. "auto" is the device's files, then the daemon's order, or without it AUTO's sources a browser reaches.
 // → {found: Map "<n>/<kind>" → {url, file, size, source}, errors: {source: message}}
 export async function resolveFiles(sr, segs, kinds, sources = "auto", {sizes = false} = {}) {
-  const found = new Map(), errors = {}, served = daemon.sources();
-  if (served) {
-    const theirs = sources === "auto" ? sources : sources.filter((name) => served.includes(name));
-    sources = (sources === "auto" ? AUTO : sources).filter((name) => !served.includes(name) && !SOURCES[name].daemon);
-    if (theirs.length) {
-      const r = await daemon.resolve(sr, segs, kinds, theirs, sizes);
-      for (const [n, byKind] of Object.entries(r.segments)) for (const [kind, f] of Object.entries(byKind)) found.set(`${n}/${kind}`, f);
-      Object.assign(errors, r.errors);
-    }
-  }
-  if (sources === "auto") sources = AUTO.filter((name) => !SOURCES[name].daemon);
-  await Promise.all(kinds.map(async (kind) => {
-    let need = segs.filter((n) => !found.has(`${n}/${kind}`));
-    for (const name of sources) {
-      if (!need.length) break;
+  const found = new Map(), errors = {}, served = daemon.sources(), order = sources === "auto" ? AUTO : sources;
+  const need = (kind) => segs.filter((n) => !found.has(`${n}/${kind}`));
+  const walk = (names) => Promise.all(kinds.map(async (kind) => {
+    for (const name of names) {
+      if (!need(kind).length) break;
       try {
-        for (const [n, f] of await SOURCES[name].find(sr, need, kind)) found.set(`${n}/${kind}`, cacheName({...f, source: name}));
+        for (const [n, f] of await SOURCES[name].find(sr, need(kind), kind)) found.set(`${n}/${kind}`, cacheName({...f, source: name}));
       } catch (e) {
         errors[name] = e.message;
       }
-      need = need.filter((n) => !found.has(`${n}/${kind}`));
     }
   }));
+  if (order[0] === "p2p") await walk(["p2p"]);
+  const rest = order.filter((name) => name !== "p2p"), missing = segs.filter((n) => kinds.some((kind) => need(kind).includes(n)));
+  const theirs = !served ? [] : sources === "auto" ? "auto" : rest.filter((name) => served.includes(name));
+  if (theirs.length && missing.length) {
+    const r = await daemon.resolve(sr, missing, kinds, theirs, sizes);
+    for (const [n, byKind] of Object.entries(r.segments)) {
+      for (const [kind, f] of Object.entries(byKind)) if (!found.has(`${n}/${kind}`)) found.set(`${n}/${kind}`, f);
+    }
+    Object.assign(errors, r.errors);
+  }
+  await walk(rest.filter((name) => !served?.includes(name) && !SOURCES[name].daemon));
   return {found, errors};
 }
 
@@ -227,15 +233,18 @@ export async function resolveLogs(sr, segs, {sources = "auto", mode = sr.selecto
 // segment_numbers the segments in timeline order (slot k plays segment_numbers[k]), and the start and end times span
 // just them.
 export async function routeRecord(name) {
-  const sr = parseRange(name);
+  const sr = parseRange(name), p2p = await import("./live/p2p.js");
   let record;
   try {
     record = await api.route(sr.route);
+    record = await p2p.onDevice(record).catch(() => record);
   } catch (e) {
     if (![401, 403, 404].includes(e.status)) throw e;
-    const files = await elsewhere(sr).catch(() => new Map());
-    if (!files.size) throw e;
-    record = looseRoute(sr.route, files).route;
+    // a route only its device has (not uploaded yet), else one the other sources have
+    record = await p2p.deviceRoute(sr).catch(() => null);
+    const files = !record && await elsewhere(sr).catch(() => new Map());
+    if (!record && !files.size) throw e;
+    record ||= looseRoute(sr.route, files).route;
   }
   if (!sr.slice && !sr.selector) return record;
   const have = new Set(record.segment_numbers ?? segIdxs({slice: ":"}, record.maxqlog));

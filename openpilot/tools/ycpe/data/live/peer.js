@@ -1,9 +1,10 @@
-// one WebRTC peer connection per device (or per webrtcd on this PC), shared by the live views and closed once nobody
-// uses it. The cloud only signals (athena startStream, or the daemon's forward to this PC's webrtcd); data flows peer
-// to peer. README.md has the protocol.
+// one WebRTC peer connection per device (or per webrtcd on this PC), shared by the live views and file reads, and
+// closed once nobody uses it. The cloud only signals (athena startStream, or the daemon's forward to this PC's
+// webrtcd); data flows peer to peer. README.md has the protocol.
 import {api} from "../../api.js";
 import {listeners} from "../../dom.js";
 import {CAMERA_NAMES} from "../sources.js";
+import {FilesChannel} from "./files.js";
 
 const daemon = await import("/daemon.js").then((m) => m.daemon, () => null);
 
@@ -19,13 +20,14 @@ const peers = new Map();  // "local" or a dongle id → Peer
 
 export const peer = (target) => peers.get(target) || peers.set(target, new Peer(target)).get(target);
 
-// what users need from the connection: {services: [name], cameras: [road|wideRoad|driver]}
+// what users need from the connection: {services: [name], cameras: [road|wideRoad|driver], files: bool}
 const union = (needs) => ({
   services: [...new Set(needs.flatMap((n) => n.services || []))].sort(),
   cameras: CAMERAS.filter((c) => needs.some((n) => n.cameras?.includes(c))),
+  files: needs.some((n) => n.files),
 });
 const covers = (have, want) => want.services.every((s) => have.services.includes(s)) &&
-  want.cameras.every((c) => have.cameras.includes(c));
+  want.cameras.every((c) => have.cameras.includes(c)) && (!want.files || have.files);
 
 class Peer {
   constructor(target) {
@@ -63,7 +65,8 @@ class Peer {
     if (gen !== this.gen) return;
     this.gen++;
     this.pc?.close();
-    this.pc = this.dc = this.ready = null;
+    this.pc = this.dc = this.files = this.ready = null;
+    this.filesReady?.reject(new Error(detail || "the connection closed"));
     this.tracks.clear();
     this.set(state, detail);
   }
@@ -94,9 +97,16 @@ class Peer {
         ch.binaryType = "arraybuffer";
         ch.onmessage = (e) => live() && typeof e.data !== "string" && this.events.cereal.emit(new Uint8Array(e.data));
       }
+      if (ch.label === "files") {
+        const open = () => live() && this.filesReady.resolve(this.files = new FilesChannel(ch));
+        ch.readyState === "open" ? open() : ch.addEventListener("open", open, {once: true});
+      }
     };
+    this.filesReady = Promise.withResolvers();
+    this.filesReady.promise.catch(() => {});
     channel(this.dc = pc.createDataChannel("data"));
     if (want.services.length) channel(pc.createDataChannel("cereal"));
+    if (want.files) channel(pc.createDataChannel("files"));
     pc.ondatachannel = (e) => channel(e.channel);
     pc.onconnectionstatechange = () => {
       if (!live()) return;
@@ -154,6 +164,12 @@ class Peer {
     this.events.track.emit(from, null);
     this.events.track.emit(camera, track);
   }
+
+  // the files client, once its channel is open
+  async filesChannel() {
+    await this.ready;
+    return this.filesReady.promise;
+  }
 }
 
 // the camera an answer's m-line carries: teleoprtc names its tracks "<camera>:<uuid>" in the msid, which Chrome doesn't
@@ -189,23 +205,26 @@ function connected(pc) {
   });
 }
 
-// devices and webrtcds from before README.md's protocol take no services or cameras (an unexpected keyword); asked
-// again as they were, they send carState and deviceState as JSON on "data"
+// devices and webrtcds from before README.md's protocol take no services, cameras or files (an unexpected keyword); asked
+// again as they were, they send carState and deviceState as JSON on "data", and no files
 const OLD = /unexpected keyword|invalid params/i;
+const old = (enabled) => {
+  if (!enabled) throw new Error("this device's openpilot is too old to send its files peer to peer");
+};
 
-// webrtcd turns away a session while another runs ("busy"): often a viewer that just went away
+// webrtcd turns away a files-only session while a live one runs ("busy"): often a viewer that just went away
 async function signal(target, sdp, needs) {
   for (const t0 = performance.now(); ; await new Promise((r) => setTimeout(r, BUSY_RETRY_MS))) {
     const answer = await ask(target, sdp, needs);
     if (answer?.error === "busy" && performance.now() - t0 < BUSY_MS) continue;
-    if (answer?.error === "busy") throw new Error("the device is streaming live to someone else");
+    if (answer?.error === "busy") throw new Error("the device is streaming live to someone else; its files can be read once that ends");
     if (answer?.error) throw new Error(answer.message || answer.error);
     if (!answer?.sdp) throw new Error("the device answered without an SDP");
     return answer;
   }
 }
 
-async function ask(target, sdp, {services, cameras}) {
+async function ask(target, sdp, {services, cameras, files}) {
   const enabled = !!(cameras.length || services.length);
   if (target === "local" && FAKE) return import("./fake-webrtcd.js").then((m) => m.stream({sdp, cameras}));
   if (target === "local") {
@@ -213,12 +232,13 @@ async function ask(target, sdp, {services, cameras}) {
     // webrtcd's own errors are {error, message}: read here, as daemon.json would keep only the first
     const post = (body) => fetch("/local/webrtc/stream", {method: "POST", headers: {...daemon.headers, "Content-Type": "application/json"},
       body: JSON.stringify(body)}).then((r) => r.json());
-    const answer = await post({sdp, cameras, enabled, services});
+    const answer = await post({sdp, cameras, enabled, services, files});
     if (!OLD.test(answer.message || "")) return answer;
+    old(enabled);
     return post({sdp, cameras, enabled, bridge_services_out: services});
   }
-  return api.athena(target, "startStream", {sdp, enabled, services, cameras}).catch((e) => {
-    if (OLD.test(e.message)) return api.athena(target, "startStream", {sdp, enabled});
+  return api.athena(target, "startStream", {sdp, enabled, services, cameras, files}).catch((e) => {
+    if (OLD.test(e.message)) return old(enabled), api.athena(target, "startStream", {sdp, enabled});
     throw /not connected|offline|timed out/i.test(e.message) ? new Error(`the device is offline (${e.message})`) : e;
   });
 }

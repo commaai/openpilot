@@ -33,7 +33,7 @@ export function create({dongle, local = false, services = SERVICES, cameras = CA
     const mine = ++attempt;
     set("connecting");
     try {
-      await conn.use(user, {services: source.services, cameras: source.cameras});
+      await conn.use(user, {services: source.services, cameras: source.cameras, files: true});
     } catch (e) {
       if (sink && mine === attempt) wasLive ? again(e.message) : set("error", e.message);
       return;

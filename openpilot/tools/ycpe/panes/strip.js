@@ -9,10 +9,9 @@ const MAX_THUMBS = 48;  // sprites per strip at most: a long drive shows every f
 
 // the sprites a strip shows: [start, end] in route seconds and the sprite's url
 function sprites(route, duration) {
-  if (!route.url) return [];
   const slots = Math.max(1, Math.ceil(duration / SEGMENT)), step = Math.ceil(slots / MAX_THUMBS);
   return Array.from({length: Math.ceil(slots / step)}, (_, i) => [i * step * SEGMENT, Math.min(duration, (i + 1) * step * SEGMENT),
-    api.segmentAsset(route, segmentAt(route, Math.min(slots - 1, i * step + (step >> 1))), "sprite.jpg")]);
+    api.segmentAsset(route, segmentAt(route, Math.min(slots - 1, i * step + (step >> 1))), "sprite.jpg")]).filter(([, , url]) => url);
 }
 
 // a sprite fetched and decoded, kept so it paints at once wherever it's shown next. Ahead of the events: those are the

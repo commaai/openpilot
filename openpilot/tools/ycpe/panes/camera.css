@@ -8,6 +8,11 @@
 .camera-pane .camera-mute { right: 6px; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; cursor: pointer; }
 /* one line; the whole text is its tooltip */
 .camera-pane .camera-note { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); box-sizing: border-box; padding: 2px 6px; border-radius: 4px; background: var(--raised); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* where the playhead's segment comes from, a dot and a word */
+.camera-pane .camera-from { position: absolute; right: 6px; bottom: 6px; display: flex; align-items: center; gap: 5px; padding: 1px 7px; border-radius: 9px;
+  background: var(--raised); color: var(--muted); font-size: 11px; line-height: 16px; }
+.camera-pane .camera-from::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.camera-pane .camera-from[data-from="p2p"]::before { background: #3fb950; }
 .camera-pane.buffering video, .camera-pane.buffering canvas { opacity: .45; transition: opacity .2s; }
 .camera-pane .camera-buffering { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); box-sizing: border-box; min-width: min(160px, calc(100% - 24px)); max-width: calc(100% - 24px); padding: 6px 10px; border-radius: 6px; background: var(--raised); color: var(--fg); text-align: center; font-variant-numeric: tabular-nums; }
 /* the onroad alert, top center clear of the picker, in openpilot's alert colors */
@@ -21,6 +26,7 @@
   .camera-pane .camera-picker { left: 3px; top: 3px; height: 18px; font-size: 10px; }
   .camera-pane .camera-mute { right: 3px; top: 3px; width: 20px; height: 20px; }
   .camera-pane .camera-note { left: 3px; bottom: 3px; max-width: calc(100% - 6px); padding: 1px 4px; font-size: 10px; }
+  .camera-pane .camera-from { right: 3px; bottom: 3px; font-size: 10px; }
   .camera-pane .camera-buffering { padding: 3px 6px; font-size: 10px; }
   .camera-pane .camera-alert { top: 3px; max-width: calc(100% - 110px); padding: 2px 6px; font-size: 10px; }
 }

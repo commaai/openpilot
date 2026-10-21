@@ -187,7 +187,7 @@ export function create(ctx, state) {
   // runs of following frames of one segment in one element
   function drawThumbs(r0, r1) {
     const count = Math.ceil(width / THUMB), runs = [];
-    if (!route.url || !Number.isFinite(count)) return thumbs.replaceChildren();
+    if (!route.url && !route.p2p || !Number.isFinite(count)) return thumbs.replaceChildren();
     const slots = Math.max(1, Math.ceil(clock.duration / SEGMENT));
     for (let i = 0; i < count; i++) {
       const t = r0 + (i + 0.5) / count * (r1 - r0), image = Math.max(0, Math.min(Math.floor(Math.floor(t) / 5), 11));
@@ -195,7 +195,10 @@ export function create(ctx, state) {
       const run = runs.at(-1);
       if (run && run.n === n && image === run.end + 1) { run.end = image; run.length++; } else runs.push({n, start: image, end: image, length: 1});
     }
-    thumbs.replaceChildren(...runs.map((r) => h("div", {style: `width:${THUMB * r.length}px;background-image:url(${api.segmentAsset(route, r.n, "sprite.jpg")});background-position-x:-${r.start * THUMB}px`})));
+    thumbs.replaceChildren(...runs.map((r) => {
+      const sprite = api.segmentAsset(route, r.n, "sprite.jpg");
+      return h("div", {style: `width:${THUMB * r.length}px;${sprite ? `background-image:url(${sprite});` : ""}background-position-x:-${r.start * THUMB}px`});
+    }));
   }
 
   const segmentOf = (t) => segmentAtTime(route, t, clock.duration);

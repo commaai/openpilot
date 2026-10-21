@@ -256,7 +256,7 @@ export function playbar(ctx) {
     const text = [n, ...under, ...loads].join("\n");
     if (text === tipText) return;
     tipText = text;
-    const sprite = route.url && api.segmentAsset(route, n, "sprite.jpg");  // local files have none
+    const sprite = api.segmentAsset(route, n, "sprite.jpg");  // local files have none
     tip.firstChild.hidden = !sprite;
     if (sprite) tip.firstChild.style.backgroundImage = `url(${sprite})`;
     tip.lastChild.replaceChildren(...under.map((u) => h("div", {}, u)), hoverText, ...loads.map((l) => h("div", {class: "muted"}, l)));

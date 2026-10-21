@@ -5,10 +5,11 @@ import {Reader, compact, pattern} from "./capnp.js";
 import {migrate, withKeep} from "./migrate.js";
 import * as opfs from "./opfs.js";
 import {pack} from "./pack.js";
-import {index, messageAt} from "./message.js";
+import {decode, index, messageAt} from "./message.js";
 import {CanFrames} from "./can.js";
 import {bootLog} from "./boot.js";
 import {Slots, concat} from "./slots.js";
+import {sprite, summarize} from "./summary.js";
 import schema from "./schema.json" with {type: "json"};  // the same instance as migrate.js's, so enum names match
 
 const codec = initCodec(), ready = codec.then(() => new Reader(schema));
@@ -132,6 +133,14 @@ async function message(key, url, service, mono) {
   return messageAt(schema, log.bytes, log.idx, service, mono);
 }
 
+// a segment summed up from its qlog (summary.js), with its thumbnail made a sprite; the qlog is cached as the store's
+async function summary(key, url) {
+  const {buf} = await load(key, url, () => {});
+  await codec;
+  const {thumbnail, ...out} = withDecompressed(new Uint8Array(buf), (bytes) => summarize(schema, bytes));
+  return {...out, sprite: thumbnail && await sprite(thumbnail)};
+}
+
 // a boot log read as text for the viewer, downloaded each time: they're small, and rarely opened twice
 async function boot(url) {
   const {buf} = await download(url, () => {});
@@ -175,6 +184,11 @@ onmessage = async ({data: {id, op, key, url, buf, opts, ...rest}}) => {
       await liveOp(op, {id, buf, opts, ...rest});
     } else if (op === "message") {
       postMessage({id, message: await message(key, url, opts.service, opts.mono)});
+    } else if (op === "event") {
+      postMessage({id, event: decode(schema, new Uint8Array(buf))});
+    } else if (op === "summary") {
+      const r = await summary(key, url);
+      postMessage({id, summary: r}, r.sprite ? [r.sprite.buffer] : []);
     } else if (op === "boot") {
       postMessage({id, result: await boot(url)});
     } else if (op === "abort") {

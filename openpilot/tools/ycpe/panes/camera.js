@@ -6,7 +6,7 @@ import {SEGMENT, api, segmentAt, slotCount} from "/api.js";
 import {h, css, listeners} from "/dom.js";
 import {icon} from "/icons.js";
 import {status} from "/status.js";
-import {CAMERA_NAMES, routeCameraFiles, routeCameras} from "/data/sources.js";
+import {CAMERA_NAMES, SOURCES, routeCameraFiles, routeCameras} from "/data/sources.js";
 import {FPS, SEGMENT_FRAMES, cameraTime, frameAt} from "/data/video/frames.js";
 import {frameRenderer} from "/data/video/gl.js";
 import {liveVideo} from "/panes/live.js";
@@ -76,12 +76,16 @@ export function create(ctx, state) {
   const alertEl = h("div", {class: "camera-alert", hidden: true});
   let alerted = "";
   const mute = muteButton("camera-mute", 16);  // shown for a video with sound
+  const fromEl = h("div", {class: "camera-from", hidden: true});
+  let fromShown = null;
   const el = h("div", {class: "camera-pane"});
-  // audio: whether the video shown has a sound track
+  // audio: whether the video shown has a sound track; from(t): the source of the segment at t (data/sources.js), once known
   const pane = {name: "camera", el, audio: false, save: () => ({camera}), dispose,
+    from: (t) => source.from?.(t) ?? null,
     render() {
       source.render();
       showAlert();
+      showFrom();
       mute.el.hidden = !pane.audio;
       mute.show(pane.audio);
     }};
@@ -96,6 +100,17 @@ export function create(ctx, state) {
     alertEl.hidden = !text;
     alertEl.textContent = text;
     alertEl.dataset.status = alertStatus;
+  }
+
+  // where the segment at the playhead comes from: the device itself, peer to peer, or comma's servers (or another source)
+  function showFrom() {
+    const from = pane.from(ctx.clock.t);
+    if (from === fromShown) return;
+    fromShown = from;
+    fromEl.hidden = !from;
+    fromEl.dataset.from = from;
+    fromEl.textContent = {p2p: "device", api: "cloud"}[from] ?? SOURCES[from]?.label ?? from;
+    fromEl.title = from === "p2p" ? "Straight from the device, peer to peer" : from === "api" ? "From comma's servers: the device is offline or no longer has it" : "";
   }
 
   // the overlay over the last frame, dimmed: text with a progress bar at f (0..1), text alone (f null), or nothing.
@@ -131,7 +146,8 @@ export function create(ctx, state) {
     ui.say(why);
     ui.absent(null);
     pane.audio = false;
-    el.replaceChildren(src.el, alertEl, overlay, picker, mute.el, note);
+    fromShown = null;
+    el.replaceChildren(src.el, alertEl, overlay, picker, mute.el, note, fromEl);
     ctx.perf.invalidate(pane);
   }
 
@@ -213,7 +229,8 @@ function qcamera(ctx, pane, {wait, absent}) {
       let have = 0;
       for (let i = 0; i < r.length; i++) have += Math.max(0, Math.min(b, r.end(i)) - Math.max(a, r.start(i)));
       seconds += have;
-      lanes.seg(n, files && !files[n] ? "missing" : have >= 0.98 * (b - a) ? "ready" : failed?.n === n ? "error" : loading.has(n) ? "loading" : "idle");
+      lanes.seg(n, files && !files[n] ? "missing" : have >= 0.98 * (b - a) ? "ready" : failed?.n === n ? "error" : loading.has(n) ? "loading" : "idle",
+        {source: files?.[n]?.source});
     }
     lanes.bytes({memory: seconds * QCAMERA_BYTES_PER_S});
   };
@@ -235,10 +252,11 @@ function qcamera(ctx, pane, {wait, absent}) {
     ctx.perf.invalidate(pane);
   });
   // the API's playlist doesn't wait on the listing, which only says what's missing (the daemon's walk of the sources
-  // takes ~0.6 s); a range's or loose files' playlist is made from it
-  Promise.all([loadHls(), (ctx.route.loose || ctx.route.range) && listed]).then(([Hls]) => {
+  // takes ~0.6 s); a range's, loose files' or a route on its device's playlist is made from it
+  const own = ctx.route.loose || ctx.route.range || ctx.route.p2p;
+  Promise.all([loadHls(), own && listed]).then(([Hls]) => {
     if (gone || files && !files.some(Boolean)) return;
-    src = ctx.route.loose || ctx.route.range ? list = playlist(ctx.route, files) : api.qcameraUrl(ctx.route);
+    src = own ? list = playlist(ctx.route, files) : api.qcameraUrl(ctx.route);
     hls = new Hls({maxBufferLength: 20});
     // the codecs hls.js finds say whether there's sound, as connect reads it
     hls.on(Hls.Events.BUFFER_CODECS, (e, data) => {
@@ -269,9 +287,15 @@ function qcamera(ctx, pane, {wait, absent}) {
   video.addEventListener("progress", update);
   const offPlay = ctx.clock.on("play", retry);
   addEventListener("online", retry);
+  // a segment the device couldn't serve came from comma's servers after all (data/live/p2p.js)
+  const cloud = (e) => {
+    for (const f of files || []) if (f?.url === e.detail) f.source = "api";
+  };
+  addEventListener("ycpe:p2p-cloud", cloud);
 
   return {
     el: video,
+    from: (t) => files?.[Math.floor(t / SEGMENT)]?.source,
     render() {
       const {playing, rate} = ctx.clock, t = cameraTime(ctx.peekStore(), ctx.route, "qcamera", ctx.clock.t);
       const n = Math.floor(t / SEGMENT);
@@ -308,6 +332,7 @@ function qcamera(ctx, pane, {wait, absent}) {
       gone = true;
       offPlay();
       removeEventListener("online", retry);
+      removeEventListener("ycpe:p2p-cloud", cloud);
       lanes.remove();
       hls?.destroy();
       if (list) URL.revokeObjectURL(list);
@@ -341,10 +366,15 @@ function fullres(ctx, pane, camera, screen, {say, wait, absent, fail}) {
     wait(w);
   };
 
-  let have = [];  // whether each slot has a file
-  sources(ctx.route, camera).then(({urls, keys, segs}) => {
+  let have = [], from = [];  // whether each slot has a file, and where that came from
+  // a segment the device couldn't serve came from comma's servers after all (data/live/p2p.js)
+  let cloud = null;
+  sources(ctx.route, camera).then(({urls, keys, segs, ...src}) => {
     if (gone) return;
     have = segs.map((_, k) => !!urls[k]);
+    from = src.from;
+    cloud = (e) => urls.forEach((u, k) => { if (u === e.detail) from[k] = "api"; });
+    addEventListener("ycpe:p2p-cloud", cloud);
     if (!have.some(Boolean)) return fail(`no ${CAMERA_NAMES[camera].name} camera files, showing qcamera`);
     lanes.count(segs.length);
     worker.postMessage({urls, keys});
@@ -379,6 +409,7 @@ function fullres(ctx, pane, camera, screen, {say, wait, absent, fail}) {
 
   return {
     el: canvas,
+    from: (t) => from[Math.floor(t / SEGMENT)],
     render() {
       if (!ready) return;
       const n = frameAt(ctx.peekStore(), ctx.route, camera, ctx.clock.t), slot = Math.floor(n / SEGMENT_FRAMES);
@@ -429,6 +460,7 @@ function fullres(ctx, pane, camera, screen, {say, wait, absent, fail}) {
     },
     dispose() {
       gone = true;
+      removeEventListener("ycpe:p2p-cloud", cloud);
       lanes.remove();
       worker.terminate();
       for (const f of frames.values()) f.close?.();
@@ -440,13 +472,14 @@ function fullres(ctx, pane, camera, screen, {say, wait, absent, fail}) {
 // the camera's per-segment files from the route's source: the device's HEVC, cached in OPFS under the logs' key
 // scheme, unless the daemon has it on its disk. Loose routes (dropped files, direct links) have just the files they
 // came with. All of it is by timeline slot (a range plays its segments back to back); segs[k] is slot k's
-// segment.
+// segment, from[k] the source of its file.
 async function sources(route, camera) {
   const files = await routeCameraFiles(route, camera);
   const segs = Array.from({length: slotCount(route)}, (_, k) => segmentAt(route, k));
   const urls = segs.map((_, k) => files[k]?.url);
   const keys = segs.map((n, k) => files[k] && `${route.fullname.replace("|", "/")}/${n}/${files[k].file}`);
-  return {urls, keys, segs};
+  const from = segs.map((_, k) => files[k]?.source);
+  return {urls, keys, segs, from};
 }
 
 // an HLS playlist of qcamera files by timeline slot, for a loose route (which the API doesn't have) or a range of

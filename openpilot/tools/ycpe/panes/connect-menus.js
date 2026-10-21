@@ -4,12 +4,12 @@
 // The files are the workspace's model of them (files.js), which developer mode's Files panel draws too.
 import {USERADMIN, api, segmentAtTime} from "/api.js";
 import {deviceRecord} from "/devices.js";
-import {h, css} from "/dom.js";
+import {h, css, download} from "/dom.js";
 import {isOnline} from "/app.js";
 import {canManage} from "/pages/home.js";
 import {preservedNow, setPreserved} from "/pages/device.js";
 import {keysIn} from "/pages/files.js";
-import {CAMERA_NAMES} from "/data/sources.js";
+import {CAMERA_NAMES, parseRange, resolveFiles} from "/data/sources.js";
 import {uploadsModal} from "/pages/settings.js";
 import {cnIcon} from "/pages/connect/icons.js";
 import {cnMenu, cnTip, progress} from "/pages/cnui.js";
@@ -26,7 +26,7 @@ const FILES = [...CAMERAS.map((kind) => [`${CAMERA_NAMES[kind].connect} camera`,
 // a MUI menu of items (cnui.js cnMenu), where place(anchor, paper) puts it
 const menu = (anchor, items, place, onclose) => cnMenu(anchor, "cm-paper", h("ul", {class: "cm-list", role: "menu"}, items), place, {onclose});
 const item = (attrs, ...children) => h("li", {class: "cm-item", role: "menuitem", ...attrs}, children);
-const button = (text, onclick, disabled = false) => h("button", {class: "cm-upload", disabled, onclick}, text);
+const button = (text, onclick, disabled = false, title = null) => h("button", {class: "cm-upload", disabled, onclick, title}, text);
 const fake = (...children) => h("div", {class: "cm-fake"}, children);
 
 // Files: opened over the button's label, from its top right, as connect's menu-download is
@@ -34,6 +34,7 @@ export function filesMenu(anchor, ctx) {
   const {route, clock} = ctx;
   const [dongle] = route.fullname.split("|");
   let files = null, device = null, up = null, model = null, off = null, alive = true;  // files: "<n>/<kind>" → url, once fetched
+  let own = new Map();  // "<n>/<kind>" → {url, file}: what the device itself has of the segment, while it's online
   const n = segmentAtTime(route, clock.t, clock.duration);
   const rows = FILES.map(([name]) => item({"aria-disabled": "true"}, h("span", {}, name)));
   const allLogs = item({"aria-disabled": "true"}, h("span", {}, "All logs"));
@@ -64,6 +65,7 @@ export function filesMenu(anchor, ctx) {
   // what a file's row offers: its download, how its upload is going, or a request for it
   function action(key, kind) {
     const s = up?.state(key);
+    if (own.has(key)) return button("download", (e) => save(own.get(key), e.currentTarget), false, "Straight from the device, peer to peer");
     if (files.has(key)) return button("download", () => { location.href = files.get(key); });
     if (s?.queued) return fake(s.current ? `${Math.floor(s.progress * 100)}%` : s.paused ? "paused" : "pending");
     if (s?.requested) return fake(progress(17, "#fff"));
@@ -107,10 +109,30 @@ export function filesMenu(anchor, ctx) {
     ].filter(Boolean));
   }
 
-  // as connect, the file list is fetched afresh each time the menu opens
-  ctx.routeFiles().then(async (fm) => {
+  // a file of the device's, fetched by this page (a download of its URL wouldn't reach the service worker serving it)
+  // and named for its route and segment, as data/sources.js reads names back
+  async function save({url, file}, b) {
+    b.disabled = true;
+    b.replaceChildren(progress(17, "#fff"));
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      download(await resp.blob(), `${route.fullname.replace("|", "_")}--${n}--${file}`, 60e3);
+      b.replaceChildren("download");
+    } catch {
+      b.replaceChildren("failed");
+    }
+    b.disabled = false;
+  }
+
+  // as connect, the file list is fetched afresh each time the menu opens; the device's own copies come first
+  const mine = route.p2p?.segs.has(n) ? resolveFiles(parseRange(route.fullname), [n], FILES.map(([, kind]) => kind), ["p2p"]).then((r) => r.found, () => own) : own;
+  Promise.all([ctx.routeFiles().then(async (fm) => {
     await Promise.all([fm.refresh(), fm.ready]);
+    return fm;
+  }), mine]).then(([fm, found]) => {
     if (!alive) return;
+    own = found;
     model = fm;
     files = fm.uploaded;
     device = fm.device;
