@@ -104,6 +104,7 @@ class LongitudinalPlanner:
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     # no accel boost: the accel from the plan is not timid like the action, a boost only keeps it accelerating
+    output_a_target_e2e = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, output_a_target_e2e)
 
     # experiment: e2e only, no lead mpc. the mpc still runs for fcw
     candidates = [(self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
