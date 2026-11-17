@@ -1,6 +1,4 @@
-import jwt
 import os
-import requests
 from datetime import datetime, timedelta, UTC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.version import get_version
@@ -38,6 +36,7 @@ class Api:
     }
     if payload_extra is not None:
       payload.update(payload_extra)
+    import jwt  # with cryptography, ~100 ms to import
     token = jwt.encode(payload, self.private_key, algorithm=self.jwt_algorithm)
     if isinstance(token, bytes):
       token = token.decode('utf8')
@@ -45,6 +44,8 @@ class Api:
 
 
 def api_get(endpoint, method='GET', timeout=None, access_token=None, session=None, **params):
+  import requests  # ~100 ms to import, most processes that import this module never make a request
+
   headers = {}
   if access_token is not None:
     headers['Authorization'] = "JWT " + access_token

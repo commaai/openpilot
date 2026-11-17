@@ -1,8 +1,10 @@
+from __future__ import annotations
 import hashlib
 import os
 import threading
 import time
-import requests
+from functools import cached_property
+from typing import TYPE_CHECKING
 
 from openpilot.common.api import api_get
 from openpilot.common.hardware import PC
@@ -13,6 +15,9 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
 from openpilot.selfdrive.ui.lib.api_helpers import get_token
 
+if TYPE_CHECKING:
+  import requests
+
 ASSETS_ROOT = os.path.join(Paths.comma_home() if PC else "/data", "notifications")
 ASSET_KEYS = ("icon", "image")  # sha256 of a png, replaced with the path of the saved file
 
@@ -22,9 +27,13 @@ class Notifications:
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds between checks for waking up or going offroad
 
+  @cached_property
+  def _session(self) -> requests.Session:
+    import requests  # made on first use by the worker thread, importing requests takes ~100 ms
+    return requests.Session()  # reuse session to reduce SSL handshake overhead
+
   def __init__(self):
     self._params = Params()
-    self._session = requests.Session()
     self._lock = threading.Lock()
     self._notifications: list[dict] = self._params.get("Notifications") or []
 

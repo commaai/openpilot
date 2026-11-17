@@ -1,8 +1,10 @@
+from __future__ import annotations
 from enum import IntEnum
+from functools import cached_property
 import os
-import requests
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from openpilot.common.api import Api, api_get
 from openpilot.common.params import Params
@@ -11,6 +13,9 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
 from openpilot.selfdrive.ui.lib.api_helpers import get_token
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+
+if TYPE_CHECKING:
+  import requests
 
 
 class PrimeType(IntEnum):
@@ -34,10 +39,14 @@ class PrimeState:
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
   ONROAD_FETCH_WINDOW = 300  # seconds to also fetch onroad after the device panel is shown
 
+  @cached_property
+  def _session(self) -> requests.Session:
+    import requests  # made on first use by the worker thread, importing requests takes ~100 ms
+    return requests.Session()  # reuse session to reduce SSL handshake overhead
+
   def __init__(self):
     self._params = Params()
     self._lock = threading.Lock()
-    self._session = requests.Session()  # reuse session to reduce SSL handshake overhead
     self.prime_type: PrimeType = self._load_initial_state()
     self._prime_trial_available = False
     pairing_provider = os.getenv("PAIRING_PROVIDER") or self._params.get("PairingProvider")
