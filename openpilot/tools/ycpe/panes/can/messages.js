@@ -1,8 +1,10 @@
 // cabana's message list: every (bus, address) with its name, rate, count and live bytes; filters, sorting and suppression
 import {h, popover, menuList} from "/dom.js";
 import {icon} from "/icons.js";
-import {canOf, hex2, reveal, setText, subs} from "./common.js";
+import {canOf, hex2, reveal, setText, styled, subs} from "./common.js";
 import {dbcDialog, save, toolsMenu} from "./tools.js";
+
+await styled;
 
 const ROW = matchMedia("(pointer: coarse)").matches ? 28 : 20;  // px per row; can.css agrees
 const OVER = 8;  // rows drawn past each edge of the view

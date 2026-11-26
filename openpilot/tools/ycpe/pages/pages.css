@@ -185,8 +185,10 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .list td { height: 36px; }
   .page-tabs .tab { height: 36px; }
   /* the strip scrolls: its right edge fades out until it's scrolled to the end */
-  .page-tabs { mask: linear-gradient(to right, #000 calc(100% - 32px), transparent) 0 0 / calc(100% + 32px) 100% no-repeat;
-    animation: tabs-more linear both; animation-timeline: scroll(self inline); }
+  @supports (animation-timeline: scroll()) {  /* not before Safari 26, where the strip just scrolls */
+    .page-tabs { mask: linear-gradient(to right, #000 calc(100% - 32px), transparent) 0 0 / calc(100% + 32px) 100% no-repeat;
+      animation: tabs-more linear both; animation-timeline: scroll(self inline); }
+  }
   .page .icon-btn, .page .dl { min-width: 32px; min-height: 32px; justify-content: center; align-items: center; }
   :is(.page, .page-msg, .login-card) :is(.button, .field) { min-height: 32px; }
 }
@@ -246,6 +248,8 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .playbar .rate { height: 32px; }
   .playbar .pb-clock { overflow: hidden; }
 }
+/* a 375px phone: the buttons closer, so the clock's "0:00.00 / 15:25" fits beside them */
+@media (max-width: 400px) { .playbar { column-gap: 0; } .playbar .tbtn { min-width: 36px; } }
 /* small phones: no keyboard help on a touchscreen */
 @media (max-width: 380px) and (pointer: coarse) { .topbar .help-btn { display: none; } }
 

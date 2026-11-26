@@ -14,7 +14,7 @@ import {userMode} from "/pages/connect/mode.js";
 import {cnIcon} from "/pages/connect/icons.js";
 import {progress as cnProgress} from "/pages/cnui.js";
 
-await css(new URL("./camera.css", import.meta.url));
+css(new URL("./camera.css", import.meta.url));  // not awaited: shared, see can/common.js
 
 const ALERT_STATUS = ["normal", "prompt", "critical"];  // selfdriveState.alertStatus
 // each camera's lane in status.js, in this order
@@ -239,6 +239,13 @@ function qcamera(ctx, pane, {wait, absent}) {
   Promise.all([loadHls(), (ctx.route.loose || ctx.route.range) && listed]).then(([Hls]) => {
     if (gone || files && !files.some(Boolean)) return;
     src = ctx.route.loose || ctx.route.range ? list = playlist(ctx.route, files) : api.qcameraUrl(ctx.route);
+    // no Media Source for hls.js (Safari before 17.1, some iOS 17 builds): Safari's own HLS plays the API's playlist,
+    // though not one of ours from a blob
+    if (!Hls.isSupported()) {
+      if (list || !video.canPlayType("application/vnd.apple.mpegurl")) return absent("this browser can't play qcamera", UNABLE);
+      video.src = src;
+      return;
+    }
     hls = new Hls({maxBufferLength: 20});
     // the codecs hls.js finds say whether there's sound, as connect reads it
     hls.on(Hls.Events.BUFFER_CODECS, (e, data) => {

@@ -4,7 +4,9 @@ import {icon} from "/icons.js";
 import {MUX, MUXED, flip, format, raw, value} from "/data/dbc.js";
 import {busOf, hexId} from "/data/can.js";
 import {chart, offer} from "/verbs.js";
-import {canOf, createSignal, hex2, ink, removeSignal, reveal, sigColor, subs, updateSignal} from "./common.js";
+import {canOf, createSignal, hex2, ink, removeSignal, reveal, sigColor, styled, subs, updateSignal} from "./common.js";
+
+await styled;
 
 const ROW = 22;
 // bit position <-> grid cell: row = byte, column 0 = bit 7

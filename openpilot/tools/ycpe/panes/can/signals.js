@@ -5,7 +5,9 @@ import {MUX, MUXED, NORMAL, format, value} from "/data/dbc.js";
 import {busOf, hexId} from "/data/can.js";
 import {PATHS_MIME, onCurves} from "/panes/plot/view.js";
 import {chart, charted, offer} from "/verbs.js";
-import {canOf, createSignal, dialog, editMsg, field, ink, newMsg, removeSignal, sigColor, subs, updateSignal} from "./common.js";
+import {canOf, createSignal, dialog, editMsg, field, ink, newMsg, removeSignal, sigColor, styled, subs, updateSignal} from "./common.js";
+
+await styled;
 
 const SPARK_W = 80;  // sparkline width
 

@@ -12,7 +12,7 @@ import {cnModal, modeIcon, progress, spinner, linear, segmented} from "/pages/cn
 import {userMode} from "/pages/connect/mode.js";
 import {CAMERA_NAMES, KINDS} from "/data/sources.js";
 
-await css(new URL("./clips.css", import.meta.url));
+css(new URL("./clips.css", import.meta.url));  // not awaited: shared, see can/common.js
 
 const MAX_DURATION = 30 * 60, POLL = 1000;
 const CHUNKS = 3;  // chunk requests in flight at once

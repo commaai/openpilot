@@ -25,6 +25,8 @@
 .logs-pane :is(.lv3 .logs-lv, .lv4 .logs-lv, .lv4 .logs-msg, .logs-meta:is(.lv3, .lv4)) { color: var(--critical-fg); }
 /* narrow panes leave the message the room: the level becomes a coloured edge, then the source goes (a tap shows both) */
 @container (max-width: 480px) {
+  .logs-pane .logs-bar { flex-wrap: wrap; }  /* the filter on a row of its own, under its pickers */
+  .logs-pane .logs-bar input { flex-basis: 100%; order: 1; }
   .logs-pane .logs-lv { display: none; }
   .logs-pane .logs-src { width: 10ch; }
   .logs-pane .logs-row { padding-left: 4px; border-left: 2px solid transparent; }

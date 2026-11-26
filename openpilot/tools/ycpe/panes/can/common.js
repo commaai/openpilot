@@ -4,7 +4,9 @@ import {icon} from "/icons.js";
 import {addrOf, busOf} from "/data/can.js";
 import {MUX, MUXED, NODE, cloneMsg, flip, newSignal, newSignalName} from "/data/dbc.js";
 
-await css(new URL("./can.css", import.meta.url));
+// each pane awaits it, not this module: Safari can run a module whose import is still at a top-level await when
+// several import it at once (the CAN panes do), so a module others share has none
+export const styled = css(new URL("./can.css", import.meta.url));
 
 // store.can, following the clock once per workspace: live bytes are recomputed (in the worker) as t moves
 export function canOf(ctx) {
