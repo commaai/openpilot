@@ -41,6 +41,12 @@ select, ::picker(select) { appearance: base-select !important; }
 select { display: inline-flex; gap: 6px; min-block-size: 0; min-inline-size: 0; }
 select::picker-icon { content: ""; align-self: center; width: 4px; height: 4px; margin: 0 1px 2px auto; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg; transition: none; }
 select:open::picker-icon { margin: 2px 1px 0 auto; rotate: 225deg; }
+/* Safari has no customizable select: its own menu on a tap, under a chevron drawn here rather than its up-down arrows */
+@supports not (appearance: base-select) {
+  select { appearance: none !important; padding-right: 16px !important; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M.7.7 4 4 7.3.7' fill='none' stroke='%23888' stroke-width='1.4'/%3E%3C/svg%3E") !important;
+    background-repeat: no-repeat !important; background-position: right 5px center !important; background-size: 8px 5px !important; }
+  .pane-type { padding-right: 14px !important; background-image: none !important; }  /* the svg over its padding is the chevron */
+}
 ::picker(select) { margin: 2px 0; padding: 3px; border: 1px solid var(--line); border-radius: 5px; background: var(--raised); color: var(--fg); box-shadow: var(--shadow); }
 option { min-block-size: 0; padding: 2px 12px 2px 6px; border-radius: 3px; color: var(--fg); font-weight: normal; white-space: nowrap; }
 option:hover, option:focus-visible { background: var(--hover); outline: none; }
