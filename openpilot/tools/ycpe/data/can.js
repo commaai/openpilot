@@ -3,6 +3,7 @@
 // owns them and runs every scan; the main thread keeps per-message summaries only (Can, i.e. store.can).
 import {U8, U32, pointer} from "./capnp.js";
 import {partition} from "./bounds.js";
+import {LOW_MEM} from "./loader.js";
 import {DBC, Dbcs, bits, flip, raw, value} from "./dbc.js";
 import {upstream as github} from "./github.js";
 import {client, serve} from "./rpc.js";
@@ -14,7 +15,7 @@ export const addrOf = (k) => k % 2 ** 32;
 export const hexId = (k) => `${busOf(k)}:${addrOf(k).toString(16).toUpperCase()}`;
 
 const FADE = 2;  // seconds a byte change stays highlighted, as in cabana
-const BUDGET = 512e6;  // frame bytes the CAN worker holds, ~90 segments
+const BUDGET = LOW_MEM ? 48e6 : 512e6;  // frame bytes the CAN worker holds, ~90 segments (~8 on a phone)
 
 // ---- pipeline worker: one segment's frames, grouped by message ----
 

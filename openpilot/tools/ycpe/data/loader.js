@@ -1,12 +1,15 @@
 // segment scheduler on the main thread: a few downloads (or OPFS cache reads) at a time, highest priority first,
 // feeding a small pool of parse workers. The workers do the I/O too; bytes only pass through here by transfer.
 
+// a phone (Safari says nothing of its memory, nor does a worker's navigator of its screen): a parse worker holds
+// ~140-200 MB at its high-water mark, and Safari ends a tab around 1-1.5 GB on a 3-4 GB iPhone
+export const LOW_MEM = navigator.deviceMemory ? navigator.deviceMemory <= 4 : /iPhone|iPod|Android|Mobile/.test(navigator.userAgent);
 const FETCHES = 3;  // downloads in flight, few so the nearest finish first; the focus segment's runs alone
-const IDLE = 3000;  // ms before an idle worker exits; each holds ~140 MB at its high-water mark
-const WARM = 30000;  // ms the last one stays, so a scrub or route switch parses with JIT-warm code
+const IDLE = LOW_MEM ? 1000 : 3000;  // ms before an idle worker exits
+const WARM = LOW_MEM ? 1000 : 30000;  // ms the last one stays, so a scrub or route switch parses with JIT-warm code
 const byPrio = (a, b) => a.prio - b.prio;
 let spare = null;  // a disposed loader's warm worker, for the next one (the route switched)
-export const POOL = Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
+export const POOL = LOW_MEM ? 2 : Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 4) - 2));
 
 export class Loader {
   constructor(size = POOL) {

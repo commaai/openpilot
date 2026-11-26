@@ -1,6 +1,7 @@
 // zstd + bz2 decompression for the browser: one call per file, output grows until the stream ends
 #include <stdint.h>
 #include <stdlib.h>
+#define ZSTD_STATIC_LINKING_ONLY  // ZSTD_decompressBound
 #include "zstd.h"
 #include "bzlib.h"
 
@@ -24,6 +25,15 @@ EXPORT void release(void) { free(out); out = NULL; out_len = 0; }
 // returns 0 on success; the output stays valid until release()
 EXPORT int zstd(const uint8_t *src, size_t n) {
   release();
+  // a whole log's size from its block headers (exact to within a block, though rlogs carry no content size): one
+  // allocation of the right size, where a guess that doubles by realloc holds old and new at once, and wasm memory
+  // never shrinks. A truncated log falls through to the stream
+  unsigned long long bound = ZSTD_decompressBound(src, n);
+  if (bound != ZSTD_CONTENTSIZE_ERROR && bound < (1ull << 31) && (out = malloc(bound ? bound : 1))) {
+    size_t r = ZSTD_decompress(out, bound, src, n);
+    if (!ZSTD_isError(r)) { out_len = r; return 0; }
+    release();
+  }
   size_t cap = n * 4 + (1 << 16);
   out = malloc(cap);
   ZSTD_DStream *ds = ZSTD_createDStream();

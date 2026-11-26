@@ -6,12 +6,12 @@ import {events} from "../dom.js";
 import {perf} from "../perf.js";
 import {status} from "../status.js";
 import {lowerBound, partition, upperBound} from "./bounds.js";
-import {Loader, POOL} from "./loader.js";
+import {LOW_MEM, Loader, POOL} from "./loader.js";
 import * as opfs from "./opfs.js";
 import {Can} from "./can.js";
 import {BLOCK, constant, enumRef, minmax, service, times, unpack} from "./pack.js";
 
-const BUDGET = 1.5e9;  // resident column bytes
+const BUDGET = LOW_MEM ? 200e6 : 1.5e9;  // resident column bytes
 const IN_USE = 5000;  // ms since last use that a column counts as in use (never evicted)
 const FANOUT = 8;  // min/max pyramid: blocks of BLOCK samples, then 8 blocks per level up
 const NEAR = 3;  // segments from the focus on that, once in, let the worker pool shrink
@@ -115,7 +115,7 @@ export class Store {
   // the whole pool while the focus area loads, half of it after
   pool() {
     const near = this.route.segments.slice(this.focusSeg, this.focusSeg + NEAR);
-    this.loader.resize(near.every((s) => s.status !== "queued") ? Math.max(2, POOL >> 1) : POOL);
+    this.loader.resize(near.every((s) => s.status !== "queued") ? Math.min(POOL, Math.max(2, POOL >> 1)) : POOL);
   }
 
   // a load's progress: {loaded, total} downloading, {retry, of, error} before a retry, {paused}, {parsing}
