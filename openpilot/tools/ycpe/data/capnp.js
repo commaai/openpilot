@@ -1,5 +1,5 @@
 // rlog reader: walks back-to-back capnp Event messages and pulls every scalar into per-service columns,
-// driven by schema.json (offsets from the capnp compiler). No per-event allocation: the walk follows
+// driven by schema.js (offsets from the capnp compiler). No per-event allocation: the walk follows
 // a lazily built tree of field plans whose leaves point straight at their output column.
 
 // views of the log being read; exported as live bindings for the can() hook, and in mem for generated code

@@ -1,5 +1,5 @@
 // whole messages as plain objects, for the inspector: the reader only keeps columns, so a message is decoded again
-// from the log when it's asked for. Fields follow schema.json; a union holds only its set member, enums are names,
+// from the log when it's asked for. Fields follow schema.js; a union holds only its set member, enums are names,
 // 64-bit integers are Numbers (or exact BigInts, asked for), data is a Uint8Array, and a null struct or list is null.
 import {upperBound} from "./bounds.js";
 import {pointer as follow, root, views, xorDefault} from "./capnp.js";
@@ -57,7 +57,7 @@ export function decode(schema, bytes, big = false) {
   // the pointer at p as a field of type s (ref: struct), t, d, l (ref: element [type, ref]) or p (AnyPointer)
   function value(type, ref, p) {
     const ptr = pointer(p);
-    // schema.json doesn't resolve generics (Map entries): a byte list is text if its only NUL ends it, else data
+    // schema.js doesn't resolve generics (Map entries): a byte list is text if its only NUL ends it, else data
     if (type === "p" && ptr?.elem === 2) type = bytes.subarray(ptr.at, ptr.at + ptr.count).indexOf(0) === ptr.count - 1 ? "t" : "d";
     if (type === "t") return ptr && !ptr.struct && ptr.count ? text.decode(bytes.subarray(ptr.at, ptr.at + ptr.count - 1)) : "";
     if (!ptr || type === "p" || ptr.struct !== (type === "s")) return null;

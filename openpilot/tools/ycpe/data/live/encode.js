@@ -1,7 +1,7 @@
 // capnp Event writer for live sources that have values rather than log bytes (panda CAN frames, panda health).
-// Driven by schema.json, like the reader: event(logMonoTime, valid, "can", [{address, dat, src}]) returns the
+// Driven by schema.js, like the reader: event(logMonoTime, valid, "can", [{address, dat, src}]) returns the
 // event in rlog framing. Only the fields given are written; nested structs are objects, lists are arrays.
-import schema from "../schema.json" with {type: "json"};
+import schema from "../schema.js";
 
 const SIZE = {b: 0, i8: 1, u8: 1, i16: 2, u16: 2, e: 2, i32: 4, u32: 4, f32: 4, i64: 8, u64: 8, f64: 8};
 const LIST_SIZE = {1: 2, 2: 3, 4: 4, 8: 5};  // capnp list element size codes by byte size (bools are 1)

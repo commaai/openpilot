@@ -3,7 +3,7 @@
 // Each open camera publishes its segments to status.js; while the playhead waits on one, the pane says so.
 // Once logs are loading, the onroad alert at the playhead shows over the picture, as in cabana.
 import {SEGMENT, api, segmentAt, slotCount} from "/api.js";
-import {h, css, listeners} from "/dom.js";
+import {h, css, idle, listeners} from "/dom.js";
 import {icon} from "/icons.js";
 import {status} from "/status.js";
 import {CAMERA_NAMES, routeCameraFiles, routeCameras} from "/data/sources.js";
@@ -187,7 +187,7 @@ let hlsReady = null;
 const loadHls = () => hlsReady ||= new Promise((resolve, reject) => {
   const attrs = {integrity: HLS_SRI, crossorigin: "anonymous"};
   document.head.append(h("link", {rel: "preload", as: "script", href: HLS, ...attrs}));
-  requestIdleCallback(() => document.head.append(h("script", {src: HLS, ...attrs, onload: () => resolve(window.Hls), onerror: reject})), {timeout: 1000});
+  idle(() => document.head.append(h("script", {src: HLS, ...attrs, onload: () => resolve(window.Hls), onerror: reject})), 1000);
 });
 export const prefetch = () => loadHls().catch(() => {});
 

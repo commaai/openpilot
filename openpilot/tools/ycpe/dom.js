@@ -293,3 +293,6 @@ export function fitCanvas(cv, w, hgt) {
   g.setTransform(r, 0, 0, r, 0, 0);
   return g;
 }
+
+// fn once the page is idle, or within timeout ms. Safari has no requestIdleCallback
+export const idle = (fn, timeout) => globalThis.requestIdleCallback ? requestIdleCallback(fn, {timeout}) : setTimeout(fn, 1);

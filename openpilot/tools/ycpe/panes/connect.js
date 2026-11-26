@@ -4,7 +4,7 @@
 // connect's control pill. The camera and map panes are mounted here as the layout mounts them. Everything that moves
 // while scrubbing or playing is a transform or a changed text, set in one render through the frame scheduler
 import {SEGMENT, api, segmentAt, segmentAtTime} from "/api.js";
-import {h, css} from "/dom.js";
+import {h, css, idle} from "/dom.js";
 import {cnIcon} from "/pages/connect/icons.js";
 import {segmented} from "/pages/cnui.js";
 import {loadPane} from "/panes.js";
@@ -249,7 +249,7 @@ export function create(ctx, state) {
 
   offs.push(...["t", "range", "play"].map((ev) => clock.on(ev, () => perf.invalidate(pane))), sound.on(() => perf.invalidate(pane)));
   // its menus, and what More info shows of the drive, once the view is up (connect asks as the drive opens)
-  requestIdleCallback(() => import("./connect-menus.js").then((m) => disposed || m.prefetch(ctx)), {timeout: 2000});
+  idle(() => import("./connect-menus.js").then((m) => disposed || m.prefetch(ctx)), 2000);
   if (!started.has(clock)) {
     started.add(clock);
     clock.play();
