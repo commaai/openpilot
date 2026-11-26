@@ -210,7 +210,8 @@ export function download(data, name, keep = 1000) {
   setTimeout(() => URL.revokeObjectURL(a.href), keep);
 }
 
-const copied = (text) => navigator.clipboard.writeText(text).then(() => true, () => false);
+// a page not served securely (http to a LAN address) has no navigator.clipboard
+export const copied = (text) => Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => true, () => false);
 const DENIED = "Couldn't copy: the clipboard was denied";
 
 // text copied, and a toast that says so ("Copied <what>"), or why not

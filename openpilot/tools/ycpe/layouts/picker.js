@@ -1,7 +1,7 @@
 // the layout picker: open a reference layout, import a file (ours or jotpluggler's), or export the view's layout.
 // Custom code in an opened layout stays untrusted until the user reviews it in the code console, except in the
 // bundled references (commaai/openpilot's own layouts).
-import {h, css, download} from "/dom.js";
+import {h, css, download, copied} from "/dom.js";
 import {importLayout, exportLayout, uniqueCustoms, customsOf, plots} from "./import.js";
 
 css(new URL("./picker.css", import.meta.url));
@@ -92,8 +92,8 @@ export function layoutPicker({current, apply, close, name = "layout"}) {
       h("button", {onclick: () => file.click()}, "Import file…"),
       h("button", {onclick: () => download(new Blob([exportLayout(current())], {type: "application/json"}), `${name}.json`)}, "Export"),
       h("button", {title: "Copy a link that opens this page with this layout", onclick: async () => {
-        await navigator.clipboard.writeText(shareUrl(current()));
-        status.textContent = "Link copied: opens this route at the playhead with these tabs. Custom series in it ask before they run.";
+        status.textContent = await copied(shareUrl(current()))
+          ? "Link copied: opens this route at the playhead with these tabs. Custom series in it ask before they run." : "Couldn't copy the link";
       }}, "Copy link with these tabs"),
       file),
     status,

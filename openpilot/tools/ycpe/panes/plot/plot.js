@@ -82,7 +82,7 @@ export function create(ctx, state = {}) {
 
   const pane = {
     name: "plot", el, store, render, resize, dispose, save, addCurves, setCustom,
-    id: state.id || crypto.randomUUID().slice(0, 8),  // kept in its state: undo finds it by this when it's made anew
+    id: state.id || Math.random().toString(36).slice(2, 10),  // kept in its state: undo finds it by this when it's made anew
     draws: (path) => st.curves.some((c) => c.transform && derivedPath(c.path, c.transform) === path),
     get view() { return {y: {...st.y}, range: st.range && [...st.range]}; },
     setView({y, range}) { st.y = {...y}; st.range = range; invalidate(); },
