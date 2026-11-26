@@ -209,9 +209,9 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .ws .pane-body:has(> .plot-pane) { height: min(max(200px, 40vh), calc(100cqh - var(--head))); }
   /* the series browser is a drawer: its filter and a few rows, opening over the plots while it has the focus (a tap
      on a plot, or a double-tapped series going in, closes it) */
-  .ws .pane:has(> .pane-body > .browser) { z-index: 2; }
-  .ws .pane-body:has(> .browser) { height: 124px; }
-  .ws .pane:has(> .pane-body > .browser):focus-within { margin-bottom: calc(124px - 60vh); box-shadow: var(--shadow); }
+  .ws .pane:has(> .pane-body > .browser) { z-index: 2; --drawer: max(124px, 20vh); }  /* 3 rows on a phone, more on a foldable */
+  .ws .pane-body:has(> .browser) { height: var(--drawer); }
+  .ws .pane:has(> .pane-body > .browser):focus-within { margin-bottom: calc(var(--drawer) - 60vh); box-shadow: var(--shadow); }
   .ws .pane:has(> .pane-body > .browser):focus-within > .pane-body { height: 60vh; }
   /* cabana's list, then the selected message's bits, signals and history, then the charts */
   .ws .pane-body:has(> .can-messages) { height: 60vh; }
@@ -251,7 +251,12 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
 
 /* fingers: every control in the bars at least 32 px tall */
 @media (pointer: coarse) {
-  :root { --top: 44px; --head: 34px; }
+  :root { --top: 44px; --head: 34px; touch-action: manipulation; }  /* no double-tap zoom: double-taps are the app's */
+  /* a long-press opens a menu (dom.js touchGestures), not Safari's selection and callout; text fields still select */
+  :is(.topbar, .workspace, .playbar) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  :is(input, textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
+  /* Safari zooms into a focused field under 16px */
+  :is(input:not([type=checkbox], [type=radio], [type=range]), select, textarea) { font-size: max(16px, 1em); }
   .topbar :is(.brand, .crumb, .tbtn, .load-pill, .tab), .playbar :is(.tbtn, select) { min-height: 32px; min-width: 32px; }
   .omnibox { min-height: 32px; }
   .pane-type, .pane-btn { height: 32px; }

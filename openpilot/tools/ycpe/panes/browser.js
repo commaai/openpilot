@@ -50,13 +50,16 @@ export function create(ctx, state = {}) {
     }}, note, spacer, win);
   const id = `series-${++browsers}`;
   const el = h("div", {class: "browser"}, h("div", {class: "bar"}, filter, depr, count), scroller);
-  const pane = {name: "browser", el, render, dispose: () => { for (const off of offs) off(); },
+  const pane = {name: "browser", el, render, dispose: () => { for (const off of offs) off(); removeEventListener("pointerdown", outside, true); },
     save: () => ({filter: st.filter, deprecated: st.deprecated, expanded: [...st.expanded]}),
     resize(w, hgt = el.clientHeight) {
       H = hgt;
       perf.invalidate(pane);
     }};
   scroller.addEventListener("scroll", () => { top = scroller.scrollTop; perf.invalidate(pane); }, {passive: true});
+  // Safari moves no focus on a tap of what can't take it (a plot), so a phone's open series drawer closes on its own
+  const outside = (e) => el.contains(document.activeElement) && !el.closest(".pane")?.contains(e.target) && document.activeElement.blur();
+  if (COARSE) addEventListener("pointerdown", outside, true);
 
   // new paths arrive with segments and are added at most once a frame; a new DBC replaces the /dbc branch
   let all = null, done = 0;  // store.paths(), and how many of them the tree has been through
@@ -231,13 +234,13 @@ export function create(ctx, state = {}) {
   };
   function rowEl(i) {
     if (!pool[i]) {
-      const r = pool[i] = h("div", {class: "row", id: `${id}-${i}`, role: "treeitem", draggable: true,
+      const r = pool[i] = h("div", {class: "row", id: `${id}-${i}`, role: "treeitem", draggable: !COARSE,
         onclick: (e) => click(e, r.k), ondragstart: (e) => dragstart(e, r.k),
         oncontextmenu: (e) => rows[r.k].meta && offer(ctx, e, {path: rows[r.k].path}),
         ondblclick: () => {
           if (!rows[r.k].meta) return;
           plot(ctx, [rows[r.k].path], el);
-          if (COARSE) scroller.blur();  // a phone's series drawer (pages.css) closes over the plot that got it
+          if (COARSE) document.activeElement.blur();  // a phone's series drawer (pages.css) closes over the plot that got it, from its filter too
         }},
       h("span", {class: "twisty"}, icon("chevron", 12)), h("span", {class: "name"}), h("span", {class: "val"}));
       r.flags = {};

@@ -296,3 +296,35 @@ export function fitCanvas(cv, w, hgt) {
 
 // fn once the page is idle, or within timeout ms. Safari has no requestIdleCallback
 export const idle = (fn, timeout) => globalThis.requestIdleCallback ? requestIdleCallback(fn, {timeout}) : setTimeout(fn, 1);
+
+// Safari on a touchscreen fires no contextmenu for a long-press (webkit.org/b/213953), and a double-tap's dblclick
+// isn't dependable (touch-action: manipulation, pages.css, may take it), so from touch both are made here from the
+// pointer events and clicks, and Safari's own touch dblclick is dropped so none comes twice. The long-press's own
+// click is swallowed; a finger that moves is a scroll, not a press
+export function touchGestures() {
+  if (navigator.vendor !== "Apple Computer, Inc." || !matchMedia("(any-pointer: coarse)").matches) return;
+  let press = null, tap = null, touch = false;
+  // a touch's pointer event, as Chrome's own long-press contextmenu is (the plot tells it from a right click so)
+  const fire = (type, target, {clientX, clientY, pointerId}) => target.dispatchEvent(new PointerEvent(type,
+    {bubbles: true, cancelable: true, composed: true, view: window, clientX, clientY, pointerId, pointerType: "touch", isPrimary: true}));
+  const cancel = () => clearTimeout(press?.timer);
+  addEventListener("pointerdown", (e) => {
+    touch = e.pointerType === "touch";
+    cancel();
+    press = touch && e.isPrimary ? {x: e.clientX, y: e.clientY, timer: setTimeout(() => (press.held = true, fire("contextmenu", e.target, e)), 500)} : null;
+  }, true);
+  addEventListener("pointermove", (e) => press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10 && cancel(), true);
+  addEventListener("pointerup", cancel, true);
+  addEventListener("pointercancel", () => (cancel(), press = null), true);
+  addEventListener("click", (e) => {
+    const held = press?.held, from = press;
+    press = null;
+    if (held) return (e.preventDefault(), e.stopImmediatePropagation());
+    if (!from) return;
+    if (tap?.target === e.target && e.timeStamp - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24) {
+      tap = null;
+      fire("dblclick", e.target, e);
+    } else tap = {target: e.target, t: e.timeStamp, x: e.clientX, y: e.clientY};
+  }, true);
+  addEventListener("dblclick", (e) => touch && e.isTrusted && e.stopImmediatePropagation(), true);
+}

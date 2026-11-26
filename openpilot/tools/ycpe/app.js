@@ -1,6 +1,6 @@
 import {USERADMIN, api, auth, segmentAtTime, versionAtLeast} from "/api.js";
 import {daemon} from "/daemon.js";
-import {h, fmt, ask, parseClock, openModal, toast, popover, closePopover, menuList, anchoredPanel} from "/dom.js";
+import {h, fmt, ask, parseClock, openModal, toast, popover, closePopover, menuList, anchoredPanel, touchGestures} from "/dom.js";
 import {logo, icon} from "/icons.js";
 import {perf, hud, perfSection} from "/perf.js";
 import {theme} from "/theme.js";
@@ -26,10 +26,13 @@ import {deviceList, listDevices, deviceRecord} from "/devices.js";
 
 const DONGLE_RE = /^[0-9a-f]{16}$/i;
 const LOG_RE = /^[0-9a-f]{8}--[0-9a-f]{10}$/i;
+// a phone, or a touch screen up to a tablet's (an open foldable): the navigator is over the page, not beside it.
+// style.css agrees
+const NAV_OVER = matchMedia("(max-width: 760px), (pointer: coarse) and (max-width: 1366px)");
 
 export function go(path, replace = false) {
   history[replace ? "replaceState" : "pushState"](null, "", path);
-  if (matchMedia("(max-width: 760px)").matches) document.body.classList.add("nav-hidden");  // a phone's is over the page
+  if (NAV_OVER.matches) document.body.classList.add("nav-hidden");
   render();
 }
 
@@ -102,13 +105,15 @@ const nav = sidebar({
   openFiles: (files) => openFiles(files),
 });
 
-// b shows and hides it, and it stays so; a phone's (over the page) starts hidden
+// b shows and hides it, and it stays so; over the page, it starts hidden and a tap beside it hides it
 const NAV_KEY = "ycpe_nav_hidden";
 function toggleNav(hidden = !document.body.classList.contains("nav-hidden")) {
   document.body.classList.toggle("nav-hidden", hidden);
   localStorage.setItem(NAV_KEY, hidden ? "1" : "");
 }
-document.body.classList.toggle("nav-hidden", (localStorage.getItem(NAV_KEY) ?? (matchMedia("(max-width: 760px)").matches ? "1" : "")) === "1");
+document.body.classList.toggle("nav-hidden", NAV_OVER.matches || localStorage.getItem(NAV_KEY) === "1");
+document.getElementById("main").addEventListener("pointerdown", () => NAV_OVER.matches && document.body.classList.add("nav-hidden"));
+touchGestures();
 
 // ---- top bar ----
 

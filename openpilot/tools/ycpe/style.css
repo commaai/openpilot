@@ -30,6 +30,7 @@
 html, body { margin: 0; height: 100%; }
 body { font: 12px/1.4 var(--font); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
 body.in-ws { overflow: hidden; }
+html:has(> body.in-ws) { overscroll-behavior: none; }  /* a pane scrolled past its end pulls no page bounce or refresh */
 a { color: inherit; }
 button, input, select { font: inherit; color: inherit; }
 /* dropdowns draw their lists in the page (Chrome's customizable select), so the lists take the theme: a native one can
@@ -133,7 +134,7 @@ body.in-ws #main { overflow: hidden; }
 .nav-version { grid-area: version; display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
 .nav-version .tag { padding: 0 4px; font-size: 9px; line-height: 13px; }
 .nav-drive > .strip { grid-area: strip; --spans: 4px; height: 16px; }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1366px) {  /* app.js NAV_OVER */
   .navigator { position: absolute; inset: 0 auto 0 0; z-index: 30; width: min(300px, 85vw); box-shadow: var(--shadow); }
 }
 
@@ -309,7 +310,7 @@ body.loading .topbar::before { content: ""; position: absolute; left: 0; bottom:
 .page-msg h2 { font-size: 20px; margin: 0 0 8px; }
 
 /* pane docking */
-body.docking, body.docking * { cursor: grabbing !important; user-select: none; }
+body.docking, body.docking * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
 .dock-hint { position: fixed; z-index: 45; border: 2px solid var(--accent); border-radius: 5px; background: var(--loop); pointer-events: none; transition: all .08s ease-out; }
 .tab-edit { width: 90px; height: 20px; padding: 0 4px; border: 1px solid var(--accent); border-radius: 3px; background: var(--bg); }
 .help { padding: 0; }
