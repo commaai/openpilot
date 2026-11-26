@@ -51,7 +51,7 @@ function card(...children) {
 }
 
 function tokenForm(next) {
-  const input = h("input", {class: "field mono", placeholder: "eyJ0eXAiOiJKV1Qi…", autocomplete: "off", spellcheck: false, required: true});
+  const input = h("input", {class: "field mono", placeholder: "eyJ0eXAiOiJKV1Qi…", autocomplete: "off", required: true});
   const error = h("p", {class: "small error", hidden: true});
   const button = h("button", {class: "button"}, "Use token");
   const form = h("form", {class: "token-form", onsubmit: async (e) => {

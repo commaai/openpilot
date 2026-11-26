@@ -6,6 +6,13 @@ const ENUMERATED = new Set(["draggable", "contenteditable", "spellcheck"]);
 // the only DOM helper: h(tag, attrs, ...children)
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
+  // text fields here take names, paths and ids: a phone's keyboard doesn't capitalize, correct or underline them
+  // (unless attrs say so; a false attr is left out, so spellcheck: false alone wouldn't turn it off)
+  if (tag === "input" || tag === "textarea") {
+    el.setAttribute("autocapitalize", "off");
+    el.setAttribute("autocorrect", "off");
+    el.spellcheck = false;
+  }
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === "class") el.className = v;
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);

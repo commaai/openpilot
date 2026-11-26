@@ -138,7 +138,7 @@ export async function openPair() {
 
   // without a camera or a reader: say why, and take the link pasted instead (user mode, as connect: without a camera
   // only why; the paste is for a browser that can't read the code)
-  const input = h("input", {class: "field mono", placeholder: "https://connect.comma.ai/?pair=…", "aria-label": "Pair link", autocomplete: "off", spellcheck: false, required: true});
+  const input = h("input", {class: "field mono", placeholder: "https://connect.comma.ai/?pair=…", "aria-label": "Pair link", autocomplete: "off", required: true});
   const fallback = (why, paste = true) => {
     fill(body, h("p", {}, why), userMode() && h("br"), h("p", {}, "You can also scan the QR code using any other QR code reader application."),
       (paste || !userMode()) && h("form", {class: "pair-paste", onsubmit: (e) => { e.preventDefault(); read(input.value.trim()); }},

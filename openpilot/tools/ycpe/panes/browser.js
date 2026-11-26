@@ -28,7 +28,7 @@ export function create(ctx, state = {}) {
   let top = 0;  // the scroller's scrollTop, kept from its scroll events: reading it in render would force a layout
   let nodes = new Map();  // path → tree node, for every node in the tree
 
-  const filter = h("input", {type: "search", class: "filter", placeholder: "filter, or /regex/", value: st.filter, spellcheck: false,
+  const filter = h("input", {type: "search", class: "filter", placeholder: "filter, or /regex/", value: st.filter,
     oninput: () => { st.filter = filter.value; refresh(true); },
     onkeydown: (e) => {
       if (e.key === "Escape") { filter.value = st.filter = ""; refresh(true); }

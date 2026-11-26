@@ -29,6 +29,8 @@
 [hidden] { display: none !important; }  /* over the classes that set a display */
 html, body { margin: 0; height: 100%; }
 body { font: 12px/1.4 var(--font); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+/* a phone on its side: the page (viewport-fit=cover, for the playbar's home-indicator room) clear of the notch */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 body.in-ws { overflow: hidden; }
 html:has(> body.in-ws) { overscroll-behavior: none; }  /* a pane scrolled past its end pulls no page bounce or refresh */
 a { color: inherit; }
