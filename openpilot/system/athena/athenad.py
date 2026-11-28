@@ -214,8 +214,7 @@ def get_route_source() -> str | None:
 def can_sleep() -> bool:
   params = Params()
   network_type = HARDWARE.get_network_type()
-  # only comma four's modem has a doorbell
-  if not (params.get_bool("IsOffroad") and network_type in CELL_NETWORK_TYPES and "doorbell" in HARDWARE.get_modem_state()):
+  if not (params.get_bool("IsOffroad") and network_type in CELL_NETWORK_TYPES):
     return False
   metered = HARDWARE.get_network_metered(network_type)
   return not (any(t.name == "ws_proxy" for t in threading.enumerate()) or params.get_bool("IsLiveStreaming") or

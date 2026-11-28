@@ -597,7 +597,6 @@ class TestAthenadSleep(OpenpilotTestCase):
     blockers = {
       "onroad": lambda: self.params.put_bool("IsOffroad", False, block=True),
       "wifi": lambda: setattr(self, "network_type", log.DeviceState.NetworkType.wifi),
-      "old AGNOS": lambda: self.modem.clear(),
       "ssh": lambda: threading.Thread(target=proxy_end.wait, name="ws_proxy", daemon=True).start(),
       "livestream": lambda: self.params.put_bool("IsLiveStreaming", True, block=True),
       "uploading": lambda: athenad.cur_upload_items.update({0: item}),
