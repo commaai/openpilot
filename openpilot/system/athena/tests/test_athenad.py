@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import requests
 import shutil
+import socket
 import time
 import threading
 import queue
@@ -523,3 +524,10 @@ class TestAthenadMethods(OpenpilotTestCase):
     # ensure the list is all logs except most recent
     sl = athenad.get_logs_to_send_sorted()
     assert sl == fl[:-1]
+
+  def test_shutdown_sockets(self):
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname(), timeout=1) as sock, server.accept()[0]:
+      athenad.shutdown_sockets("10.0.0.1")
+      sock.sendall(b"still connected")
+      athenad.shutdown_sockets("127.0.0.1")
+      assert sock.recv(1) == b""

@@ -190,7 +190,28 @@ class UploadQueueCache:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
 
-def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None) -> None:
+def get_route_source() -> str | None:
+  # local address of the default route. connecting a UDP socket does the route lookup without sending anything
+  try:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+      sock.connect(("8.8.8.8", 443))
+      return sock.getsockname()[0]
+  except OSError:
+    return None
+
+
+def shutdown_sockets(source: str | None) -> None:
+  # wake up threads stuck on a network that's gone, like an upload blocked in send()
+  fd_dir = "/proc/self/fd"
+  for fd in os.listdir(fd_dir) if os.path.isdir(fd_dir) else []:
+    with suppress(OSError):
+      if os.readlink(f"{fd_dir}/{fd}").startswith("socket:"):
+        with socket.socket(fileno=os.dup(int(fd))) as sock:
+          if sock.family == socket.AF_INET and sock.type == socket.SOCK_STREAM and sock.getsockname()[0] == source:
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None, route_source: str | None) -> None:
   end_event = threading.Event()
 
   threads = [
@@ -213,6 +234,10 @@ def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None) -> None:
     while not end_event.wait(0.1):
       if exit_event is not None and exit_event.is_set():
         end_event.set()
+      elif (new_source := get_route_source()) != route_source:
+        cloudlog.event("athenad.handle_long_poll.route_changed", old=route_source, new=new_source)
+        end_event.set()
+        shutdown_sockets(route_source)
   except (KeyboardInterrupt, SystemExit):
     end_event.set()
     raise
@@ -972,7 +997,8 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
         cloudlog.exception("athenad.ws_recv.timeout")
         end_event.set()
     except Exception:
-      cloudlog.exception("athenad.ws_recv.exception")
+      if not end_event.is_set():
+        cloudlog.exception("athenad.ws_recv.exception")
       end_event.set()
 
 
@@ -988,7 +1014,8 @@ def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
     except queue.Empty:
       pass
     except Exception:
-      cloudlog.exception("athenad.ws_send.exception")
+      if not end_event.is_set():
+        cloudlog.exception("athenad.ws_send.exception")
       end_event.set()
 
 
@@ -1038,6 +1065,7 @@ def main(exit_event: threading.Event | None = None):
   conn_start = None
   conn_retries = 0
   while exit_event is None or not exit_event.is_set():
+    route_source = get_route_source()
     try:
       if conn_start is None:
         conn_start = time.monotonic()
@@ -1054,7 +1082,7 @@ def main(exit_event: threading.Event | None = None):
       conn_retries = 0
       cur_upload_items.clear()
 
-      handle_long_poll(ws, exit_event)
+      handle_long_poll(ws, exit_event, route_source)
 
       ws.close()
     except (KeyboardInterrupt, SystemExit):
@@ -1068,7 +1096,10 @@ def main(exit_event: threading.Event | None = None):
       conn_retries += 1
       params.remove("LastAthenaPingTime")
 
-    time.sleep(backoff(conn_retries))
+    # back off, but retry right away when the network changes
+    retry_at = time.monotonic() + backoff(conn_retries)
+    while time.monotonic() < retry_at and get_route_source() == route_source:
+      time.sleep(0.1)
 
 
 if __name__ == "__main__":
