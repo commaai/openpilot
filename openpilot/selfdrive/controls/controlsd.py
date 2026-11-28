@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import deque
 import math
 from numbers import Number
 
@@ -44,6 +45,7 @@ class Controls:
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
     self.steer_limited_by_safety = False
+    self.steer_request_history: deque[float] = deque(maxlen=2)
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -127,6 +129,19 @@ class Controls:
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 
+    # carOutput reflects the carControl request from 2 control steps ago due to card's publish/apply ordering
+    if self.sm['selfdriveState'].active:
+      if len(self.steer_request_history) == self.steer_request_history.maxlen:
+        CO = self.sm['carOutput']
+        if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
+          self.steer_limited_by_safety = abs(self.steer_request_history[0] - CO.actuatorsOutput.steeringAngleDeg) > \
+                                                STEER_ANGLE_SATURATION_THRESHOLD
+        else:
+          self.steer_limited_by_safety = abs(self.steer_request_history[0] - CO.actuatorsOutput.torque) > 1e-2
+    else:
+      self.steer_limited_by_safety = False
+      self.steer_request_history.clear()
+
     actuators.curvature = self.desired_curvature
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
@@ -145,6 +160,10 @@ class Controls:
       if not math.isfinite(attr):
         cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
         setattr(actuators, p, 0.0)
+
+    if self.sm['selfdriveState'].active:
+      req = actuators.steeringAngleDeg if self.CP.steerControlType == car.CarParams.SteerControlType.angle else actuators.torque
+      self.steer_request_history.append(req)
 
     return CC, lac_log
 
@@ -175,14 +194,6 @@ class Controls:
     if self.sm.valid['driverAssistance']:
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
-
-    if self.sm['selfdriveState'].active:
-      CO = self.sm['carOutput']
-      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-        self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
-                                              STEER_ANGLE_SATURATION_THRESHOLD
-      else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency

@@ -30,6 +30,11 @@ LP_FILTER_CUTOFF_HZ = 1.2
 JERK_LOOKAHEAD_SECONDS = 0.19
 JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
+FF_GAIN_RATE = 0.5
+FF_GAIN_MIN = 0.5
+FF_GAIN_MAX = 1.8
+FF_GAIN_MIN_LAT_ACCEL = 0.5
+FF_GAIN_NORM = 0.5
 VERSION = 1
 
 class LatControlTorque(LatControl):
@@ -45,8 +50,12 @@ class LatControlTorque(LatControl):
     self.lat_accel_request_buffer = deque([0.] * self.lat_accel_request_buffer_len , maxlen=self.lat_accel_request_buffer_len)
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
+    self.ff_gain = 1.0
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
+    if self.torque_params.latAccelFactor > 0 and latAccelFactor > 0:
+      scaled = self.ff_gain * (latAccelFactor / self.torque_params.latAccelFactor)
+      self.ff_gain = float(np.clip(scaled, min(self.ff_gain, 1.0), max(self.ff_gain, 1.0)))
     self.torque_params.latAccelFactor = latAccelFactor
     self.torque_params.latAccelOffset = latAccelOffset
     self.torque_params.friction = friction
@@ -77,7 +86,7 @@ class LatControlTorque(LatControl):
     raw_lateral_jerk = (self.lat_accel_request_buffer[lookahead_idx+1] - self.lat_accel_request_buffer[lookahead_idx-1]) / (2 * self.dt)
     desired_lateral_jerk = self.jerk_filter.update(raw_lateral_jerk)
     gravity_adjusted_future_lateral_accel = future_desired_lateral_accel - roll_compensation
-    ff = gravity_adjusted_future_lateral_accel
+    ff = self.ff_gain * gravity_adjusted_future_lateral_accel
     # latAccelOffset corrects roll compensation bias from device roll misalignment relative to car roll
     ff -= self.torque_params.latAccelOffset
     ff += get_friction(error + JERK_GAIN * desired_lateral_jerk, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
@@ -89,9 +98,18 @@ class LatControlTorque(LatControl):
       # do error correction in lateral acceleration space, convert at end to handle non-linear torque responses correctly
       pid_log.error = float(error)
 
-      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+      integrator_unwinding = self.pid.i * error < 0
+      freeze_integrator = (steer_limited_by_safety and not integrator_unwinding) or CS.steeringPressed or CS.vEgo < 5
       output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)
       output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
+
+      gravity_adjusted_setpoint = setpoint - roll_compensation
+      if (not steer_limited_by_safety and (self.steer_max - abs(output_torque) >= 1e-3) and
+          not CS.steeringPressed and CS.vEgo >= 5 and abs(gravity_adjusted_setpoint) > FF_GAIN_MIN_LAT_ACCEL):
+        self.ff_gain = float(np.clip(
+          self.ff_gain + FF_GAIN_RATE * (error * gravity_adjusted_setpoint / (FF_GAIN_NORM + gravity_adjusted_setpoint ** 2)) * self.dt,
+          FF_GAIN_MIN, FF_GAIN_MAX
+        ))
 
       pid_log.active = True
       pid_log.p = float(self.pid.p)
