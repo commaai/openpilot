@@ -289,12 +289,18 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
     end_event.wait(RETRY_DELAY)
 
 
+def network_metered() -> bool:
+  # not deviceState, it lags a network change by up to 10 s. unknown might be a modem that hasn't reported in yet
+  network_type = HARDWARE.get_network_type()
+  return network_type == NetworkType.none or HARDWARE.get_network_metered(network_type)
+
+
 def cb(sm, item, tid, sz: int, cur: int) -> None:
   # Abort transfer if connection changed to metered after starting upload
   if not item.allow_cellular:
     if (time.monotonic() - sm.recv_time['deviceState']) > DEVICE_STATE_UPDATE_INTERVAL:
       sm.update(0)
-      if sm['deviceState'].networkMetered:
+      if sm['deviceState'].networkMetered and network_metered():
         raise AbortTransferException
 
   cur_upload_items[tid] = replace(item, progress=cur / sz if sz else 1)
@@ -328,9 +334,7 @@ def upload_handler(end_event: threading.Event) -> None:
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      # not deviceState, it lags a network change by up to 10 s. unknown might be a modem that hasn't reported in yet
-      current_type = HARDWARE.get_network_type()
-      metered = current_type == NetworkType.none or HARDWARE.get_network_metered(current_type)
+      metered = network_metered()
       network_type = sm['deviceState'].networkType.raw
       if metered and (not item.allow_cellular):
         retry_upload(tid, end_event, False)
@@ -630,8 +634,9 @@ class VideoClips:
 
   def getClipState(self, route: str | None = None) -> dict:
     route_match = re.search(RE.ROUTE_NAME, route or "")
+    requests = self._requests()  # before the disk, so a clip finishing in between isn't missed
     clips = self._on_disk()
-    for request in self._requests():
+    for request in requests:
       encoding = os.path.exists(os.path.join(self.clip_path, f".{request.filename}"))
       clips[request.filename] = {**asdict(request), "status": "encoding" if encoding else "queued"}
     state = {"clips": sorted(clips.values(), key=lambda clip: clip["requested_at"], reverse=True)}

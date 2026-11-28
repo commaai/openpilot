@@ -273,6 +273,16 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert not os.path.exists(os.path.join(clips.clip_path, "a.mp4"))
     assert [clip.source_end_time for clip in clips._requests()] == [120]
 
+  def test_upload_cb_rechecks_stale_metered(self, mocker):
+    sm = mocker.MagicMock(recv_time={'deviceState': 0})
+    sm['deviceState'].networkMetered = True  # lags a switch to wifi
+    item = athenad.UploadItem(path="qlog", url="http://localhost", headers={}, created_at=0, id='0' * 40)
+    mocker.patch.object(athenad, "network_metered", return_value=False)
+    athenad.cb(sm, item, 0, 10, 5)
+    mocker.patch.object(athenad, "network_metered", return_value=True)
+    with self.assertRaises(athenad.AbortTransferException):
+      athenad.cb(sm, item, 0, 10, 5)
+
   def test_strip_extension(self):
     # any requested log file with an invalid extension won't return as existing
     fn = self._create_file('qlog.bz2')
