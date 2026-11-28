@@ -68,13 +68,13 @@ runs-on = "up-mici"
 timeout-minutes = 45
 
 [[jobs.install.steps]]
-name = "Install the release on a fresh mici"
-run = "scripts/test_mici_install.sh https://openpilot.comma.ai origin/release-mici"
+name = "Install this branch on a fresh mici"
+run = 'scripts/test_mici_install.sh "https://installer.comma.ai/${GIT_REPO%/*}/$GIT_BRANCH" "$GIT_COMMIT"'
 timeout-minutes = 20
 
 [[jobs.install.steps]]
-name = "Install this branch on a fresh mici"
-run = 'scripts/test_mici_install.sh "https://installer.comma.ai/${GIT_REPO%/*}/$GIT_BRANCH" "$GIT_COMMIT"'
+name = "Install the release on a fresh mici"
+run = "scripts/test_mici_install.sh https://openpilot.comma.ai origin/release-mici"
 timeout-minutes = 20
 
 [jobs.replay]
