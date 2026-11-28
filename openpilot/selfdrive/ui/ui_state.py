@@ -163,7 +163,7 @@ class UIState:
     drop_realtime()
     while True:
       self.update_params()
-      time.sleep(PARAM_UPDATE_TIME)
+      time.sleep(PARAM_UPDATE_TIME if device.awake else 1.0)
 
   def _update_state(self) -> None:
     # Handle panda states updates

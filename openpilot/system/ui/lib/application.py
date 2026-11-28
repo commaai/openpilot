@@ -8,7 +8,9 @@ import sys
 import numpy as np
 import raylib_nb as rl
 import threading
+import select
 import subprocess
+import glob
 from contextlib import contextmanager
 from collections.abc import Callable
 from collections import deque
@@ -141,6 +143,7 @@ class MouseState:
     self._lock = threading.Lock()
     self._exit_event = threading.Event()
     self._thread = None
+    self.idle = False  # display off: wait for touches instead of polling
 
   def get_events(self) -> list[MouseEvent]:
     with self._lock:
@@ -160,7 +163,24 @@ class MouseState:
       self._thread.join()
 
   def _run_thread(self):
+    # raylib reads its own fds, these only tell us when there's something to read
+    input_fds = []
+    for f in [] if PC else glob.glob("/dev/input/event*"):
+      try:
+        input_fds.append(os.open(f, os.O_RDONLY | os.O_NONBLOCK))
+      except OSError:
+        pass
     while not self._exit_event.is_set():
+      if self.idle and input_fds:
+        for fd in select.select(input_fds, [], [], 1.0)[0]:
+          try:
+            while os.read(fd, 4096):
+              pass
+          except BlockingIOError:
+            pass
+          except OSError:  # device went away
+            input_fds.remove(fd)
+            os.close(fd)
       rl.poll_input_events()
       self._handle_mouse_event()
       self._rk.keep_time()
@@ -450,6 +470,7 @@ class GuiApplication:
 
   def set_should_render(self, should_render: bool):
     self._should_render = should_render
+    self._mouse.idle = not should_render
 
   def texture(self, asset_path: str, width: int | None = None, height: int | None = None,
               alpha_premultiply=False, keep_aspect_ratio=True, flip_x: bool = False) -> rl.Texture:
@@ -603,7 +624,8 @@ class GuiApplication:
         if not self._should_render:
           if PC:
             rl.poll_input_events()
-          time.sleep(1 / self._target_fps)
+          # nothing to draw, only wake up for state changes like ignition or a touch
+          time.sleep(0.1)
           yield False, 0.0, 0.0
           continue
 
