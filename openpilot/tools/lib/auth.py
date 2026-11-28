@@ -55,6 +55,7 @@ class ClientRedirectHandler(BaseHTTPRequestHandler):
       return
 
     query_parsed = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+    assert isinstance(self.server, ClientRedirectServer)
     with self.server.result_lock:
       if not self.server.query_params and ('code' in query_parsed or 'error' in query_parsed):
         self.server.query_params = query_parsed

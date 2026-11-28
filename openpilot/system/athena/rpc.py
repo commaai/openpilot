@@ -61,7 +61,7 @@ class Dispatcher(dict[str, Callable[..., Any]]):
 
   def add_method(self, f: Callable[..., Any] | None = None, *, name: str | None = None, **validators: Validator):
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-      method = name or fn.__name__
+      method = name or getattr(fn, '__name__', repr(fn))
       sig = inspect.signature(fn)
       if set(sig.parameters) != set(validators):
         raise TypeError(f"{method}: params {sorted(sig.parameters)} need exactly one validator each, got {sorted(validators)}")

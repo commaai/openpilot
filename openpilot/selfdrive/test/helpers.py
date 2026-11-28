@@ -83,12 +83,13 @@ def processes_context(processes, init_time=0, ignore_stopped=None):
     if n < len(processes) - 1:
       time.sleep(init_time)
 
-  assert all(managed_processes[name].proc.exitcode is None for name in processes)
+  procs = [managed_processes[name] for name in processes]
+  assert all(p.proc is not None and p.proc.exitcode is None for p in procs)
 
   try:
-    yield [managed_processes[name] for name in processes]
+    yield procs
     # assert processes are still started
-    assert all(managed_processes[name].proc.exitcode is None for name in processes if name not in ignore_stopped)
+    assert all(p.proc is not None and p.proc.exitcode is None for p in procs if p.name not in ignore_stopped)
   finally:
     for p in processes:
       managed_processes[p].stop()

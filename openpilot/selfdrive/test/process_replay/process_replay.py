@@ -25,6 +25,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.timeout import Timeout
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.selfdrive.test.process_replay.vision_meta import meta_from_camera_state, available_streams
 from openpilot.selfdrive.test.process_replay.capture import ProcessOutputCapture
 from openpilot.tools.lib.logreader import LogIterable
@@ -165,6 +166,7 @@ class ProcessContainer:
     return self.cfg.subs
 
   def _clean_env(self):
+    assert self.environ_config is not None
     for k in self.environ_config.keys():
       if k in os.environ:
         del os.environ[k]
@@ -214,6 +216,7 @@ class ProcessContainer:
 
   def _start_process(self):
     if self.capture is not None:
+      assert isinstance(self.process, NativeProcess | PythonProcess)
       self.process.launcher = LauncherWithCapture(self.capture, self.process.launcher)  # ty: ignore[invalid-assignment]  # intentional wrapper
     self.process.start()
 
@@ -253,6 +256,7 @@ class ProcessContainer:
     with self.prefix:
       self.process.signal(signal.SIGKILL)
       self.process.stop()
+      assert self.rc is not None
       self.rc.close_context()
       self.prefix.clean_dirs()
       self._clean_env()
