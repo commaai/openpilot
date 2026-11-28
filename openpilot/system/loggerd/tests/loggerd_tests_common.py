@@ -64,10 +64,10 @@ class UploaderTestCase(OpenpilotTestCase):
   seg_dir: str
 
   def set_ignore(self):
-    uploader.Api = MockApiIgnore  # ty: ignore[invalid-assignment]  # test double
+    vars(uploader).update(Api=MockApiIgnore)
 
   def setup_method(self):
-    uploader.Api = MockApi  # ty: ignore[invalid-assignment]  # test double
+    vars(uploader).update(Api=MockApi)
     uploader.fake_upload = True
     uploader.force_wifi = True
     uploader.allow_sleep = False

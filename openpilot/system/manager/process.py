@@ -125,6 +125,8 @@ class ManagerProcess(ABC):
 
 
 class NativeProcess(ManagerProcess):
+  launcher: Callable[..., None]
+
   def __init__(self, name, cwd, cmdline, should_run, enabled=True):
     self.name = name
     self.cwd = cwd
@@ -149,6 +151,8 @@ class NativeProcess(ManagerProcess):
 
 
 class PythonProcess(ManagerProcess):
+  launcher: Callable[..., None]
+
   def __init__(self, name, module, should_run, enabled=True):
     self.name = name
     self.module = module

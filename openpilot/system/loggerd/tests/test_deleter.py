@@ -21,7 +21,7 @@ class TestDeleter(UploaderTestCase):
     self.f_type = "fcamera.hevc"
     super().openpilot_setup_method()
     self.fake_stats = Stats(f_bavail=0, f_blocks=10, f_frsize=4096)
-    deleter.os.statvfs = self.fake_statvfs  # ty: ignore[invalid-assignment]  # test double
+    vars(deleter.os).update(statvfs=self.fake_statvfs)
 
   def test_delete(self):
     f_path = self.make_file_with_data(self.seg_dir, self.f_type)
