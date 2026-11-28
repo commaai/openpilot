@@ -590,7 +590,7 @@ class TestAthenadSleep(OpenpilotTestCase):
     self.network_type, self.metered, self.seen = log.DeviceState.NetworkType.cell4G, True, []
     athenad.upload_queue = queue.PriorityQueue()
     athenad.cur_upload_items.clear()
-    self.sleep_rings, self.retry_at = multiprocessing.Value('q', -1), multiprocessing.Value('d', 0.0)
+    self.sleep_rings = multiprocessing.Value('q', -1)
 
   def test_can_sleep(self):
     item = athenad.UploadItem(path='', url='', headers={}, created_at=0, id='')
@@ -623,7 +623,7 @@ class TestAthenadSleep(OpenpilotTestCase):
     athena.settimeout(5)
     try:
       end_event = threading.Event()
-      athenad.ws_manage(mock.Mock(sock=sock), end_event, self.sleep_rings, self.retry_at)
+      athenad.ws_manage(mock.Mock(sock=sock), end_event, self.sleep_rings)
       assert athena.recv(1) == b''  # hung up
       assert end_event.is_set() and self.sleep_rings.value == 3
       assert self.params.get("ModemDoorbell") == f"{athenad.ATHENA_HOST}/ws/v2/0000000000000000/doorbell fake-token"
@@ -648,13 +648,13 @@ class TestAthenadSleep(OpenpilotTestCase):
     mocker.patch.object(athenad, "DOORBELL_WAIT_S", 1)
     self.modem["doorbell"] = False
     ws, end_event = mock.Mock(), threading.Event()
-    thread = threading.Thread(target=athenad.ws_manage, args=(ws, end_event, self.sleep_rings, self.retry_at))
+    thread = threading.Thread(target=athenad.ws_manage, args=(ws, end_event, self.sleep_rings))
     thread.start()
-    with Timeout(5, "doorbell never gave up"):
-      while self.retry_at.value == 0:
+    with Timeout(5, "never asked for the doorbell"):
+      while not any(self.seen):
         time.sleep(0.01)
+    time.sleep(1.5)
     end_event.set()
     thread.join()
-    assert any(self.seen) and self.params.get("ModemDoorbell") is None
-    assert self.retry_at.value > time.monotonic() + 3500 and self.sleep_rings.value == -1
+    assert self.params.get("ModemDoorbell") is None and self.sleep_rings.value == -1
     ws.sock.shutdown.assert_not_called()

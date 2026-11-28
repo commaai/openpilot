@@ -63,7 +63,6 @@ RECONNECT_TIMEOUT_S = 70
 # idle offroad on cellular, hang up and let the modem sleep; athena wakes us via a doorbell the modem holds (ModemDoorbell)
 SLEEP_IDLE_S = 60
 DOORBELL_WAIT_S = 30
-DOORBELL_RETRY_S = 3600
 
 RETRY_DELAY = 10  # seconds
 MAX_RETRY_COUNT = 30  # Try for at most 5 minutes if upload fails immediately
@@ -215,7 +214,7 @@ def get_route_source() -> str | None:
 def can_sleep() -> bool:
   params = Params()
   network_type = HARDWARE.get_network_type()
-  # old AGNOS has no doorbell, and never sleeps
+  # only comma four's modem has a doorbell
   if not (params.get_bool("IsOffroad") and network_type in CELL_NETWORK_TYPES and "doorbell" in HARDWARE.get_modem_state()):
     return False
   metered = HARDWARE.get_network_metered(network_type)
@@ -249,7 +248,7 @@ def fork(target: Callable, *args) -> multiprocessing.process.BaseProcess:
   return process
 
 
-def run_session(ws_uri: str, dongle_id: str, retries: int, sleep_rings, doorbell_retry_at) -> None:
+def run_session(ws_uri: str, dongle_id: str, retries: int, sleep_rings) -> None:
   # each connection gets a fresh process. killing it, like on a network change, drops all of its sockets and threads at once
   die_with_parent()
   start = time.monotonic()
@@ -266,7 +265,7 @@ def run_session(ws_uri: str, dongle_id: str, retries: int, sleep_rings, doorbell
 
   end_event = threading.Event()
   threads = [
-    threading.Thread(target=ws_manage, args=(ws, end_event, sleep_rings, doorbell_retry_at), name='ws_manage'),
+    threading.Thread(target=ws_manage, args=(ws, end_event, sleep_rings), name='ws_manage'),
     threading.Thread(target=ws_recv, args=(ws, end_event), name='ws_recv'),
     threading.Thread(target=ws_send, args=(ws, end_event), name='ws_send'),
     threading.Thread(target=upload_handler, args=(end_event,), name='upload_handler'),
@@ -1080,9 +1079,8 @@ def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
       end_event.set()
 
 
-def ws_manage(ws: WebSocket, end_event: threading.Event, sleep_rings, doorbell_retry_at) -> None:
-  """sleep_rings and doorbell_retry_at are shared with main: when it hangs up to sleep, sleep_rings is the doorbell's
-  ring count at that point."""
+def ws_manage(ws: WebSocket, end_event: threading.Event, sleep_rings) -> None:
+  """sleep_rings is shared with main: when it hangs up to sleep, the doorbell's ring count at that point."""
   global last_active
   params = Params()
   onroad_prev = None
@@ -1108,7 +1106,7 @@ def ws_manage(ws: WebSocket, end_event: threading.Event, sleep_rings, doorbell_r
 
     if not can_sleep():
       last_active = time.monotonic()
-    elif time.monotonic() >= max(last_active + SLEEP_IDLE_S, doorbell_retry_at.value):
+    elif time.monotonic() >= last_active + SLEEP_IDLE_S:
       dongle_id = params.get("DongleId")
       token = Api(dongle_id).get_token({'identity': f'{dongle_id}/doorbell'}, expiry_hours=7*24)
       params.put("ModemDoorbell", f"{ATHENA_HOST}/ws/v2/{dongle_id}/doorbell {token}", block=True)
@@ -1125,9 +1123,7 @@ def ws_manage(ws: WebSocket, end_event: threading.Event, sleep_rings, doorbell_r
           sock.shutdown(socket.SHUT_RDWR)  # athena must not send to a sleeping modem
         break
       params.remove("ModemDoorbell")
-      if state.get("doorbell") is not True and not end_event.is_set():  # not just athena going away, or an RPC
-        cloudlog.event("athenad.doorbell_failed", error=True)
-        doorbell_retry_at.value = time.monotonic() + DOORBELL_RETRY_S
+      last_active = time.monotonic()  # try again after another idle minute
 
     if end_event.wait(5):
       break
@@ -1149,7 +1145,6 @@ def main(exit_event: threading.Event | None = None):
   ws_uri = ATHENA_HOST + "/ws/v2/" + dongle_id
   sleep_rings = multiprocessing.Value('q', -1)  # set by a session that hung up to sleep
   params.remove("ModemDoorbell")  # in case we died asleep
-  doorbell_retry_at = multiprocessing.Value('d', 0.0)
 
   # this process only supervises, it has no threads so forking is safe
   session = route_source = None
@@ -1160,7 +1155,7 @@ def main(exit_event: threading.Event | None = None):
       if (new_source := get_route_source()) != route_source:
         route_source, conn_retries = new_source, 0  # a new network starts over without backoff
 
-      session, started = fork(run_session, ws_uri, dongle_id, conn_retries, sleep_rings, doorbell_retry_at), time.monotonic()
+      session, started = fork(run_session, ws_uri, dongle_id, conn_retries, sleep_rings), time.monotonic()
       retry_at = math.inf
       # back off once the session ends, but reconnect right away when the network changes
       while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(0.1):
