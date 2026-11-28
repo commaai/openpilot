@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import fcntl
 import hashlib
 import itertools
 import json
@@ -19,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from functools import partial, total_ordering
@@ -172,6 +173,7 @@ class AbortTransferException(Exception):
 
 
 class UploadQueueCache:
+  lock = threading.Lock()
 
   @staticmethod
   def initialize(upload_queue: Queue[UploadItem]) -> None:
@@ -186,10 +188,11 @@ class UploadQueueCache:
   @staticmethod
   def cache(upload_queue: Queue[UploadItem]) -> None:
     try:
-      # in-flight uploads too, the session can be killed at any time
-      queue: list[UploadItem | None] = list(upload_queue.queue) + list(cur_upload_items.values())
-      items = [asdict(replace(i, current=False, progress=0)) for i in queue if i is not None and (i.id not in cancelled_uploads)]
-      Params().put("AthenadUploadQueue", items, block=True)
+      with UploadQueueCache.lock:  # so an older snapshot can't overwrite a newer one
+        # in-flight uploads too, the session can be killed at any time
+        queue: list[UploadItem | None] = list(upload_queue.queue) + list(cur_upload_items.values())
+        items = [asdict(replace(i, current=False, progress=0)) for i in queue if i is not None and (i.id not in cancelled_uploads)]
+        Params().put("AthenadUploadQueue", items, block=True)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
@@ -280,13 +283,19 @@ def jsonrpc_handler(end_event: threading.Event) -> None:
       send_queue_push(json.dumps({"error": str(e)}), SEND_PRIORITY_HIGH)
 
 
+def finish_upload(tid: int) -> None:
+  cur_upload_items[tid] = None
+  UploadQueueCache.cache(upload_queue)
+
+
 def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = True) -> None:
   item = cur_upload_items[tid]
   retry = item is not None and item.retry_count < MAX_RETRY_COUNT
-  if retry:
-    new_retry_count = item.retry_count + 1 if increase_count else item.retry_count
-    upload_queue.put_nowait(replace(item, retry_count=new_retry_count, progress=0, current=False))
-  cur_upload_items[tid] = None
+  with UploadQueueCache.lock:  # move it back atomically
+    if retry:
+      new_retry_count = item.retry_count + 1 if increase_count else item.retry_count
+      upload_queue.put_nowait(replace(item, retry_count=new_retry_count, progress=0, current=False))
+    cur_upload_items[tid] = None
   UploadQueueCache.cache(upload_queue)
 
   if retry:
@@ -316,21 +325,30 @@ def upload_handler(end_event: threading.Event) -> None:
     cur_upload_items[tid] = None
 
     try:
-      cur_upload_items[tid] = item = replace(upload_queue.get(timeout=1), current=True)
+      with upload_queue.not_empty:  # wait for work without taking it
+        upload_queue.not_empty.wait_for(lambda: upload_queue.queue, timeout=1)
+      with UploadQueueCache.lock:  # so a cache snapshot sees the item either queued or in flight
+        cur_upload_items[tid] = item = replace(upload_queue.get_nowait(), current=True)
 
       if item.id in cancelled_uploads:
-        cancelled_uploads.remove(item.id)
+        with UploadQueueCache.lock:  # so a cache snapshot never saves it
+          cur_upload_items[tid] = None
+          cancelled_uploads.remove(item.id)
         continue
 
       # Remove item if too old
       age = datetime.now() - datetime.fromtimestamp(item.created_at / 1000)
       if age.total_seconds() > MAX_AGE:
         cloudlog.event("athena.upload_handler.expired", item=item, error=True)
+        finish_upload(tid)
         continue
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      metered = sm['deviceState'].networkMetered
+      # not deviceState, it lags a network change by up to 10 s and the session starts right after one.
+      # connected but unknown might be a modem that hasn't reported in yet
+      current_type = HARDWARE.get_network_type()
+      metered = current_type == NetworkType.none or HARDWARE.get_network_metered(current_type)
       network_type = sm['deviceState'].networkType.raw
       if metered and (not item.allow_cellular):
         retry_upload(tid, end_event, False)
@@ -351,8 +369,7 @@ def upload_handler(end_event: threading.Event) -> None:
             retry_upload(tid, end_event)
           else:
             cloudlog.event("athena.upload_handler.success", fn=fn, sz=sz, network_type=network_type, metered=metered)
-            cur_upload_items[tid] = None
-            UploadQueueCache.cache(upload_queue)
+            finish_upload(tid)
       except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.SSLError):
         cloudlog.event("athena.upload_handler.timeout", fn=fn, sz=sz, network_type=network_type, metered=metered)
         retry_upload(tid, end_event)
@@ -364,6 +381,7 @@ def upload_handler(end_event: threading.Event) -> None:
       pass
     except Exception:
       cloudlog.exception("athena.upload_handler.exception")
+      finish_upload(tid)
 
 
 def _do_upload(upload_item: UploadItem, callback: Callable | None = None) -> requests.Response:
@@ -457,6 +475,17 @@ class VideoClips:
     self.clip_path = os.path.join(Paths.log_root(), "clips")
     self.queue_path = os.path.join(self.clip_path, ".queue")
 
+  @contextmanager
+  def _locked(self):
+    # requests are created and deleted by the session process, finished by the worker process
+    os.makedirs(self.queue_path, exist_ok=True)
+    fd = os.open(self.queue_path, os.O_RDONLY)  # the directory itself, no request name can collide with it
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX)
+      yield
+    finally:
+      os.close(fd)
+
   def _request_path(self, filename: str) -> str:
     return os.path.join(self.queue_path, filename)
 
@@ -465,11 +494,13 @@ class VideoClips:
       names = [name for name in os.listdir(self.queue_path) if not name.startswith(".")]
     except FileNotFoundError:
       return []
-    clips = []
-    for name in names:
-      with suppress(OSError, TypeError, ValueError), open(self._request_path(name)) as f:
-        clips.append(self.Clip(**json.load(f)))
+    clips = [clip for name in names if (clip := self._request(name)) is not None]
     return sorted(clips, key=lambda clip: clip.requested_at)
+
+  def _request(self, filename: str) -> Clip | None:
+    with suppress(OSError, TypeError, ValueError), open(self._request_path(filename)) as f:
+      return self.Clip(**json.load(f))
+    return None
 
   def _encode(self, clip: Clip, inputs: Iterable[str], output_path: str, start_time: float, duration: float) -> None:
     inputs = list(inputs)
@@ -504,7 +535,7 @@ class VideoClips:
           process.wait(timeout=0.5)
           break
         except subprocess.TimeoutExpired:
-          if not os.path.exists(self._request_path(clip.filename)):  # deleted
+          if self._request(clip.filename) != clip:  # deleted or replaced
             process.terminate()
       if process.returncode != 0:
         raise RuntimeError(f"clip encoder exited with code {process.returncode}")
@@ -540,15 +571,15 @@ class VideoClips:
         )
         self._encode(clip, inputs, temporary_path, clip.source_start_time - first_segment * SEGMENT_LENGTH,
                      clip.source_end_time - clip.source_start_time)
-        os.replace(temporary_path, output_path)
-        try:
-          os.unlink(self._request_path(clip.filename))
-        except FileNotFoundError:
-          os.unlink(output_path)  # deleted while finishing
+        with self._locked():
+          if self._request(clip.filename) == clip:
+            os.replace(temporary_path, output_path)
+            os.unlink(self._request_path(clip.filename))
       except Exception:
-        with suppress(FileNotFoundError):
-          os.unlink(self._request_path(clip.filename))
-          cloudlog.exception("athena.video_clip.failed")
+        with self._locked():
+          if self._request(clip.filename) == clip:
+            os.unlink(self._request_path(clip.filename))
+            cloudlog.exception("athena.video_clip.failed")
       finally:
         with suppress(OSError):
           os.unlink(temporary_path)
@@ -616,11 +647,11 @@ class VideoClips:
     assert filename == os.path.basename(filename), "invalid filename"
     request = self.Clip(route_name, camera, source_start_time, source_end_time, clip["bitrate"], clip["speedup"],
                         filename, datetime.now().timestamp())
-    os.makedirs(self.queue_path, exist_ok=True)
     temporary_path = self._request_path(f".{filename}")
-    with open(temporary_path, "w") as f:
-      json.dump(asdict(request), f)
-    os.replace(temporary_path, self._request_path(filename))
+    with self._locked():
+      with open(temporary_path, "w") as f:
+        json.dump(asdict(request), f)
+      os.replace(temporary_path, self._request_path(filename))
 
   def getClipState(self, route: str | None = None) -> dict:
     route_match = re.search(RE.ROUTE_NAME, route or "")
@@ -636,9 +667,10 @@ class VideoClips:
 
   def deleteClip(self, filename: str) -> None:
     assert filename == os.path.basename(filename), "invalid filename"
-    for path in (self._request_path(filename), os.path.join(self.clip_path, filename)):
-      with suppress(FileNotFoundError):
-        os.unlink(path)  # the worker stops encoding it
+    with self._locked():
+      for path in (self._request_path(filename), os.path.join(self.clip_path, filename)):
+        with suppress(FileNotFoundError):
+          os.unlink(path)  # the worker stops encoding it
 
   def getClipChunk(self, filename: str, offset: int) -> dict:
     assert filename == os.path.basename(filename) and not filename.startswith("."), "invalid filename"
@@ -1074,14 +1106,17 @@ def main(exit_event: threading.Event | None = None):
   ws_uri = ATHENA_HOST + "/ws/v2/" + dongle_id
 
   # this process only supervises, it has no threads so forking is safe
-  session = clip_worker = None
+  session = clip_worker = route_source = None
   conn_retries = 0
   try:
     while not exit_event.is_set():
       if clip_worker is None or not clip_worker.is_alive():
         clip_worker = fork(video_clips.worker)
 
-      route_source = get_route_source()
+      # a new network starts over without backoff
+      if (new_source := get_route_source()) != route_source:
+        conn_retries = 0
+      route_source = new_source
       session = fork(run_session, ws_uri, dongle_id, conn_retries)
       while session.is_alive() and get_route_source() == route_source and not exit_event.is_set():
         session.join(0.1)

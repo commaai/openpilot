@@ -253,6 +253,26 @@ class TestAthenadMethods(OpenpilotTestCase):
       worker.kill()
     assert sorted(os.listdir(clips.clip_path)) == [".queue", "a.mp4"]
 
+  def test_video_clip_replaced_while_encoding(self, mocker):
+    class Done(BaseException):
+      pass
+    clips = athenad.VideoClips()
+    route = "0000000000000000|2021-03-29--13-32-47"
+    def encode(self, clip, inputs, output_path, start_time, duration):
+      if clip.source_end_time == 120:
+        raise Done  # the worker moved on to the replacement
+      clips.createClip(route, 0, 120, {"camera": "fcamera.hevc", "filename": "a.mp4", "bitrate": 1, "speedup": 1})
+      with open(output_path, "w") as f:
+        f.write("stale")
+    mocker.patch.object(athenad.VideoClips, "_encode", encode)
+    mocker.patch.object(athenad, "die_with_parent")
+    mocker.patch.object(athenad.time, "sleep", side_effect=Done)  # or the queue went idle
+    clips.createClip(route, 0, 60, {"camera": "fcamera.hevc", "filename": "a.mp4", "bitrate": 1, "speedup": 1})
+    with self.assertRaises(Done):
+      clips.worker()
+    assert not os.path.exists(os.path.join(clips.clip_path, "a.mp4"))
+    assert [clip.source_end_time for clip in clips._requests()] == [120]
+
   def test_strip_extension(self):
     # any requested log file with an invalid extension won't return as existing
     fn = self._create_file('qlog.bz2')
@@ -378,10 +398,12 @@ class TestAthenadMethods(OpenpilotTestCase):
     item = athenad.UploadItem(path=fn, url="http://localhost:44444/qlog.zst", headers={}, created_at=ts, id='', allow_cellular=True)
 
     athenad.upload_queue.put_nowait(item)
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
     self._wait_for_upload()
     time.sleep(0.1)
 
     assert athenad.upload_queue.qsize() == 0
+    assert self.params.get("AthenadUploadQueue") == []  # not restored by the next session
 
   def test_list_upload_queue_empty(self):
     items = dispatcher["listUploadQueue"]()
