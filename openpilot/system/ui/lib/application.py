@@ -450,7 +450,7 @@ class GuiApplication:
   def set_should_render(self, should_render: bool):
     self._should_render = should_render
 
-  def texture(self, asset_path: str, width: int | None = None, height: int | None = None,
+  def texture(self, asset_path: str, width: float | None = None, height: float | None = None,
               alpha_premultiply=False, keep_aspect_ratio=True, flip_x: bool = False) -> rl.Texture:
     if width is not None:
       width = round(width)
@@ -713,7 +713,7 @@ class GuiApplication:
       font = font_fallback(font)
       return rl._orig_draw_text_ex(font, text, position, font_size * FONT_SCALE, spacing, tint)
 
-    rl.draw_text_ex = _draw_text_ex_scaled
+    vars(rl).update(draw_text_ex=_draw_text_ex_scaled)
 
   def _patch_scissor_mode(self):
     if self._scale == 1.0:
@@ -727,7 +727,7 @@ class GuiApplication:
         int(x * self._scale), int(y * self._scale),
         int(math.ceil(width * self._scale)), int(math.ceil(height * self._scale)))
 
-    rl.begin_scissor_mode = _begin_scissor_mode_scaled
+    vars(rl).update(begin_scissor_mode=_begin_scissor_mode_scaled)
 
   def _set_log_callback(self):
     def trace_log_callback(log_level, text_str):

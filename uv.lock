@@ -199,15 +199,15 @@ wheels = [
 
 [[package]]
 name = "comma-deps-raylib"
-version = "6.0.0.1.post111"
+version = "6.0.0.1.post115"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/97/614b2dd15710950a249aea01c1fe31e5691faad69362ed07edc3afd80da9/comma_deps_raylib-6.0.0.1.post111-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:500fa2ee2f9bedf71c2a3997dbdb46d60043c738a97c4233a2e9f04d53272c0d", size = 2406957, upload-time = "2026-11-10T03:48:13.416Z" },
-    { url = "https://files.pythonhosted.org/packages/de/6e/e6c4cda3c8f36478a8f6864c8f1eb6460b274c3da29d2d7dc77177e6a9c9/comma_deps_raylib-6.0.0.1.post111-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:e01c098576e5c89f956b2b53278769176367b68110b6d076aebf30baa6d7779d", size = 12112629, upload-time = "2026-11-10T03:48:17.565Z" },
-    { url = "https://files.pythonhosted.org/packages/76/72/7a2772f43ffad2623371adcac4fdd52797691c8a15ab6d1e672949050b24/comma_deps_raylib-6.0.0.1.post111-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:76549d65abe3b6c7abbbf4e3169d93bdee585d6e1ca7a05641305ea9e744dd05", size = 8512769, upload-time = "2026-11-10T03:48:22.26Z" },
+    { url = "https://files.pythonhosted.org/packages/24/3b/3b81a3e573c8e24ddc35dfc39faa03482a1d867f99ba7cd4cb13f7c16ecc/comma_deps_raylib-6.0.0.1.post115-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:b5c708f3d983a57d611c1186998ed2d954586efa0259eeb7062a2a5555d45c76", size = 2414099, upload-time = "2026-11-28T18:15:33.627Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/bc/999b43dd7522fe22e0b60769f7de6d0ba7ed912c77799847fb348ba0ead0/comma_deps_raylib-6.0.0.1.post115-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:f3cefe2ce0df1fc47faab7b1048cae31f98cfe1a750d1cfa52dddcb5a16ef719", size = 12121046, upload-time = "2026-11-28T18:15:37.716Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/68/c8ac4f53e6a5e8f9ca76aa448dd729a44422000241e10769a6584a1319ef/comma_deps_raylib-6.0.0.1.post115-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:72d61b7f3b5aac3fbfe3e74c5dbe4e0cbbbe7df4054e8e850f2a02f877c6451e", size = 8519187, upload-time = "2026-11-28T18:15:42.509Z" },
 ]
 
 [[package]]
