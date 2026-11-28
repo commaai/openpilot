@@ -355,7 +355,7 @@ class ListItem(Widget):
     # Only draw title and icon for items that have them
     if self.title:
       # Draw icon if present
-      if self.icon:
+      if self._icon_texture is not None:
         rl.draw_texture_ex(self._icon_texture, rl.Vector2(content_x, self._rect.y + (ITEM_BASE_HEIGHT - self._icon_texture.height) / 2), 0.0, 1.0, rl.WHITE)
         text_x += ICON_SIZE + ITEM_PADDING
 

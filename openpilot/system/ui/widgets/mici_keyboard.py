@@ -369,8 +369,9 @@ class MiciKeyboard(Widget):
             rl.draw_circle_gradient(rl.Vector2(key_x + key.rect.width / 2, key_y + key.rect.height / 2),
                                     SELECTED_CHAR_FONT_SIZE, rl.Color(0, 0, 0, circle_alpha), rl.BLANK)
           else:  # AGNOS updater compatibility for raylib 5
-            rl.draw_circle_gradient(int(key_x + key.rect.width / 2), int(key_y + key.rect.height / 2),
-                                    SELECTED_CHAR_FONT_SIZE, rl.Color(0, 0, 0, circle_alpha), rl.BLANK)
+            center_x, center_y = int(key_x + key.rect.width / 2), int(key_y + key.rect.height / 2)
+            # the stubs describe raylib 6
+            rl.draw_circle_gradient(center_x, center_y, SELECTED_CHAR_FONT_SIZE, rl.Color(0, 0, 0, circle_alpha), rl.BLANK)  # ty: ignore[invalid-argument-type, too-many-positional-arguments]
         else:
           # move other keys away from selected key a bit
           dx = key.original_position.x - self._closest_key[0].original_position.x
