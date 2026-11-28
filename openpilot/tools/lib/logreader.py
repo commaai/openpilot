@@ -184,7 +184,7 @@ def auto_source(identifier: str, sources: list[Source], default_mode: ReadMode) 
           raise FileNotFoundError(f"Did not find {fn} for seg idxs {needed_seg_idxs} of {sr.route_name}")
 
       except Exception as e:
-        exceptions[source.__name__] = e
+        exceptions[getattr(source, '__name__', repr(source))] = e
 
     if fn == try_fns[0]:
       missing_logs = len(needed_seg_idxs)

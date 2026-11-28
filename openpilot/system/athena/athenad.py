@@ -791,6 +791,7 @@ def startLocalProxy(remote_ws_uri: str, local_port: int) -> dict[str, int]:
                            enable_multithread=True)
 
     # Set TOS to keep connection responsive while under load.
+    assert ws.sock is not None
     ws.sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, SSH_TOS)
 
     ssock, csock = socket.socketpair()

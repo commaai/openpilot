@@ -25,6 +25,7 @@ class TestPlotJuggler(OpenpilotTestCase):
     with subprocess.Popen(f'QT_QPA_PLATFORM=offscreen {pj} "{DEMO_ROUTE}/:2"',
                            stderr=subprocess.PIPE, shell=True, start_new_session=True) as p:
       # Wait for "Done reading Rlog data" signal from the plugin
+      assert p.stderr is not None
       output = "\n"
       with Timeout(180, error_msg=output):
         while output.splitlines()[-1] != "Done reading Rlog data":
