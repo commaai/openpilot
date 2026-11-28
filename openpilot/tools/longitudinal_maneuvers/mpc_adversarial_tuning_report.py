@@ -1,7 +1,6 @@
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import sys
-import markdown
 import numpy as np
 
 from openpilot.cereal import log
@@ -41,7 +40,7 @@ def render_section(heading, evaluated):
   for maneuver, valid, logs in evaluated:
     groups[float(maneuver.v_ego[0]), float(maneuver.x_lead[0])].append((maneuver, valid, logs))
 
-  htmls = [markdown.markdown(f'# {heading}')]
+  htmls = [f'<h1>{heading}</h1>']
   table_rows = []
   for (v0, d0), group in groups.items():
     results = {i: logs for i, (_, _, logs) in enumerate(group)}
@@ -61,7 +60,7 @@ def render_section(heading, evaluated):
         'PASS' if valid else 'CRASH',
       ])
 
-    htmls.append(markdown.markdown(f'## v0 = {v0:g} m/s, d0 = {d0:g} m'))
+    htmls.append(f'<h2>v0 = {v0:g} m/s, d0 = {d0:g} m</h2>')
     htmls.append(get_html_from_results(results, labels, PLOT_AXES, styles))
 
   headers = [
@@ -100,8 +99,8 @@ def generate_adversarial_tuning_report(personality=log.LongitudinalPersonality.r
 
   return [
     REPORT_CSS,
-    markdown.markdown('# MPC adversarial lead-prediction tuning report'),
-    markdown.markdown('## Active parameters'),
+    '<h1>MPC adversarial lead-prediction tuning report</h1>',
+    '<h2>Active parameters</h2>',
     params_table,
     *section_htmls,
   ]
