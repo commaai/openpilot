@@ -1,4 +1,5 @@
 import configparser
+import contextlib
 import glob
 import json
 import os
@@ -366,6 +367,10 @@ class HardwareComma(HardwareBase):
         sudo_write('0', f'/sys/class/kgsl/kgsl-3d0/{f}')
       sudo_write('6', '/sys/class/kgsl/kgsl-3d0/min_pwrlevel')
       sudo_write('6', '/sys/class/kgsl/kgsl-3d0/max_pwrlevel')
+      # the kernel only drops the bus vote that force_bus_on held when the GPU next powers down, and offroad nothing
+      # uses the GPU. the leftover vote blocks CX collapse and AOSS sleep, opening and closing the GPU powers it down
+      with contextlib.suppress(OSError):
+        os.close(os.open('/dev/kgsl-3d0', os.O_RDWR))
     else:
       sudo_write('1', '/sys/class/kgsl/kgsl-3d0/max_pwrlevel')
       sudo_write('1', '/sys/class/kgsl/kgsl-3d0/min_pwrlevel')
