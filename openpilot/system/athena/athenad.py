@@ -226,12 +226,14 @@ def can_sleep() -> bool:
 def sleep_until_woken(rings: int, exit_event: threading.Event) -> None:
   params = Params()
   route_source = get_route_source()
-  for i in itertools.count():
-    if i % 30 == 0:  # asleep is not offline
+  for i in itertools.count():  # the ring often, the rest every 5 s
+    if i % 150 == 0:  # asleep is not offline
       params.put("LastAthenaPingTime", int(time.monotonic() * 1e9))
+    if exit_event.wait(0.2):
+      break
     state = HARDWARE.get_modem_state()
-    if (exit_event.wait(1) or state.get("doorbell_rings") != rings or state.get("doorbell") is not True or
-        not can_sleep() or get_route_source() != route_source):
+    if (state.get("doorbell_rings") != rings or state.get("doorbell") is not True or
+        (i % 25 == 0 and (not can_sleep() or get_route_source() != route_source))):
       break
   cloudlog.event("athenad.wake")
 
