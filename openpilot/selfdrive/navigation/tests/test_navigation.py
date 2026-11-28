@@ -116,7 +116,9 @@ class RangeHandler(BaseHTTPRequestHandler):
       self.send_response(200)
       self.end_headers()
       return
-    offset, end = map(int, re.findall(r'bytes=(\d+)-(\d+)', self.headers['Range'])[0])
+    m = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers['Range'])
+    assert m is not None
+    offset, end = map(int, m.groups())
     data = self.server.archive[offset:end + 1]
     self.send_response(206)
     self.send_header('Content-Range', f'bytes {offset}-{end}/{len(self.server.archive)}')

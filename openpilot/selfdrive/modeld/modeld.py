@@ -218,8 +218,7 @@ class ModelState:
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
-    out_device = self.outputs['outputs'].device
-    if self.chestnut and isinstance(out_device, str) and (err := Device[out_device].error_state.host.view(fmt='q')[0]):
+    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
       after_enqueue()

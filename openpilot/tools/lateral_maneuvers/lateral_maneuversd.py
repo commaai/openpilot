@@ -193,7 +193,8 @@ def main():
     pm.send('alertDebug', alert_msg)
 
     plan_send.valid = maneuver is not None and maneuver.active and complete_cnt == 0
-    if maneuver is not None and plan_send.valid:
+    if plan_send.valid:
+      assert maneuver is not None
       plan_send.lateralManeuverPlan.desiredCurvature = maneuver._baseline_curvature + accel / max(v_ego, MIN_SPEED) ** 2
     pm.send('lateralManeuverPlan', plan_send)
 
