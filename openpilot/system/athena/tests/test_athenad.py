@@ -332,7 +332,7 @@ class TestAthenadMethods(OpenpilotTestCase):
     time.sleep(0.1)
 
     # TODO: verify that upload actually succeeded
-    # TODO: also check that end_event and metered network raises AbortTransferException
+    # TODO: also check that metered network raises AbortTransferException
     assert athenad.upload_queue.qsize() == 0
 
   @parameterized.expand([(500,True), (412,False)], names=("status", "retry"))
@@ -478,8 +478,6 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert asdict(athenad.upload_queue.queue[-1]) == asdict(item1)
 
   def test_start_local_proxy(self, mock_create_connection, mocker):
-    end_event = threading.Event()
-
     ws_recv = queue.Queue()
     ws_send = queue.Queue()
     mock_ws = MockWebsocket(ws_recv, ws_send)
@@ -491,7 +489,7 @@ class TestAthenadMethods(OpenpilotTestCase):
     socket_thread = threading.Thread(target=echo_socket.run)
     socket_thread.start()
 
-    athenad.startLocalProxy(end_event, 'ws://localhost:1234', port)
+    athenad.startLocalProxy('ws://localhost:1234', port)
 
     ws_recv.put_nowait(b'ping')
     try:

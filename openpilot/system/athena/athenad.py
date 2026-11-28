@@ -190,8 +190,7 @@ class UploadQueueCache:
     try:
       with UploadQueueCache.lock:  # so an older snapshot can't overwrite a newer one
         # in-flight uploads too, the session can be killed at any time
-        queue: list[UploadItem | None] = list(upload_queue.queue) + list(cur_upload_items.values())
-        items = [asdict(replace(i, current=False, progress=0)) for i in queue if i is not None and (i.id not in cancelled_uploads)]
+        items = [{**item, "current": False, "progress": 0} for item in listUploadQueue()]
         Params().put("AthenadUploadQueue", items, block=True)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
@@ -218,9 +217,22 @@ def fork(target: Callable, *args) -> multiprocessing.process.BaseProcess:
   return process
 
 
-def handle_long_poll(ws: WebSocket) -> None:
-  end_event = threading.Event()
+def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
+  # each connection gets a fresh process. killing it, like on a network change, drops all of its sockets and threads at once
+  die_with_parent()
+  start = time.monotonic()
+  cloudlog.event("athenad.main.connecting_ws", ws_uri=ws_uri, retries=retries)
+  try:
+    ws = create_connection(ws_uri, cookie="jwt=" + Api(dongle_id).get_token(), enable_multithread=True, timeout=30.0)
+  except (ConnectionError, TimeoutError, WebSocketException):
+    sys.exit(1)
+  except Exception:
+    cloudlog.exception("athenad.main.exception")
+    sys.exit(1)
+  cloudlog.event("athenad.main.connected_ws", ws_uri=ws_uri, retries=retries, duration=time.monotonic() - start)
+  UploadQueueCache.initialize(upload_queue)
 
+  end_event = threading.Event()
   threads = [
     threading.Thread(target=ws_manage, args=(ws, end_event), name='ws_manage'),
     threading.Thread(target=ws_recv, args=(ws, end_event), name='ws_recv'),
@@ -238,33 +250,10 @@ def handle_long_poll(ws: WebSocket) -> None:
   for thread in threads:
     thread.daemon = True
     thread.start()
-  end_event.wait()
-
-
-def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
-  # each connection gets a fresh process. killing it, like on a network change, drops all of its sockets and threads at once
-  die_with_parent()
-  start = time.monotonic()
-  cloudlog.event("athenad.main.connecting_ws", ws_uri=ws_uri, retries=retries)
-  try:
-    ws = create_connection(ws_uri,
-                           cookie="jwt=" + Api(dongle_id).get_token(),
-                           enable_multithread=True,
-                           timeout=30.0)
-  except (ConnectionError, TimeoutError, WebSocketException):
-    sys.exit(1)
-  except Exception:
-    cloudlog.exception("athenad.main.exception")
-    sys.exit(1)
-  cloudlog.event("athenad.main.connected_ws", ws_uri=ws_uri, retries=retries, duration=time.monotonic() - start)
-
-  UploadQueueCache.initialize(upload_queue)
-  handle_long_poll(ws)
+  end_event.wait()  # any thread ending the session ends the process
 
 
 def jsonrpc_handler(end_event: threading.Event) -> None:
-  dispatcher.add_method(partial(startLocalProxy, end_event), name="startLocalProxy",
-                        remote_ws_uri=regex(r'wss://ssh\.comma\.ai(:(443|8443))?/[0-9a-f]{16}'), local_port=one_of(8022, *LOCAL_PORT_WHITELIST))
   while not end_event.is_set():
     try:
       data = recv_queue.get(timeout=1)
@@ -293,26 +282,20 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
   retry = item is not None and item.retry_count < MAX_RETRY_COUNT
   with UploadQueueCache.lock:  # move it back atomically
     if retry:
-      new_retry_count = item.retry_count + 1 if increase_count else item.retry_count
-      upload_queue.put_nowait(replace(item, retry_count=new_retry_count, progress=0, current=False))
+      upload_queue.put_nowait(replace(item, retry_count=item.retry_count + increase_count, progress=0, current=False))
     cur_upload_items[tid] = None
   UploadQueueCache.cache(upload_queue)
-
   if retry:
     end_event.wait(RETRY_DELAY)
 
 
-def cb(sm, item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
+def cb(sm, item, tid, sz: int, cur: int) -> None:
   # Abort transfer if connection changed to metered after starting upload
-  # or if athenad is shutting down to re-connect the websocket
   if not item.allow_cellular:
     if (time.monotonic() - sm.recv_time['deviceState']) > DEVICE_STATE_UPDATE_INTERVAL:
       sm.update(0)
       if sm['deviceState'].networkMetered:
         raise AbortTransferException
-
-  if end_event.is_set():
-    raise AbortTransferException
 
   cur_upload_items[tid] = replace(item, progress=cur / sz if sz else 1)
 
@@ -345,8 +328,7 @@ def upload_handler(end_event: threading.Event) -> None:
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      # not deviceState, it lags a network change by up to 10 s and the session starts right after one.
-      # connected but unknown might be a modem that hasn't reported in yet
+      # not deviceState, it lags a network change by up to 10 s. unknown might be a modem that hasn't reported in yet
       current_type = HARDWARE.get_network_type()
       metered = current_type == NetworkType.none or HARDWARE.get_network_metered(current_type)
       network_type = sm['deviceState'].networkType.raw
@@ -363,7 +345,7 @@ def upload_handler(end_event: threading.Event) -> None:
 
         cloudlog.event("athena.upload_handler.upload_start", fn=fn, sz=sz, network_type=network_type, metered=metered, retry_count=item.retry_count)
 
-        with _do_upload(item, partial(cb, sm, item, tid, end_event)) as response:
+        with _do_upload(item, partial(cb, sm, item, tid)) as response:
           if response.status_code not in (200, 201, 401, 403, 412):
             cloudlog.event("athena.upload_handler.retry", status_code=response.status_code, fn=fn, sz=sz, network_type=network_type, metered=metered)
             retry_upload(tid, end_event)
@@ -490,12 +472,10 @@ class VideoClips:
     return os.path.join(self.queue_path, filename)
 
   def _requests(self) -> list[Clip]:
-    try:
-      names = [name for name in os.listdir(self.queue_path) if not name.startswith(".")]
-    except FileNotFoundError:
-      return []
-    clips = [clip for name in names if (clip := self._request(name)) is not None]
-    return sorted(clips, key=lambda clip: clip.requested_at)
+    with suppress(FileNotFoundError):
+      clips = [clip for name in os.listdir(self.queue_path) if not name.startswith(".") and (clip := self._request(name))]
+      return sorted(clips, key=lambda clip: clip.requested_at)
+    return []
 
   def _request(self, filename: str) -> Clip | None:
     with suppress(OSError, TypeError, ValueError), open(self._request_path(filename)) as f:
@@ -530,13 +510,10 @@ class VideoClips:
           escaped_path = path.replace("'", "'\\''")
           process.stdin.write(f"file 'file:{escaped_path}'\noption framerate {CAMERA_FPS}\nduration {SEGMENT_LENGTH}\n")
         process.stdin.close()
-      while True:
-        try:
-          process.wait(timeout=0.5)
-          break
-        except subprocess.TimeoutExpired:
-          if self._request(clip.filename) != clip:  # deleted or replaced
-            process.terminate()
+      while process.poll() is None:
+        if self._request(clip.filename) != clip:  # deleted or replaced
+          process.kill()  # encoderd ignores SIGTERM
+        time.sleep(0.5)
       if process.returncode != 0:
         raise RuntimeError(f"clip encoder exited with code {process.returncode}")
     finally:
@@ -544,7 +521,7 @@ class VideoClips:
         if process.stdin is not None:
           process.stdin.close()
       if process.poll() is None:
-        process.terminate()
+        process.kill()
         process.wait()
 
   def worker(self) -> None:
@@ -552,15 +529,12 @@ class VideoClips:
     with suppress(FileNotFoundError), os.scandir(self.clip_path) as entries:
       for entry in entries:
         if entry.name.startswith(".") and entry.is_file():
-          os.unlink(entry.path)  # left over from a killed encode
-
+          os.unlink(entry.path)  # left over from a killed encode, including encoderd's lock that blocks the deleter
     while True:
-      requests = self._requests()
-      if not requests:
+      if not (queued := self._requests()):
         time.sleep(1)
         continue
-
-      clip = requests[0]
+      clip = queued[0]
       temporary_path = os.path.join(self.clip_path, f".{clip.filename}")
       output_path = os.path.join(self.clip_path, clip.filename)
       try:
@@ -581,8 +555,9 @@ class VideoClips:
             os.unlink(self._request_path(clip.filename))
             cloudlog.exception("athena.video_clip.failed")
       finally:
-        with suppress(OSError):
-          os.unlink(temporary_path)
+        for path in (temporary_path, f"{temporary_path}.lock"):  # encoderd leaves its lock when killed
+          with suppress(OSError):
+            os.unlink(path)
 
   def _on_disk(self) -> dict[str, dict]:
     clips = {}
@@ -794,7 +769,8 @@ def setRouteViewed(route: str) -> dict[str, int | str]:
   return {"success": 1}
 
 
-def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local_port: int) -> dict[str, int]:
+@dispatcher.add_method(remote_ws_uri=regex(r'wss://ssh\.comma\.ai(:(443|8443))?/[0-9a-f]{16}'), local_port=one_of(8022, *LOCAL_PORT_WHITELIST))
+def startLocalProxy(remote_ws_uri: str, local_port: int) -> dict[str, int]:
   try:
     # migration, can be removed once 0.9.8 is out for a while
     if local_port == 8022:
@@ -819,7 +795,7 @@ def startLocalProxy(global_end_event: threading.Event, remote_ws_uri: str, local
 
     proxy_end_event = threading.Event()
     threads = [
-      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event, global_end_event)),
+      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event)),
       threading.Thread(target=ws_proxy_send, args=(ws, local_sock, csock, proxy_end_event))
     ]
     for thread in threads:
@@ -974,8 +950,8 @@ def log_handler(end_event: threading.Event) -> None:
       cloudlog.exception("athena.log_handler.exception")
 
 
-def ws_proxy_recv(ws: WebSocket, local_sock: socket.socket, ssock: socket.socket, end_event: threading.Event, global_end_event: threading.Event) -> None:
-  while not (end_event.is_set() or global_end_event.is_set()):
+def ws_proxy_recv(ws: WebSocket, local_sock: socket.socket, ssock: socket.socket, end_event: threading.Event) -> None:
+  while not end_event.is_set():
     try:
       sock = ws.sock
       if sock is None:
@@ -1106,35 +1082,28 @@ def main(exit_event: threading.Event | None = None):
   ws_uri = ATHENA_HOST + "/ws/v2/" + dongle_id
 
   # this process only supervises, it has no threads so forking is safe
-  session = clip_worker = route_source = None
+  session = route_source = None
   conn_retries = 0
+  clip_worker = fork(video_clips.worker)
   try:
     while not exit_event.is_set():
-      if clip_worker is None or not clip_worker.is_alive():
-        clip_worker = fork(video_clips.worker)
-
-      # a new network starts over without backoff
       if (new_source := get_route_source()) != route_source:
-        conn_retries = 0
-      route_source = new_source
-      session = fork(run_session, ws_uri, dongle_id, conn_retries)
-      while session.is_alive() and get_route_source() == route_source and not exit_event.is_set():
-        session.join(0.1)
-      if session.is_alive():  # the network changed, reconnect right away
-        session.kill()
-        session.join()
-        continue
+        route_source, conn_retries = new_source, 0  # a new network starts over without backoff
 
-      if session.exitcode == 0:
-        conn_retries = 0
-      else:
-        conn_retries += 1
-        params.remove("LastAthenaPingTime")
-
-      # back off, but retry right away when the network changes
-      retry_at = time.monotonic() + backoff(conn_retries)
+      session, started = fork(run_session, ws_uri, dongle_id, conn_retries), time.monotonic()
+      retry_at = math.inf
+      # back off once the session ends, but reconnect right away when the network changes
       while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(0.1):
-        pass
+        if not clip_worker.is_alive():
+          clip_worker = fork(video_clips.worker)
+        if retry_at == math.inf and not session.is_alive():
+          # a connection that ends right away, like the server closing it, still backs off
+          conn_retries = 0 if session.exitcode == 0 and time.monotonic() - started > 10 else conn_retries + 1
+          if conn_retries:
+            params.remove("LastAthenaPingTime")
+          retry_at = time.monotonic() + backoff(conn_retries)
+      session.kill()
+      session.join()
   finally:
     for process in (session, clip_worker):
       if process is not None:
