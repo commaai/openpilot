@@ -1001,4 +1001,4 @@ auth.on((reason) => {
   render();
 });
 render();
-if (/iphone|ipad|ipod/i.test(navigator.userAgent)) import("/pages/install.js").then((m) => m.installPrompt()).then((el) => el && document.body.append(el));
+if (/iphone|ipad|ipod/i.test(navigator.userAgent)) import("/pages/install.js").then((m) => m.installPrompt()).then((el) => el && document.getElementById("app").append(el));  // under the page, not over it

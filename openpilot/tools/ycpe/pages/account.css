@@ -70,10 +70,11 @@
 @media (min-width: 521px) { .cn-referrals { width: calc(100% - 48px); } }
 @media (min-width: 1081px) { .cn-referrals { margin-inline: 24px; } }
 
-.install { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); left: 12px; z-index: 40; display: flex; align-items: flex-start; gap: 10px; padding: 12px 8px 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); box-shadow: var(--shadow); font-size: 14px; }
+.install { flex: none; display: flex; align-items: flex-start; gap: 10px; margin: 8px 12px calc(8px + env(safe-area-inset-bottom)); padding: 12px 8px 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); font-size: 14px; }  /* the last row of #app: the page above it shrinks, nothing hides under it */
 [data-mode="dev"] .install { display: none; }  /* as connect: its pages only */
 .install > div { flex: 1; }
 .install p { margin: 2px 0 0; font-size: 13px; }
 .install svg { vertical-align: text-bottom; }
+@media (max-height: 500px) { .install { padding-block: 6px; } .install p { display: inline; margin-left: 6px; } }  /* a phone on its side: one line */
 
 @media (max-width: 760px) { .jwt .icon-btn { min-width: 32px; min-height: 32px; } }
