@@ -104,11 +104,6 @@ class TextAlignmentVertical(IntEnum):
   BOTTOM = 2
 
 
-# unpatched raylib functions, see GuiApplication._patch_text_functions and _patch_scissor_mode
-_rl_draw_text_ex = rl.draw_text_ex
-_rl_begin_scissor_mode = rl.begin_scissor_mode
-
-
 def font_fallback(font: rl.Font) -> rl.Font:
   """Use a Noto fallback for languages not covered by Inter."""
   if multilang.requires_font_fallback():
@@ -457,8 +452,10 @@ class GuiApplication:
 
   def texture(self, asset_path: str, width: float | None = None, height: float | None = None,
               alpha_premultiply=False, keep_aspect_ratio=True, flip_x: bool = False) -> rl.Texture:
-    width = round(width) if width is not None else None
-    height = round(height) if height is not None else None
+    if width is not None:
+      width = round(width)
+    if height is not None:
+      height = round(height)
 
     cache_key = f"{asset_path}_{width}_{height}_{alpha_premultiply}_{keep_aspect_ratio}_{flip_x}"
     if cache_key in self._textures:
@@ -709,8 +706,12 @@ class GuiApplication:
 
   def _patch_text_functions(self):
     # Wrap raylib text APIs to apply a global text size scale so our px sizes match Qt
-    def _draw_text_ex_scaled(font: rl.Font, text: str, position: rl.Vector2, font_size: float, spacing: float, tint: rl.Color) -> None:
-      _rl_draw_text_ex(font_fallback(font), text, position, font_size * FONT_SCALE, spacing, tint)
+    if not hasattr(rl, "_orig_draw_text_ex"):
+      rl._orig_draw_text_ex = rl.draw_text_ex
+
+    def _draw_text_ex_scaled(font, text, position, font_size, spacing, tint):
+      font = font_fallback(font)
+      return rl._orig_draw_text_ex(font, text, position, font_size * FONT_SCALE, spacing, tint)
 
     vars(rl).update(draw_text_ex=_draw_text_ex_scaled)
 
@@ -718,9 +719,13 @@ class GuiApplication:
     if self._scale == 1.0:
       return
 
-    def _begin_scissor_mode_scaled(x: int, y: int, width: int, height: int) -> None:
-      _rl_begin_scissor_mode(int(x * self._scale), int(y * self._scale),
-                             int(math.ceil(width * self._scale)), int(math.ceil(height * self._scale)))
+    if not hasattr(rl, "_orig_begin_scissor_mode"):
+      rl._orig_begin_scissor_mode = rl.begin_scissor_mode
+
+    def _begin_scissor_mode_scaled(x, y, width, height):
+      return rl._orig_begin_scissor_mode(
+        int(x * self._scale), int(y * self._scale),
+        int(math.ceil(width * self._scale)), int(math.ceil(height * self._scale)))
 
     vars(rl).update(begin_scissor_mode=_begin_scissor_mode_scaled)
 
