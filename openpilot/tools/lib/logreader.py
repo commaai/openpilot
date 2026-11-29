@@ -50,7 +50,7 @@ def decompress_stream(data: bytes):
 
 
 class CachedEventReader:
-  __slots__ = ('_evt', '_enum')
+  __slots__ = ('_enum', '_evt')
 
   def __init__(self, evt: capnp._DynamicStructReader, _enum: str | None = None):
     """All capnp attribute accesses are expensive, and which() is often called multiple times"""

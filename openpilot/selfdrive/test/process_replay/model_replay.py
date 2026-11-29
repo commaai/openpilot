@@ -47,7 +47,7 @@ def get_log_fn(test_route, ref="master"):
 def plot(proposed, master, title, tmp):
   proposed = list(proposed)
   master = list(master)
-  fig, ax = plt.subplots()
+  _, ax = plt.subplots()
   ax.plot(master, label='MASTER')
   ax.plot(proposed, label='PROPOSED')
   plt.legend(loc='best')

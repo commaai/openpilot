@@ -504,7 +504,7 @@ class VideoClips:
                  "--speedup", str(clip.speedup), "--metadata", metadata, "--", *inputs]
 
     process = subprocess.Popen(command, stdin=subprocess.PIPE if PC else subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, preexec_fn=die_with_parent)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, preexec_fn=die_with_parent)  # noqa: PLW1509
     try:
       if PC:
         if process.stdin is None:
