@@ -13,7 +13,7 @@ class Paths:
 
   @staticmethod
   def log_root() -> str:
-    if os.environ.get('LOG_ROOT', False):
+    if os.environ.get('LOG_ROOT'):
       return os.environ['LOG_ROOT']
     elif PC:
       return str(Path(Paths.comma_home()) / "media" / "0" / "realdata")
@@ -33,7 +33,7 @@ class Paths:
 
   @staticmethod
   def download_cache_root() -> str:
-    if os.environ.get('COMMA_CACHE', False):
+    if os.environ.get('COMMA_CACHE'):
       return os.environ['COMMA_CACHE'] + "/"
     return DEFAULT_DOWNLOAD_CACHE_ROOT + os.environ.get("OPENPILOT_PREFIX", "") + "/"
 

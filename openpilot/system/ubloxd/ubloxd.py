@@ -441,7 +441,7 @@ class UbloxMsgParser:
       mb[i].pseudorange = m.pr_mes
       mb[i].carrierCycles = m.cp_mes
       mb[i].doppler = m.do_mes
-      mb[i].gnssId = int(m.gnss_id.value)
+      mb[i].gnssId = int(m.gnss_id)
       mb[i].glonassFrequencyIndex = m.freq_id
       mb[i].locktime = m.lock_time
       mb[i].cno = m.cno
@@ -469,7 +469,7 @@ class UbloxMsgParser:
     svs = sr.init('svs', msg.num_svs)
     for i, s in enumerate(msg.svs):
       svs[i].svId = s.sv_id
-      svs[i].gnssId = int(s.gnss_id.value)
+      svs[i].gnssId = int(s.gnss_id)
       svs[i].flagsBitfield = s.flags
       svs[i].cno = s.cno
       svs[i].elevationDeg = s.elev
@@ -483,8 +483,8 @@ class UbloxMsgParser:
     hw.noisePerMS = msg.noise_per_ms
     hw.flags = msg.flags
     hw.agcCnt = msg.agc_cnt
-    hw.aStatus = int(msg.a_status.value)
-    hw.aPower = int(msg.a_power.value)
+    hw.aStatus = int(msg.a_status)
+    hw.aPower = int(msg.a_power)
     hw.jamInd = msg.jam_ind
     return ('ubloxGnss', dat)
 

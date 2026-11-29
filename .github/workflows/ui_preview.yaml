@@ -107,7 +107,7 @@ jobs:
           export PYTHONPATH=${{ github.workspace }}
           baseurl="https://github.com/commaai/ci-artifacts/raw/refs/heads/${{ env.BRANCH_NAME }}"
 
-          COMMENT=""
+          BODY="" DIFFS=()
           for variant in $VARIANTS; do
             IFS=':' read -r name video _ <<< "$variant"
             diff_name="${name}_diff"
@@ -126,17 +126,20 @@ jobs:
 
             REPORT_URL="https://commaai.github.io/ci-artifacts/${diff_name}_pr_${{ github.event.number }}.html"
             if [ $diff_exit_code -eq 0 ]; then
-              COMMENT+="**${name}**: Videos are identical! [View Diff Report]($REPORT_URL)"$'\n'
+              BODY+="**${name}**: videos are identical, [diff report]($REPORT_URL)"$'\n'
             else
-              COMMENT+="**${name}**: ⚠️ <strong>Videos differ!</strong> [View Diff Report]($REPORT_URL)"$'\n'
+              DIFFS+=("$name")
+              BODY+="**${name}**: videos differ, [diff report]($REPORT_URL)"$'\n'
             fi
           done
 
-          {
-            echo "COMMENT<<EOF"
-            echo "$COMMENT"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          if [ ${#DIFFS[@]} -eq 0 ]; then
+            status=ok summary="no diff"
+          else
+            status=diff summary="${DIFFS[*]} changed"
+          fi
+          jq -n --arg status "$status" --arg summary "$summary" --arg body "$BODY" --arg sha "$SHA" \
+            '{key: "ui_preview", title: "UI preview", $status, $summary, $body, $sha}' > "${{ github.workspace }}/ui_preview.json"
 
       - name: Saving proposed ui
         if: github.event_name == 'pull_request_target'
@@ -165,12 +168,6 @@ jobs:
 
       - name: Comment on PR
         if: github.event_name == 'pull_request_target'
-        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b
-        with:
-          message: |
-            <!-- _(run_id_ui_preview **${{ github.run_id }}**)_ -->
-            ## UI Preview
-            ${{ steps.find_diff.outputs.COMMENT }}
-          comment-tag: run_id_ui_preview
-          pr-number: ${{ github.event.number }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 openpilot/tools/lib/pr_comment.py --pr ${{ github.event.number }} ui_preview.json

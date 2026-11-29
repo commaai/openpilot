@@ -6,13 +6,15 @@ from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
-from openpilot.selfdrive.ui.mici.onroad.status import status_fade
+from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, openpilot_available
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer as BaseModelRenderer, CLIP_MARGIN, MAX_DRAW_DISTANCE, STOCK_PATH_GRADIENT
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 
-LEAD_BAR_LENGTH = 12.0  # px
+LEAD_BAR_LENGTH = 10.0  # px
 LEAD_BAR_WIDTH = 1.8  # m
+LANE_EDGES = (-1.8, 1.8)  # m, a 3.6 m lane for a stop bar without lane lines
+LANE_LINE_PROB = 0.5
 
 STOP_SPEED = 1.0  # m/s, planned speed that counts as stopping
 STOP_APPEAR_DISTANCE = (8.0, 50.0)  # m
@@ -49,6 +51,8 @@ class StopPoint:
     # the planned stop comes and goes frame to frame, so it needs to persist before showing and before hiding
     self._planning, self._planning_filter = False, FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
     self._behind_lead, self._behind_lead_filter = False, FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
+    # lateral offsets of the bar's edges from the path, at the lane lines
+    self.edges = [FirstOrderFilter(y, 0.2, 1 / gui_app.target_fps, initialized=False) for y in LANE_EDGES]
     self.fade_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
   def update(self, model, model_updated: bool, v_ego: float, lead_distances: list[float]) -> bool:
@@ -91,8 +95,11 @@ class ModelRenderer(BaseModelRenderer):
     super().__init__()
     self._lead_bars = [LeadVehicle(), LeadVehicle()]
     self._stop_point = StopPoint()
+    self.has_lead = False
     self._torque_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
+    self._status = StatusFade(0.1)
     self._visible = 0.0
+    self._available_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
   def _draw_offset(self) -> np.ndarray:
     # car space transform maps to rect-origin space
@@ -100,6 +107,7 @@ class ModelRenderer(BaseModelRenderer):
 
   def _render(self, rect: rl.Rectangle):
     sm = ui_state.sm
+    self.has_lead = False
 
     self._torque_filter.update(-ui_state.sm['carOutput'].actuatorsOutput.torque)
 
@@ -119,6 +127,14 @@ class ModelRenderer(BaseModelRenderer):
     if sm.updated['carParams']:
       self._longitudinal_control = sm['carParams'].openpilotLongitudinalControl
 
+    # while disengaged, lane lines fade out and the path narrows to half width and turns black
+    self._visible = 1 - self._status.weight(UIStatus.DISENGAGED)
+    if abs((path_half_width := 0.45 * (1 + self._visible)) - self._path_half_width) > 1e-3:
+      self._path_half_width, self._transform_dirty = path_half_width, True
+    # the black path and lead bars hide while openpilot is unavailable, e.g. calibrating or dashcam mode
+    available = openpilot_available()
+    self._available_filter.update(available)
+
     model = sm['modelV2']
     radar_state = sm['radarState'] if sm.valid['radarState'] else None
     lead_one = radar_state.leadOne if radar_state else None
@@ -137,20 +153,18 @@ class ModelRenderer(BaseModelRenderer):
       self._update_model(lead_one, path_x_array)
       self._transform_dirty = False
 
-    # lane lines and path fade out while disengaged
-    self._visible = 1 - status_fade.weight(UIStatus.DISENGAGED)
     if self._visible > 1e-2:
       self._draw_lane_lines()
-      self._draw_path()
+    self._draw_path()
 
     if render_lead_indicator:
-      self._update_lead_bars(sm)
+      self._update_lead_bars(sm, available)
       self._draw_lead_indicator()
     else:
       self._lead_bars = [LeadVehicle(), LeadVehicle()]
       self._stop_point = StopPoint()
 
-  def _update_lead_bars(self, sm):
+  def _update_lead_bars(self, sm, available: bool):
     plan = sm['longitudinalPlan']
     if plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and len(sm['modelV2'].leadsV3) > 1:
       leads = [(lead.prob > 0.5, lead.x[0], -lead.y[0]) for lead in list(sm['modelV2'].leadsV3)[:2]]
@@ -161,12 +175,10 @@ class ModelRenderer(BaseModelRenderer):
     # both leads can be the same vehicle
     if leads[0][0] and abs(leads[1][1] - leads[0][1]) < 3.0:
       leads[1] = (False, 0.0, 0.0)
+    self.has_lead = available and (leads[0][0] or leads[1][0])
 
-    ss, cs = sm['selfdriveState'], sm['carState']
-    # braking disengages without making openpilot unavailable
-    available = ss.enabled or ss.engageable or cs.brakePressed
     lane = self._path.raw_points
-    opacity = 0.8 - 0.4 * status_fade.weight(UIStatus.DISENGAGED)
+    opacity = 0.8 - 0.4 * self._status.weight(UIStatus.DISENGAGED)
     for lead, (present, d_rel, y_rel) in zip(self._lead_bars, leads, strict=True):
       visible = available and present and d_rel < MAX_DRAW_DISTANCE and len(lane) > 0
       # snap to a new vehicle instead of sliding over
@@ -178,19 +190,27 @@ class ModelRenderer(BaseModelRenderer):
 
     # the radar is at the front of the car, which is what stops at the planned stop
     lead_distances = [d_rel for present, d_rel, _ in leads if present]
-    planning_stop = self._stop_point.update(sm['modelV2'], sm.updated['modelV2'], cs.vEgo, lead_distances)
+    planning_stop = self._stop_point.update(sm['modelV2'], sm.updated['modelV2'], sm['carState'].vEgo, lead_distances)
     d_stop = self._stop_point.d + RADAR_TO_CAMERA
     visible = available and planning_stop and d_stop < MAX_DRAW_DISTANCE and len(lane) > 0
-    self._stop_point.fade_filter.update(opacity if visible else 0.0)
+    # brighter than a lead bar to tell them apart
+    self._stop_point.fade_filter.update(opacity + 0.2 if visible else 0.0)
     if visible:
-      self._stop_point.bar = self._get_lead_bar(lane, d_stop, 0.0)
+      # a planned stop spans the lane instead of a car
+      path_y = np.interp(d_stop, lane[:, 0], lane[:, 1])
+      edges = []
+      for f, ll, prob, default in zip(self._stop_point.edges, self._lane_lines[1:3], self._lane_line_probs[1:3], LANE_EDGES, strict=True):
+        line = ll.raw_points
+        y = np.interp(d_stop, line[:, 0], line[:, 1]) - path_y if prob > LANE_LINE_PROB and len(line) else default
+        edges.append(f.update(y))
+      self._stop_point.bar = self._get_lead_bar(lane, d_stop, 0.0, edges)
 
-  def _get_lead_bar(self, lane, d_rel, y_rel):
+  def _get_lead_bar(self, lane, d_rel, y_rel, edges=(-LEAD_BAR_WIDTH / 2, LEAD_BAR_WIDTH / 2)):
     # bar on the road behind the lead, following the lane
     x = np.array([d_rel, d_rel - min(6.0, 0.25 * d_rel)])
     y = np.interp(x, lane[:, 0], lane[:, 1]) - np.interp(d_rel, lane[:, 0], lane[:, 1]) - y_rel
     z = np.interp(x, self._path.raw_points[:, 0], self._path.raw_points[:, 2]) + self._path_offset_z
-    corners = np.vstack((np.column_stack((x, y + LEAD_BAR_WIDTH / 2, z)), np.column_stack((x, y - LEAD_BAR_WIDTH / 2, z))[::-1]))
+    corners = np.vstack((np.column_stack((x, y + edges[0], z)), np.column_stack((x, y + edges[1], z))[::-1]))
     pts = self._car_space_transform @ corners.T
     bar = (pts[:2] / pts[2]).T
 
@@ -202,7 +222,7 @@ class ModelRenderer(BaseModelRenderer):
   def _get_ll_color(self, prob: float, adjacent: bool, left: bool):
     alpha = np.clip(prob, 0.0, 0.7) * self._visible
     if adjacent:
-      _base_color = status_fade.color(LANE_LINE_COLORS)
+      _base_color = self._status.color(LANE_LINE_COLORS)
       color = rl.Color(_base_color.r, _base_color.g, _base_color.b, int(alpha * 255))
 
       # turn adjacent lls orange if torque is high
@@ -243,6 +263,11 @@ class ModelRenderer(BaseModelRenderer):
       return
 
     path_pts = self._path.projected_points + self._draw_offset()
+
+    if (black := (1 - self._visible) * self._available_filter.x) > 1e-2:
+      draw_polygon(self._rect, path_pts, rl.Color(0, 0, 0, round(128 * black)))
+    if self._visible < 1e-2:
+      return
 
     if not self._longitudinal_control:
       draw_polygon(self._rect, path_pts, gradient=_faded(STOCK_PATH_GRADIENT, self._visible))

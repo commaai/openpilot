@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, cast
 import base64
 import ctypes
 import gc
@@ -10,10 +11,12 @@ os.environ.setdefault('AM_POWER_LIMIT', '100')
 from tinygrad.device import Buffer, Device
 from tinygrad.dtype import DType, dtypes
 from tinygrad.engine.jit import CapturedJit
-from tinygrad.engine.realize import compile_linear, lower_and_compile
+from tinygrad.codegen.compile import lower_and_compile
 from tinygrad.tensor import Tensor
 from tinygrad.helpers import round_up
 from tinygrad.uop.ops import UOp
+if TYPE_CHECKING:
+  from tinygrad.runtime.ops_amd import AMDDevice
 import math
 import pickle
 import threading
@@ -89,7 +92,7 @@ class ChestnutGpuState:
 
   @cached_property
   def power_limit(self) -> int:
-    smu = Device["AMD"].iface.dev_impl.smu
+    smu = cast("AMDDevice", Device["AMD"]).iface.dev_impl.smu
     return smu._send_msg(smu.smu_mod.PPSMC_MSG_GetPptLimit, 0, read_back_arg=True, timeout=100)
 
   def send(self) -> None:
@@ -98,7 +101,7 @@ class ChestnutGpuState:
     self.sends += 1
     if self.big and "AMD" in Device._opened_devices and self.sends % 100 == 1:
       try:
-        smu = Device["AMD"].iface.dev_impl.smu
+        smu = cast("AMDDevice", Device["AMD"]).iface.dev_impl.smu
         metrics_t = smu.smu_mod.SmuMetricsExternal_t
         smu._send_msg(smu.smu_mod.PPSMC_MSG_TransferTableSmu2Dram, smu.smu_mod.TABLE_SMU_METRICS, timeout=100)
         metrics_buf = bytearray(smu.adev.vram.view(smu.driver_table_paddr, ctypes.sizeof(metrics_t))[:])
@@ -140,7 +143,8 @@ def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int
 
 
 def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
-  jit = CapturedJit(tensor, compile_linear(tensor.schedule_linear()), [], [])
+  fn, externs = Tensor.export(tensor)
+  jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
   return lambda: jit([], {})
 
 
@@ -169,7 +173,7 @@ class ModelState:
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     for name, next_name in self.state_pairs.items():
       state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), state.shape, state.dtype, 0)
+      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
 
@@ -214,7 +218,7 @@ class ModelState:
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[self.outputs['outputs'].device].error_state.host.view(fmt='q')[0]):
+    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
       after_enqueue()
@@ -306,6 +310,7 @@ def main(demo=False):
   small_model = ModelState(cam_w, cam_h, False) if model is None or CHESTNUT else None
   if model is None:
     model = small_model
+  assert model is not None
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
@@ -437,6 +442,7 @@ def main(demo=False):
       cloudlog.exception("big model failed, fall back to small")
       params.put_bool("ChestnutActive", False)
       model = small_model
+      assert model is not None
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0

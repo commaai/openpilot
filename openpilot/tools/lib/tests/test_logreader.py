@@ -134,7 +134,7 @@ class TestLogReader(OpenpilotTestCase):
       os.environ["DISABLE_FILEREADER_CACHE"] = "1"
     qlog = tempfile.NamedTemporaryFile(mode='wb', delete=False)
 
-    with requests.get(QLOG_FILE, stream=True) as r:
+    with requests.get(QLOG_FILE, stream=True, timeout=30) as r:
       with qlog as f:
         shutil.copyfileobj(r.raw, f)
 

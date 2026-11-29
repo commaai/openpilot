@@ -46,6 +46,7 @@ class ModelRenderer(Widget):
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
     self._path_offset_z = HEIGHT_INIT[0]
+    self._path_half_width = 0.9  # m
 
     # Initialize ModelPoints objects
     self._path = ModelPoints()
@@ -56,7 +57,7 @@ class ModelRenderer(Widget):
     # Transform matrix (3x3 for car space to screen space)
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
     self._transform_dirty = True
-    self._clip_region = None
+    self._clip_region = rl.Rectangle(0, 0, 0, 0)
 
     self._path_gradient = Gradient(
       start=(0.0, 1.0),  # Bottom of path
@@ -175,7 +176,7 @@ class ModelRenderer(Widget):
 
     max_idx = self._get_path_length_idx(path_x_array, max_distance)
     self._path.projected_points = self._map_line_to_polygon(
-      self._path.raw_points, 0.9, self._path_offset_z, max_idx, max_distance, allow_invert=False
+      self._path.raw_points, self._path_half_width, self._path_offset_z, max_idx, max_distance, allow_invert=False
     )
 
     self._update_path_gradient()

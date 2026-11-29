@@ -189,7 +189,7 @@ def tabulate(tabular_data, headers=(), tablefmt="simple", floatfmt="g", stralign
       widths[i] = len(hdrs[i])
   for row in formatted:
     for i in range(ncols):
-      widths[i] = max(widths[i], max(len(ln) for ln in row[i].split('\n')))
+      widths[i] = max(widths[i], *(len(ln) for ln in row[i].split('\n')))
 
   def _align(s, w):
     if stralign == "center":
