@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <unistd.h>
 
 #include "common/tests/native_test.h"
 #include "tools/replay/replay.h"
