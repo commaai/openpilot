@@ -160,7 +160,7 @@ if __name__ == '__main__':
   if args.method == 'jwt':
     if args.jwt is None:
       print("method JWT selected, but no JWT was provided")
-      exit(1)
+      sys.exit(1)
 
     set_token(args.jwt)
   else:
@@ -175,4 +175,4 @@ if __name__ == '__main__':
     pprint.pprint(me)
   except UnauthorizedError:
     print("Got invalid JWT")
-    exit(1)
+    sys.exit(1)

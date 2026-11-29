@@ -45,7 +45,7 @@ def generate_mpc_tuning_report():
       prob_lead_values=[1.0, 1.0],
       breakpoints=[1., 11],
     )
-    valid, results[lead_accel] = man.evaluate()
+    _, results[lead_accel] = man.evaluate()
     labels.append(f'{lead_accel} m/s^2 lead acceleration')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -65,7 +65,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=[0.0, 0.],
       breakpoints=[0., 30.],
     )
-    valid, results[speed] = man.evaluate()
+    _, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s approach speed')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -86,7 +86,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=[speed, speed, speed - oscil, speed + oscil, speed - oscil, speed + oscil, speed - oscil],
       breakpoints=[0.,2., 5, 8, 15, 18, 25.],
     )
-    valid, results[oscil] = man.evaluate()
+    _, results[oscil] = man.evaluate()
     labels.append(f'{oscil} m/s oscillation size')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -111,7 +111,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=lead_speeds,
       breakpoints=bps,
     )
-    valid, results[oscil] = man.evaluate()
+    _, results[oscil] = man.evaluate()
     labels.append(f'{oscil} m/s oscillation size')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -131,7 +131,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=[30.0],
       breakpoints=[0.],
     )
-    valid, results[distance] = man.evaluate()
+    _, results[distance] = man.evaluate()
     labels.append(f'{distance} m initial distance')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -151,7 +151,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=[20.0],
       breakpoints=[0.],
     )
-    valid, results[distance] = man.evaluate()
+    _, results[distance] = man.evaluate()
     labels.append(f'{distance} m initial distance')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -172,7 +172,7 @@ def generate_mpc_tuning_report():
       speed_lead_values=[30.0, 30.0, 0.0],
       breakpoints=[0., 5., 5 + stop_time],
     )
-    valid, results[stop_time] = man.evaluate()
+    _, results[stop_time] = man.evaluate()
     labels.append(f'{stop_time} seconds stop time')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -194,7 +194,7 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0, 1.0],
       breakpoints=[0., 5.0, 5.01],
     )
-    valid, results[speed] = man.evaluate()
+    _, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -215,7 +215,7 @@ def generate_mpc_tuning_report():
       prob_lead_values=[1.0, 1.0, 1.0],
       breakpoints=[0., 1.0, speed/2],
     )
-    valid, results[speed] = man.evaluate()
+    _, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -237,7 +237,7 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0],
       breakpoints=[1., 1.01],
     )
-    valid, results[speed] = man.evaluate()
+    _, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
   htmls.append(f'<h1>{name}</h1>')
@@ -259,7 +259,7 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0],
       breakpoints=[1., 1.01],
     )
-    valid, results[speed] = man.evaluate()
+    _, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
   htmls.append(f'<h1>{name}</h1>')

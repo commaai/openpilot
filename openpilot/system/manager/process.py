@@ -206,7 +206,7 @@ class DaemonProcess(ManagerProcess):
                                stdin=open('/dev/null'),
                                stdout=open('/dev/null', 'w'),
                                stderr=open('/dev/null', 'w'),
-                               preexec_fn=os.setpgrp)
+                               process_group=0)
 
     self.params.put(self.param_name, proc.pid, block=True)
 

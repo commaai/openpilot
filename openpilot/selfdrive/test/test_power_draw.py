@@ -78,7 +78,7 @@ class TestPowerDraw(OpenpilotTestCase):
     for sock in socks.values():
       messaging.drain_sock_raw(sock)
 
-    msgs_and_power = deque([], maxlen=SAMPLE_TIME)
+    msgs_and_power = deque(maxlen=SAMPLE_TIME)
 
     start_time = time.monotonic()
 

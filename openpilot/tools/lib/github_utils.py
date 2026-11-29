@@ -28,7 +28,7 @@ class GithubUtils:
     else:
       headers = {}
     path = f'{self.DATA_ROUTE if data_call else self.API_ROUTE}/{path}'
-    r = requests.request(method, path, headers=headers, data=data)
+    r = requests.request(method, path, headers=headers, data=data, timeout=30)
     if not r.ok and raise_on_failure:
       raise Exception(f"Call to {path} failed with {r.status_code}")
     else:
