@@ -78,13 +78,14 @@ def render(sections: dict[str, Section], head_sha: str) -> str:
     parts.append(f"{ICONS['error']} {titles('error')} failed")
   if titles("outdated"):
     parts.append(f"{ICONS['outdated']} waiting for {titles('outdated')}")
-  headline = ", ".join(parts)
+  headline = ", ".join(parts) or f"{ICONS['outdated']} waiting for results"
 
   def assemble(bodies):
     lines = [MARKER, f"## {headline}", ""]
     if head_sha:
       lines += [f"for {head_sha[:7]}", ""]
-    lines += ["| | Check | Result |", "|---|---|---|"]
+    if ordered:
+      lines += ["| | Check | Result |", "|---|---|---|"]
     for s in ordered:
       summary = s.summary + (f" (from {s.sha[:7]})" if s.key in outdated else "")
       lines.append(f"| {ICONS[state[s.key]]} | {s.title} | {summary} |")
@@ -150,24 +151,34 @@ class PRComment:
       url = m.group(1) if m else None
     return comments
 
-  def head_sha(self) -> str:
-    return self._request("GET", f"pulls/{self.pr}")[0]["head"]["sha"]
+  def _pr(self) -> tuple[str, bool]:
+    pr = self._request("GET", f"pulls/{self.pr}")[0]
+    return pr["head"]["sha"], pr["state"] == "open"
 
-  def update(self, section: Section) -> int:
-    """Puts this section in the PR's report comment, returns the comment's id"""
-    head_sha = self.head_sha()
+  def update(self, section: Section | None) -> int | None:
+    """
+    Puts this section in the PR's report comment, returns the comment's id. Without a section, marks
+    the others as waiting on the PR's new commit. Only edits are silent, so it only makes one on open PRs.
+    """
+    name = section.key if section else "refresh"
     for attempt in range(ATTEMPTS):
       if attempt:
         # writers that collided would collide again if they all retried at once
         time.sleep(random.uniform(0, 2 * VERIFY_DELAY))
       comments = self._comments()
+      head_sha, is_open = self._pr()
       if not comments:
-        cid = self._request("POST", f"issues/{self.pr}/comments", {"body": render({section.key: section}, head_sha)})[0]["id"]
+        if not is_open:
+          print(f"#{self.pr} isn't open, not making a new comment", file=sys.stderr)
+          return None
+        sections = {section.key: section} if section else {}
+        cid = self._request("POST", f"issues/{self.pr}/comments", {"body": render(sections, head_sha)})[0]["id"]
       else:
         cid = comments[0]["id"]
         # keep the read right before the write, so a concurrent writer can't land in between unnoticed
         sections = parse(self._request("GET", f"issues/comments/{cid}")[0]["body"])
-        sections[section.key] = section
+        if section:
+          sections[section.key] = section
         self._request("PATCH", f"issues/comments/{cid}", {"body": render(sections, head_sha)})
 
       time.sleep(VERIFY_DELAY)
@@ -180,13 +191,15 @@ class PRComment:
         self._merge_into(comments[0]["id"], newer, head_sha)
         for c in comments[1:]:
           self._request("DELETE", f"issues/comments/{c['id']}", missing_ok=True)
-        print(f"attempt {attempt}: {section.key} found {len(comments)} report comments, merged them", file=sys.stderr)
+        print(f"attempt {attempt}: {name} found {len(comments)} report comments, merged them", file=sys.stderr)
         continue
-      # bodies can get shortened to fit, so check the rest
-      written = parse(comments[0]["body"]).get(section.key) if comments else None
-      if written is not None and _meta(written) == _meta(section):
+      if comments and section is None and f"\nfor {head_sha[:7]}\n" in comments[0]["body"]:
         return cid
-      print(f"attempt {attempt}: {section.key} was overwritten by a concurrent update, retrying", file=sys.stderr)
+      # bodies can get shortened to fit, so check the rest
+      written = parse(comments[0]["body"]).get(section.key) if comments and section else None
+      if written is not None and section and _meta(written) == _meta(section):
+        return cid
+      print(f"attempt {attempt}: {name} was overwritten by a concurrent update, retrying", file=sys.stderr)
     raise RuntimeError(f"failed to update the report comment on #{self.pr}")
 
   def _merge_into(self, cid: int, sections: dict[str, Section], head_sha: str):
@@ -198,14 +211,17 @@ def main():
   parser = argparse.ArgumentParser(description="Update this check's section in a PR's CI report comment")
   parser.add_argument("--repo", default=os.getenv("GITHUB_REPOSITORY", "commaai/openpilot"))
   parser.add_argument("--pr", type=int, required=True)
-  parser.add_argument("section", help="JSON file with the Section's fields")
+  parser.add_argument("section", nargs="?", help="JSON file with the Section's fields, or none to mark the checks as running on a new commit")
   args = parser.parse_args()
 
-  with open(args.section) as f:
-    section = Section(**json.load(f))
+  section = None
+  if args.section:
+    with open(args.section) as f:
+      section = Section(**json.load(f))
   token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN", "")
   cid = PRComment(args.repo, args.pr, token).update(section)
-  print(f"updated https://github.com/{args.repo}/pull/{args.pr}#issuecomment-{cid}")
+  if cid is not None:
+    print(f"updated https://github.com/{args.repo}/pull/{args.pr}#issuecomment-{cid}")
 
 
 if __name__ == "__main__":
