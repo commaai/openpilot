@@ -29,6 +29,7 @@ IDLE_RELEASE_SECONDS = 60.0
 OVERLOAD_TORQUES = (38, 60, 55, 42, 38, 25)  # STS reg 36 (% threshold, matched below TORQUE_LIMITS).
 PROTECTION_TIME = 60  # STS reg 35 (10ms units -> 0.6s).
 PROTECTIVE_TORQUE = 20  # STS reg 34 (% fallback torque).
+JOINT_LIMITS = {"middle": {4: (2048, 4095)}}  # ~±90 deg from current wrist roll (3084), keeping TUCKED=2048 valid.
 
 
 class Camera:
@@ -76,6 +77,7 @@ class Robot:
     self.serial = FOLLOWERS[name]
     self.lock = threading.RLock()
     self.arm = None
+    self.limits = []
     self.state = {"serial": self.serial, "connected": False, "positions": [], "error": f"Connecting to {name} arm"}
     self.active = False
     self.holding = False
@@ -182,7 +184,7 @@ class Robot:
         self.lease_deadline = lease_deadline
         self.active = True
         self.reason = "Control active"
-        return {"session": self.session, "positions": positions, "limits": self.arm.limits}
+        return {"session": self.session, "positions": positions, "limits": self.limits}
       if op == "target":
         if time.monotonic() >= self.lease_deadline:
           self.stop("Reservation ended; holding pose")
@@ -194,7 +196,7 @@ class Robot:
         values = body["positions"]
         if len(values) != 6 or any(not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
           raise ValueError("Expected six finite joint positions")
-        self.goal = [max(lo, min(hi, p)) for p, (lo, hi) in zip(values, self.arm.limits, strict=True)]
+        self.goal = [max(lo, min(hi, p)) for p, (lo, hi) in zip(values, self.limits, strict=True)]
         self.sequence = sequence
         self.last_command = time.monotonic()
         return {"ok": True, "positions": self.state["positions"]}
@@ -233,12 +235,15 @@ class Robot:
           if self.arm is None and now >= retry_at:
             retry_at = now + 2
             self.arm = Arm(self.serial)
+            overrides = JOINT_LIMITS.get(self.name, {})
+            self.limits = [(max(lo, overrides[i][0]), min(hi, overrides[i][1])) if i in overrides else (lo, hi)
+                           for i, (lo, hi) in enumerate(self.arm.limits)]
             self.configure_protection()
             self.holding = any(self.arm.read(i, 40, 1) for i in IDS)
             self.idle_since = now
             if self.holding:
               self.arm.torque_limits(IDLE_TORQUE_LIMITS)
-            self.state.update(connected=True, port=self.arm.path, limits=self.arm.limits, models=self.arm.models, error="")
+            self.state.update(connected=True, port=self.arm.path, limits=self.limits, models=self.arm.models, error="")
           if self.arm is not None:
             positions = self.arm.positions()
             self.state["positions"] = positions
