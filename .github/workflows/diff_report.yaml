@@ -48,11 +48,16 @@ jobs:
         run-id: ${{ steps.tests-run.outputs.run-id }}
         name: diff_report_${{ github.event.number }}
         path: .
-    - name: Comment on PR
-      if: steps.wait.outcome == 'success' && hashFiles('diff_report.txt') != ''
-      uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b
+    - uses: actions/checkout@v7
+      if: steps.wait.outcome == 'success' && hashFiles('diff_report.json') != ''
       with:
-        file-path: diff_report.txt
-        comment-tag: diff_report
-        pr-number: ${{ github.event.number }}
-        github-token: ${{ secrets.GITHUB_TOKEN }}
+        path: openpilot-base
+        sparse-checkout: openpilot/tools/lib/pr_comment.py
+        sparse-checkout-cone-mode: false
+    - name: Comment on PR
+      if: steps.wait.outcome == 'success' && hashFiles('diff_report.json') != ''
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        jq --arg sha "${{ github.event.pull_request.head.sha }}" '.sha = $sha' diff_report.json > section.json
+        python3 openpilot-base/openpilot/tools/lib/pr_comment.py --pr ${{ github.event.number }} section.json
