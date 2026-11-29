@@ -5,7 +5,7 @@ import time
 from typing import NoReturn
 
 import openpilot.cereal.messaging as messaging
-from openpilot.common.time_helpers import min_date, MAX_DATE, system_time_valid
+from openpilot.common.time_helpers import min_date, MAX_DATE, seconds_since_boot, system_time_valid
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.gps import get_gps_location_service
@@ -48,7 +48,7 @@ def main() -> NoReturn:
 
     gps = sm[gps_location_service]
     gps_time = datetime.datetime.fromtimestamp(gps.unixTimestampMillis / 1000., datetime.UTC).replace(tzinfo=None)
-    if not sm.updated[gps_location_service] or (time.monotonic() - sm.logMonoTime[gps_location_service] / 1e9) > 2.0:
+    if not sm.updated[gps_location_service] or (seconds_since_boot() - sm.logMonoTime[gps_location_service] / 1e9) > 2.0:
       continue
     if not gps.hasFix:
       continue
