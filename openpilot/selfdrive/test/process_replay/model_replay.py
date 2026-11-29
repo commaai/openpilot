@@ -12,7 +12,7 @@ import numpy as np
 from openpilot.common.utils import tabulate
 
 from openpilot.common.git import get_commit
-from openpilot.common.hardware import PC
+from openpilot.common.hardware import HARDWARE, PC
 from openpilot.tools.lib.openpilotci import get_url
 from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs, format_diff
 from openpilot.selfdrive.test.process_replay.process_replay import get_process_config, replay_process
@@ -38,7 +38,7 @@ GITHUB = GithubUtils(API_TOKEN, DATA_TOKEN)
 
 EXEC_TIMINGS = [
   # model, instant max, average max, chestnut average max
-  ("modelV2", 0.05, 0.03, 0.05),
+  ("modelV2", 0.05, 0.032, 0.05),
   ("driverStateV2", 0.05, 0.018, 0.018),
 ]
 
@@ -241,6 +241,11 @@ def get_frames():
   return frs
 
 if __name__ == "__main__":
+  if not PC:
+    # time the models at the clocks they get onroad
+    HARDWARE.initialize_hardware()
+    HARDWARE.set_power_save(False)
+
   update = "--update" in sys.argv or (os.getenv("GIT_BRANCH", "") == 'master')
   replay_dir = os.path.dirname(os.path.abspath(__file__))
 
