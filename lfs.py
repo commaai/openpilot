@@ -383,26 +383,35 @@ def prune():
   print(f"Pruned {removed} objects ({freed / 1024**2:.1f} MiB)")
 
 
-def pull(exclude=None):
-  install()
+def is_worktree_pointer(name, obj):
+  relative = Path(name)
+  if any((ROOT / part).is_symlink() for part in (relative, *relative.parents)):
+    return False
+  path = ROOT / relative
+  try:
+    return path.stat().st_size <= 1024 and parse_pointer(path.read_bytes()) == obj
+  except (FileNotFoundError, IsADirectoryError):
+    return False
+
+
+def pull(exclude=None, missing_only=False):
   found = pointers_for_index()
   if exclude is None:
     exclude = git("config", "--get", "lfs.fetchexclude", check=False).decode().strip()
   if exclude:
     found = {obj: kept for obj, paths in found.items() if (kept := [path for path in paths if not excluded(path, exclude)])}
+  if missing_only:
+    found = {obj: paths for obj, paths in found.items() if any(is_worktree_pointer(name, obj) for name in paths)}
+    if not found:
+      return
+  install()
   parallel(download_one, found)
   materialized = []
   for (oid, size), paths in found.items():
     for name in paths:
-      relative = Path(name)
-      if any((ROOT / part).is_symlink() for part in (relative, *relative.parents)):
+      if not is_worktree_pointer(name, (oid, size)):
         continue
-      path = ROOT / relative
-      try:
-        if path.stat().st_size > 1024 or parse_pointer(path.read_bytes()) != (oid, size):
-          continue
-      except (FileNotFoundError, IsADirectoryError):
-        continue
+      path = ROOT / name
       with tempfile.TemporaryDirectory(prefix=path.name + "-", dir=path.parent) as directory:
         tmp = shutil.copyfile(object_path(oid), Path(directory) / "object")
         shutil.copymode(path, tmp)
@@ -503,11 +512,12 @@ def main():
   parser.add_argument("remote", nargs="?", default="origin")
   parser.add_argument("url", nargs="?")
   parser.add_argument("--exclude", help="comma-separated path globs to leave as pointers; overrides lfs.fetchexclude")
+  parser.add_argument("--missing-only", action="store_true", help="only pull objects still present as pointers in the checkout")
   args = parser.parse_args()
   if args.command == "filter-process":
     filter_process()
   elif args.command == "pull":
-    pull(args.exclude)
+    pull(args.exclude, args.missing_only)
   elif args.command == "pre-push":
     pre_push(args.remote)
   elif args.command == "install":
