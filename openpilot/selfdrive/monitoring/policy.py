@@ -190,6 +190,7 @@ class DriverMonitoring:
     self.step_change = 0.
     self.active_policy = MonitoringPolicy.vision
     self.driver_interacting = False
+    self.op_engaged_prev = False
     self.is_model_uncertain = False
     self.hi_stds = 0
     self.model_std_max = 0.
@@ -274,6 +275,10 @@ class DriverMonitoring:
     self.distracted_types['sleep'] = bool(self.sleep_prob > self.settings._SLEEP_THRESH)
 
   def _update_states(self, driver_state, cal_rpy, car_speed, op_engaged, lowspeed, demo_mode=False, steering_angle_deg=0.):
+    if op_engaged != self.op_engaged_prev:
+      self.always_on_sleep_filter.reset()
+    self.op_engaged_prev = op_engaged
+
     rhd_pred = driver_state.wheelOnRightProb
     # calibrates only when there's movement and either face detected
     if car_speed > self.settings._WHEELPOS_CALIB_MIN_SPEED and (driver_state.leftDriverData.faceProb > self.settings._FACE_THRESHOLD or
@@ -342,6 +347,8 @@ class DriverMonitoring:
         self.hi_stds = 0
         if not lowspeed:
           self.always_on_sleep_filter.update(driver_data)
+        else:
+          self.always_on_sleep_filter.reset()
       else:
         if not self.driver_distracted:
           self.hi_stds += 1
