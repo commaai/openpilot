@@ -25,9 +25,15 @@ class Arm:
       self.models = [self.read(i, 3, 2) for i in IDS]
       self.limits = [(self.read(i, 9, 2), self.read(i, 11, 2)) for i in IDS]
       self.modes = [self.read(i, 33, 1) for i in IDS]
-      self.reader = scs.GroupSyncRead(self.port, self.packet, 56, 2)
+      groups: dict[int, list[int]] = {}
       for i in IDS:
-        self.reader.addParam(i)
+        groups.setdefault(self.read(i, 0, 2), []).append(i)
+      self.readers = []
+      for group in groups.values():
+        reader = scs.GroupSyncRead(self.port, self.packet, 56, 2)
+        for i in group:
+          reader.addParam(i)
+        self.readers.append((group, reader))
     except Exception:
       self.close()
       raise
@@ -53,17 +59,18 @@ class Arm:
     return self.error_codes == {IDS[-1]: scs.ERRBIT_OVERLOAD}
 
   def positions(self):
-    self.check(self.reader.txPacket())
-    positions = []
+    by_id = {}
     errors = {}
-    for i in IDS:
-      data, result, error = self.packet.readRx(self.port, i, 2)
-      self.check(result)
-      if error:
-        errors[i] = error
-      positions.append(signed_position(data[0] | data[1] << 8))
+    for group, reader in self.readers:
+      self.check(reader.txPacket())
+      for i in group:
+        data, result, error = self.packet.readRx(self.port, i, 2)
+        self.check(result)
+        if error:
+          errors[i] = error
+        by_id[i] = signed_position(data[0] | data[1] << 8)
     self.error_codes = errors
-    return positions
+    return [by_id[i] for i in IDS]
 
   def write(self, motor, address, value, size=1):
     fn = self.packet.write1ByteTxRx if size == 1 else self.packet.write2ByteTxRx
