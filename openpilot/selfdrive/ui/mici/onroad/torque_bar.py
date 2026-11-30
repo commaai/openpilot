@@ -228,12 +228,12 @@ class TorqueBar(Widget):
     # fade to orange as we approach max torque
     start_color = blend_colors(
       rl.Color(255, 255, 255, int(255 * 0.9 * line_alpha)),
-      rl.Color(255, 200, 0, int(255 * line_alpha)),  # yellow
+      rl.Color(255, 115, 0, int(255 * line_alpha)),  # orange
       max(0, abs(self._torque_filter.x) - 0.75) * 4,
     )
     end_color = blend_colors(
       rl.Color(255, 255, 255, int(255 * 0.9 * line_alpha)),
-      rl.Color(255, 115, 0, int(255 * line_alpha)),  # orange
+      rl.Color(255, 200, 0, int(255 * line_alpha)),  # yellow
       max(0, abs(self._torque_filter.x) - 0.75) * 4,
     )
 
