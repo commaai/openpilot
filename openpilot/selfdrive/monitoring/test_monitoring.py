@@ -235,12 +235,20 @@ class TestMonitoring(OpenpilotTestCase):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
     for frames in (200, 201, 501):
-      levels, dm = self._run_seq([sleep] * frames, always_false, always_false, always_true)
+      levels, dm = self._run_seq([sleep] * frames, always_false, always_false, always_false)
       assert levels == ([0] * 200 + [1] * 60 + [2] * 100 + [3] * 141)[:frames]
       msg = dm.get_state_packet().driverMonitoringState
       assert msg.alwaysOnLockout == (frames >= 201)
       assert dm.always_on_sleep_alert_2_cnt == (frames >= 261)
     assert msg.alert3Count == 1 and msg.noResponseForceDecel
+
+    for resumed in (0, 100):
+      frames = 261 + 300 + resumed
+      levels, dm = self._run_seq([sleep] * frames, always_false, always_false, [False] * 261 + [True] * 300 + [False] * resumed)
+      assert levels == ([0] * 200 + [1] * 60 + [2] * 400 + [3])[:frames]
+      assert dm.always_on_sleep_filter.frames == 261 + resumed
+      assert dm.always_on_sleep_alert_2_cnt == 1
+      assert dm.get_state_packet().driverMonitoringState.alwaysOnLockout
 
   def test_sleep_resets_require_a_new_episode(self):
     sleep = make_msg(True)

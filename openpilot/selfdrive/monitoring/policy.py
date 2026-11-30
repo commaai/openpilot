@@ -340,7 +340,8 @@ class DriverMonitoring:
     if self.face_detected:
       if self.pose.low_std:
         self.hi_stds = 0
-        self.always_on_sleep_filter.update(driver_data)
+        if not lowspeed:
+          self.always_on_sleep_filter.update(driver_data)
       else:
         if not self.driver_distracted:
           self.hi_stds += 1
