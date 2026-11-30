@@ -6,7 +6,7 @@ from openpilot.common.hardware.comma.hardware import HardwareComma
 from openpilot.common.hardware.pc.hardware import HardwarePc
 
 AGNOS = os.path.isfile('/AGNOS')
-COMMA_HARDWARE = AGNOS
+COMMA_HARDWARE = AGNOS or os.path.isfile('/etc/openpilot_comma_hardware')
 PC = not COMMA_HARDWARE
 
 
