@@ -452,6 +452,7 @@ class DriverMonitoring:
     if self.lockout_active and not dm.lockoutUntilRestart:
       dm.lockoutMinutesRemaining = max(1, round((self.lockout_duration - self.lockout_time_elapsed) * DT_DMON / 60.))
     dm.alert3Count = self.alert_3_cnt
+    dm.alwaysOnSleepAlert2Count = self.always_on_sleep_alert_2_cnt
     dm.noResponseCount = self.no_response_cnt
     dm.noResponseForceDecel = self.alert_level == AlertLevel.three and self.cnt_since_alert_3 >= self.no_response_timeout
     dm.alwaysOn = self.always_on
@@ -481,6 +482,8 @@ class DriverMonitoring:
     dm.visionPolicyState.pose.uncertainty = self.model_std_max
     dm.visionPolicyState.wheeltouchFallbackPercent = to_percent(self.hi_stds / self.settings._HI_STD_FALLBACK_TIME)
     dm.visionPolicyState.uncertainOffroadAlertPercent = to_percent(self.dcam_uncertain_cnt / self.settings._DCAM_UNCERTAIN_ALERT_COUNT)
+    dm.visionPolicyState.alwaysOnSleepFrameCount = self.always_on_sleep_filter.frames
+    dm.visionPolicyState.alwaysOnSleepAwarenessPercent = to_percent(self.always_on_sleep_filter.awareness)
 
     dm.wheeltouchPolicyState.awarenessPercent = to_percent(self.last_wheeltouch_awareness if self.active_policy == MonitoringPolicy.vision else self.awareness)
     dm.wheeltouchPolicyState.awarenessStep = 0. if self.active_policy == MonitoringPolicy.vision else self.step_change

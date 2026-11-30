@@ -2202,6 +2202,7 @@ struct DriverMonitoringState {
   lockoutMinutesRemaining @11 :Int8;
   lockoutUntilRestart @16 :Bool;
   alert3Count @12 :Int8;
+  alwaysOnSleepAlert2Count @17 :Int8;
   noResponseCount @13 :Int8;
   noResponseForceDecel @14 :Bool;
 
@@ -2240,6 +2241,9 @@ struct DriverMonitoringState {
     pose @5 :Pose;
     wheeltouchFallbackPercent @6 :Int8;
     uncertainOffroadAlertPercent @7 :Int8;
+
+    alwaysOnSleepFrameCount @8 :Int64;
+    alwaysOnSleepAwarenessPercent @9 :Int8;
 
     struct DistractedTypes {
       pose @0: Bool;
