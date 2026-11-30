@@ -1,14 +1,14 @@
 [
   {
     "name": "xbl",
-    "url": "https://commadist.azureedge.net/agnosupdate/xbl-86de8b5b1efb7e65d8ac3a7c212cbf750150c99a876dfbad2c3e5e0405dcb149.img.xz",
-    "hash": "86de8b5b1efb7e65d8ac3a7c212cbf750150c99a876dfbad2c3e5e0405dcb149",
-    "hash_raw": "86de8b5b1efb7e65d8ac3a7c212cbf750150c99a876dfbad2c3e5e0405dcb149",
-    "size": 3282800,
+    "url": "https://commadist.azureedge.net/agnosupdate/xbl-9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b.img.xz",
+    "hash": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+    "hash_raw": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+    "size": 3281232,
     "sparse": false,
     "full_check": true,
     "has_ab": true,
-    "ondevice_hash": "7d13e586d0084031187c4f4e4c137100bf91e4cf29dbf16e05068d99ecb05009"
+    "ondevice_hash": "1d0bf7fdc1f2222d25bd18ea99f3ab95044324c9f02185ff9d3866995dee9d41"
   },
   {
     "name": "xbl_config",
@@ -23,14 +23,14 @@
   },
   {
     "name": "abl",
-    "url": "https://commadist.azureedge.net/agnosupdate/abl-29fd7ed1c012e599420764840f9f11286d34dbff4adaf102a447f06d8c5e0b35.img.xz",
-    "hash": "29fd7ed1c012e599420764840f9f11286d34dbff4adaf102a447f06d8c5e0b35",
-    "hash_raw": "29fd7ed1c012e599420764840f9f11286d34dbff4adaf102a447f06d8c5e0b35",
+    "url": "https://commadist.azureedge.net/agnosupdate/abl-c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c.img.xz",
+    "hash": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+    "hash_raw": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
     "size": 274432,
     "sparse": false,
     "full_check": true,
     "has_ab": true,
-    "ondevice_hash": "29fd7ed1c012e599420764840f9f11286d34dbff4adaf102a447f06d8c5e0b35"
+    "ondevice_hash": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c"
   },
   {
     "name": "aop",
@@ -56,28 +56,28 @@
   },
   {
     "name": "boot",
-    "url": "https://commadist.azureedge.net/agnosupdate/boot-908c4cf2688a3f9c4be7691e088dc4875cd904f607eaaf5a0b5828ef688eaf20.img.xz",
-    "hash": "908c4cf2688a3f9c4be7691e088dc4875cd904f607eaaf5a0b5828ef688eaf20",
-    "hash_raw": "908c4cf2688a3f9c4be7691e088dc4875cd904f607eaaf5a0b5828ef688eaf20",
-    "size": 46897152,
+    "url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
+    "hash": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
+    "hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
+    "size": 44075008,
     "sparse": false,
     "full_check": true,
     "has_ab": true,
-    "ondevice_hash": "a350a025acb4c9827e8ee8c60932d876f50224be1f5b20c4f9ef5fc43a1408be"
+    "ondevice_hash": "99d616aae50e74f2ca80ab2597d97e7f07d57dfd7e7c6fa1f7838593a29c38c8"
   },
   {
     "name": "system",
-    "url": "https://commadist.azureedge.net/agnosupdate/system-b71ebf354c40398ec954baf9f0364a3bbc5aef0f94de608e270bf2caefe2ff36.img.xz",
-    "hash": "70d95a061b952ab2741b7ca1228af6ac9faeefee0bfbf587caff6f0b64e73b95",
-    "hash_raw": "b71ebf354c40398ec954baf9f0364a3bbc5aef0f94de608e270bf2caefe2ff36",
+    "url": "https://commadist.azureedge.net/agnosupdate/system-c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e.img.xz",
+    "hash": "3402522f07697085682ff4c75abf6246f81885c6b4a1ba63ab79e149b9c7956a",
+    "hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
     "size": 2147483648,
     "sparse": true,
     "full_check": false,
     "has_ab": true,
-    "ondevice_hash": "dafbf6d8e4a583debe95a6b9dc11a9dca093f43d4a998b72119820050316ce4d",
+    "ondevice_hash": "56f972d68247a92ae528422f8ef7dc27da647303d58a483ebd4f947cb150dcc9",
     "alt": {
-      "hash": "b71ebf354c40398ec954baf9f0364a3bbc5aef0f94de608e270bf2caefe2ff36",
-      "url": "https://commadist.azureedge.net/agnosupdate/system-b71ebf354c40398ec954baf9f0364a3bbc5aef0f94de608e270bf2caefe2ff36.img",
+      "hash": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
+      "url": "https://commadist.azureedge.net/agnosupdate/system-c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e.img",
       "size": 2147483648
     }
   }
