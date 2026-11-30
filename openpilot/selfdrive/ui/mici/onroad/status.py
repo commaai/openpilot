@@ -21,29 +21,29 @@ def lerp_color(a: rl.Color, b: rl.Color, t: float) -> rl.Color:
 
 
 class StatusFade:
-  """ui_state.status as weights, faded with rc and stepped once per frame"""
+  """ui_state.status as weights, faded with rc"""
   def __init__(self, rc: float):
     self._weights = FirstOrderFilter(np.zeros(len(STATUSES)), rc, 1 / gui_app.target_fps, initialized=False)
-    self._frame = -1
     self._override_time = float('-inf')
 
-  def _update(self) -> np.ndarray:
-    if ui_state.sm.frame != self._frame:
-      self._frame = ui_state.sm.frame
-      now = rl.get_time()
-      if ui_state.status == UIStatus.OVERRIDE:
-        self._override_time = now
-      held = ui_state.status == UIStatus.ENGAGED and now - self._override_time < OVERRIDE_HOLD
-      status = UIStatus.OVERRIDE if held else ui_state.status
-      self._weights.update(np.array([status == s for s in STATUSES], dtype=float))
-    return self._weights.x
+  def update(self) -> None:
+    now = rl.get_time()
+    if ui_state.status == UIStatus.OVERRIDE:
+      self._override_time = now
+    held = ui_state.status == UIStatus.ENGAGED and now - self._override_time < OVERRIDE_HOLD
+    status = UIStatus.OVERRIDE if held else ui_state.status
+    self._weights.update(np.array([status == s for s in STATUSES], dtype=float))
 
   def weight(self, status: UIStatus) -> float:
-    return float(self._update()[STATUSES.index(status)])
+    return float(self._weights.x[STATUSES.index(status)])
 
   def color(self, colors: dict[UIStatus, rl.Color]) -> rl.Color:
-    rgba = sum(w * np.array([c.r, c.g, c.b, c.a], dtype=float) for w, c in zip(self._update(), (colors[s] for s in STATUSES), strict=True))
+    rgba = sum(w * np.array([c.r, c.g, c.b, c.a], dtype=float) for w, c in zip(self._weights.x, (colors[s] for s in STATUSES), strict=True))
     return rl.Color(*np.round(rgba).astype(int).tolist())
+
+
+# stepped every frame by the main layout, drawn or not, so a widget coming back on screen shows the status now
+status_fade = StatusFade(0.1)
 
 
 def openpilot_available() -> bool:
