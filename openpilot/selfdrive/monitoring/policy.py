@@ -89,7 +89,7 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_DATA_VAR = 3*5.5e-5
     self._WHEELPOS_MAX_COUNT = -1
 
-    self._ALWAYS_ON_SLEEP_EPISODE_TIME = 5.
+    self._ALWAYS_ON_SLEEP_MIN_TIME = 5.
     self._ALWAYS_ON_SLEEP_PHONE_THRESH = 0.1
     self._ALWAYS_ON_SLEEP_POSE_RANGE = radians(15.)
 
@@ -115,7 +115,7 @@ class DriverBlink:
 class AlwaysOnSleepFilter:
   def __init__(self, settings):
     self.settings = settings
-    self.window_size = int(settings._ALWAYS_ON_SLEEP_EPISODE_TIME / DT_DMON) + 1
+    self.window_size = int(settings._ALWAYS_ON_SLEEP_MIN_TIME / DT_DMON) + 1
     self.pose_samples = np.empty((self.window_size, 3))
     self.reset()
 
