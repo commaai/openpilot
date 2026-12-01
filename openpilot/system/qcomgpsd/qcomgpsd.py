@@ -3,6 +3,7 @@ import fcntl
 import os
 import sys
 import signal
+import functools
 import itertools
 import math
 import time
@@ -81,13 +82,21 @@ measurementStatusGlonassFields = {
   "glonassTimeMarkValid": 17
 }
 
+def log_failures(func):
+  # retry only prints, so without this the reason setup failed never reaches the logs
+  @functools.wraps(func)
+  def wrapper(*args, **kwargs):
+    try:
+      return func(*args, **kwargs)
+    except Exception:
+      cloudlog.exception(f"{func.__name__} failed")
+      raise
+  return wrapper
+
 @retry(attempts=10, delay=1.0)
+@log_failures
 def try_setup_logs(diag, logs):
-  try:
-    return setup_logs(diag, logs)
-  except Exception:
-    cloudlog.exception("setup_logs failed")
-    raise
+  return setup_logs(diag, logs)
 
 AT_PORT = "/dev/modem_at0"
 AT_LOCK = "/dev/shm/modem.lock"  # shared with modem.py and LPA
@@ -115,6 +124,7 @@ def gps_enabled() -> bool:
   return "QGPS: 1" in at_cmd("AT+QGPS?")
 
 @retry(attempts=5, delay=1.0)
+@log_failures
 def setup_quectel(diag: ModemDiag):
   # enable OEMDRE in the NV
   # TODO: it has to reboot for this to take effect
