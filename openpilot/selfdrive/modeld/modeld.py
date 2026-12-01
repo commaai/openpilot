@@ -170,10 +170,11 @@ class ModelState:
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
-    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
-    for name, next_name in self.state_pairs.items():
-      state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
+    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()
+                    if name not in self.state_pairs.values()}
+    # the model reads each state while it writes the next one, so they can't share a buffer: swap two buffers every frame
+    self.next_states = {name: Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
+                        for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
 
@@ -217,7 +218,9 @@ class ModelState:
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-    self.run_model(output_buffers=self.outputs, **self.input_queues)
+    self.run_model(output_buffers=self.outputs | {self.state_pairs[name]: state for name, state in self.next_states.items()}, **self.input_queues)
+    for name in self.state_pairs:
+      self.input_queues[name], self.next_states[name] = self.next_states[name], self.input_queues[name]
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
