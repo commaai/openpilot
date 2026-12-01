@@ -6,7 +6,6 @@ import fcntl
 import hashlib
 import os
 import requests
-import subprocess
 import sys
 import termios
 import time
@@ -33,6 +32,7 @@ HTTP_TIMEOUT = 30
 OPEN_ISDR_RETRIES = 10
 OPEN_ISDR_RETRY_DELAY_S = 0.25
 OPEN_ISDR_RESET_ATTEMPT = 5
+MODEM_RESET_TIMEOUT_S = 60
 SEND_APDU_RETRIES = 3
 LOCK_FILE = '/dev/shm/modem.lock'
 DEBUG = os.environ.get("DEBUG") == "1"
@@ -134,6 +134,7 @@ class AtClient:
     self._baud = baud
     self._timeout = timeout
     self._serial: Serial | None = None
+    self.lock_fd: int | None = None  # the AT port lock, while the LPA holds it
 
   def send_raw(self, data: bytes) -> None:
     self._ensure_serial()
@@ -219,14 +220,42 @@ class AtClient:
         return
     raise RuntimeError("Failed to open ISD-R application")
 
-  def _reset_modem(self) -> None:
+  def _close_serial(self) -> None:
+    self.channel = None
     if self._serial:
       try:
         self._serial.close()
       except Exception:
         pass
       self._serial = None
-    subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)
+
+  def _reset_modem(self) -> None:
+    try:
+      self.query("AT+CFUN=1,1")
+    except (RuntimeError, TimeoutError, termios.error, SerialException, OSError):
+      pass
+    self._close_serial()
+
+    # AGNOS's modem service links the AT port again once the modem is back, and it takes the lock for that
+    assert self.lock_fd is not None
+    fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+    deadline = time.monotonic() + MODEM_RESET_TIMEOUT_S
+    try:
+      gone_by = time.monotonic() + 10
+      while os.path.exists(self._device) and time.monotonic() < gone_by:
+        time.sleep(0.1)
+      while not os.access(self._device, os.R_OK | os.W_OK) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    finally:
+      fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+
+    while time.monotonic() < deadline:
+      try:
+        if "+CPIN: READY" in (line.strip() for line in self.query("AT+CPIN?")):
+          return
+      except (RuntimeError, TimeoutError, termios.error, SerialException, OSError):
+        self._close_serial()
+      time.sleep(0.5)
 
   def open_isdr(self) -> None:
     for attempt in range(OPEN_ISDR_RETRIES):
@@ -697,8 +726,10 @@ class LPA(LPABase):
     fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR)
     try:
       fcntl.flock(fd, fcntl.LOCK_EX)
+      self._client.lock_fd = fd
       yield
     finally:
+      self._client.lock_fd = None
       fcntl.flock(fd, fcntl.LOCK_UN)
       os.close(fd)
 
