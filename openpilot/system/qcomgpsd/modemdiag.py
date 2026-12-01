@@ -29,12 +29,11 @@ def crc16_x25(data: bytes) -> int:
 class ModemDiag:
   def __init__(self):
     self.serial = self.open_serial()
-    # the modem queues whole frames while the port is closed and sends them right after it opens.
-    # flushing could cut one in half, so drop what's already here up to the last frame end instead
-    buf = self.serial.read(1 << 20)
-    self.pend = buf[buf.rfind(self.TRAILER_CHAR) + 1:]
+    self.pend = b''
 
   def open_serial(self):
+    # no input flush: the modem sends the whole frames it queued while the port was closed (~180 KB at most) right after
+    # it opens, and a flush there can cut one in half, leaving every reply one request behind
     serial = Serial("/dev/ttyUSB0", baudrate=115200, rtscts=True, dsrdtr=True, timeout=0, exclusive=True, flush_input=False)
     serial.flush()
     serial.reset_output_buffer()
