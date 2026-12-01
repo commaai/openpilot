@@ -246,18 +246,18 @@ def retry(attempts=3, delay=1.0, ignore_failure=False):
   def decorator(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-      last_exc = None
-      for _ in range(attempts):
+      for i in range(attempts):
         try:
           return func(*args, **kwargs)
         except Exception as e:
-          last_exc = e
           print(f"{func.__name__} failed, trying again")
           time.sleep(delay)
+          if i == attempts - 1 and not ignore_failure:
+            raise Exception(f"{func.__name__} failed after retry") from e
 
       if ignore_failure:
         print(f"{func.__name__} failed after retry")
       else:
-        raise Exception(f"{func.__name__} failed after retry") from last_exc
+        raise Exception(f"{func.__name__} failed after retry")
     return wrapper
   return decorator
