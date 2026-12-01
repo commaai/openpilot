@@ -27,22 +27,22 @@ class AccelBoost:
   def __init__(self, dt: float = DT_MDL):
     self.plan_ahead_filter = FirstOrderFilter(0.0, 0.3, dt, initialized=False)  # smooths 1-3 frame blips in the plan
     self.bias_filter = FirstOrderFilter(0.0, 1.0, dt)  # drops at once when the plan slows and comes back over ~1 s
+    self.gate = 0.0
 
   def reset(self) -> None:
     self.plan_ahead_filter.initialized = False
     self.bias_filter.x = 0.0
 
-  def update(self, sm, output_a_target_e2e: float, curve_offset: float, bias_scale: float = 1.0) -> float:
+  def update(self, sm, output_a_target_e2e: float, curve_offset: float) -> float:
     plan_ahead = get_plan_ahead(sm['modelV2'].position, sm['carState'].vEgo)
-    return output_a_target_e2e + self.boost(sm['selfdriveState'].personality, output_a_target_e2e, plan_ahead, curve_offset, bias_scale)
+    return output_a_target_e2e + self.boost(sm['selfdriveState'].personality, output_a_target_e2e, plan_ahead, curve_offset)
 
-  def boost(self, personality, output_a_target_e2e: float, plan_ahead: float, curve_offset: float, bias_scale: float = 1.0) -> float:
+  def boost(self, personality, output_a_target_e2e: float, plan_ahead: float, curve_offset: float) -> float:
     bias, gain = get_accel_boost(personality)
     self.plan_ahead_filter.update(plan_ahead)
-    gate = float(np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0])) if curve_offset == 0.0 else 0.0
-    target_bias = bias * bias_scale * gate
-    self.bias_filter.x = min(self.bias_filter.x, target_bias)  # drop at once when a slowdown shows up in the plan
-    self.bias_filter.update(target_bias)  # come back slowly once it clears
+    gate = self.gate = float(np.interp(self.plan_ahead_filter.x, PLAN_GATE, [0.0, 1.0])) if curve_offset == 0.0 else 0.0
+    self.bias_filter.x = min(self.bias_filter.x, bias * gate)  # drop at once when a slowdown shows up in the plan
+    self.bias_filter.update(bias * gate)  # come back slowly once it clears
 
     gas_boost = gate * gain * max(output_a_target_e2e, 0.0)  # boost gas only while road is clear; braking is left to the model
     return gas_boost + self.bias_filter.x

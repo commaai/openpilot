@@ -8,9 +8,9 @@ STANDARD = int(log.LongitudinalPersonality.standard)  # aggressive=0, standard=1
 
 SPRING_K, PLAN_GAP, BRAKE_DRAIN = 0.01, 2.0, 0.3             # 1/s spring, m/s plan blend, m/s^2 hard brake
 MIN_SPEED, LEAD_TIME = 2.0, 2.0                              # m/s reset floor, s lead time-gap cap
-SWITCH_TIME, SWITCH_RAMP, SWITCH_PRESS_RAMP = 5.0, 1.0, 0.5  # s detach window, end fade, slowdown slew
-SWITCH_ACCEL_MAX, SWITCH_MARGIN = 0.5, 0.5                   # m/s^2 max decel, m/s margin
-SWITCH_SPEED_FRAC, SWITCH_SPEED_CAP = 0.1, 2.5               # per-level fraction of v0, m/s run cap
+SWITCH_TIME, SWITCH_END, SWITCH_PRESS_RAMP = 5.0, 1.0, 0.5   # s detach window, ramp-out before attaching, onset slew
+SWITCH_ACCEL, SWITCH_MARGIN = 0.5, 0.5                       # m/s^2 slowdown and boost-to accel, m/s close enough to start or stop
+BOOST_ACTION_GATE = [-0.2, 0.0]                              # m/s^2 model accel: no boost once the model wants to slow
 
 
 def _shadow_accel(a_e2e: float, v_ego: float, v_s: float, v_plan_end: float | None) -> float:
@@ -23,20 +23,15 @@ def _shadow_accel(a_e2e: float, v_ego: float, v_s: float, v_plan_end: float | No
 
 
 class PersonalityShadow:
-  """Tracks each personality's counterfactual speed and drives a smooth, bounded switch response."""
+  """Tracks each personality's counterfactual speed, and on a switch steers the car toward the new one's for up to 5 s."""
 
   def __init__(self, dt: float = DT_MDL):
     self.dt = dt
     self.speeds = [0.0] * 3
     self.boosts = [AccelBoost(dt) for _ in range(3)]
     self.personality, self._initialized, self.driven = STANDARD, False, False
-    self.remaining, self.from_p, self.v0 = 0.0, STANDARD, 0.0  # detached window & run origin
-    self.direction, self.strength, self.taking, self.switch_accel = 0, 0.0, 0.0, 0.0
-
-  def _target(self, p: int, direction: int) -> float:
-    levels = p - self.from_p if direction < 0 else self.from_p - p
-    cap = min(SWITCH_SPEED_CAP, SWITCH_SPEED_FRAC * max(levels, 0) * self.v0)
-    return max(self.speeds[p], self.v0 - cap) if direction < 0 else min(self.speeds[p], self.v0 + cap)
+    self.remaining, self.direction, self.response, self.switch_accel = 0.0, 0, 0.0, 0.0  # s until attaching, signed m/s^2
+    self.end_from = 0.0  # fraction of the switch left when the ramp-out began, 0 while steering
 
   def update(self, sm, a_e2e: float, curve_offset: float, engaged: bool, v_cruise: float | None = None) -> None:
     cs, model, lead = sm['carState'], sm['modelV2'], sm['radarState'].leadOne
@@ -53,25 +48,24 @@ class PersonalityShadow:
     if not self._initialized:
       self._initialized, self.personality, self.speeds = True, p, [float(v_ego)] * 3
 
-    # 1. Switch response: detach on press, slew slowdown and ease out toward target / window end
+    # 1. Switch response: on a press, detach and steer toward the new personality's live shadow. Once within SWITCH_MARGIN of it,
+    #    or SWITCH_END before the window runs out, ramp out over SWITCH_END and then attach to it
     prev_p, self.personality = self.personality, p
     if not engaged or override:
-      self.remaining, self.direction, self.strength, self.taking, self.switch_accel = 0.0, 0, 0.0, 0.0, 0.0
+      self.remaining, self.direction, self.response, self.end_from, self.switch_accel = 0.0, 0, 0.0, 0.0, 0.0
     else:
+      gap = self.speeds[p] - v_ego
       if p != prev_p:
-        if self.remaining == 0.0:
-          self.from_p, self.v0 = prev_p, v_ego
-        self.remaining = SWITCH_TIME
-        d = -1 if self.speeds[p] < v_ego else 1
-        self.direction = d if d * (self._target(p, d) - v_ego) > SWITCH_MARGIN else 0
-      self.remaining = 0.0 if self.remaining <= self.dt + 1e-6 else self.remaining - self.dt
-      to_go = self.direction * (self._target(p, self.direction) - v_ego) if self.direction else 0.0
-      if self.remaining == 0.0 or to_go <= 0.0:
-        self.direction = 0
-      self.strength = min(to_go / SWITCH_MARGIN, self.remaining / SWITCH_RAMP, 1.0) if self.direction else 0.0
-      want = SWITCH_ACCEL_MAX * self.strength if self.direction < 0 else 0.0
-      slew = SWITCH_ACCEL_MAX * self.dt / SWITCH_PRESS_RAMP
-      self.taking = float(np.clip(want, self.taking - slew, self.taking + slew))
+        self.direction = int(np.sign(gap)) if abs(gap) > SWITCH_MARGIN else 0
+        self.remaining, self.end_from = (SWITCH_TIME if self.direction else 0.0), 0.0
+      if self.direction and not self.end_from and (self.direction * gap <= SWITCH_MARGIN or self.remaining <= SWITCH_END):
+        self.end_from, self.remaining = self.remaining / SWITCH_TIME, min(self.remaining, SWITCH_END)
+      self.remaining = max(self.remaining - self.dt, 0.0)
+      if self.remaining < 1e-6:
+        self.remaining, self.direction, self.end_from = 0.0, 0, 0.0
+      want = self.direction * SWITCH_ACCEL * (self.remaining / SWITCH_END if self.end_from else 1.0)
+      slew = SWITCH_ACCEL * self.dt / SWITCH_PRESS_RAMP
+      self.response = float(np.clip(want, self.response - slew, self.response + slew))
 
     # 2. Shadow speeds: integrate each personality's counterfactual speed with physical limits
     self.driven = engaged or override
@@ -107,18 +101,22 @@ class PersonalityShadow:
       self.speeds[q] = max(v_s, 0.0)
 
   @property
-  def bias_scale(self) -> float:
-    return 1.0 + (self.strength if self.direction > 0 and self.taking == 0.0 else 0.0)
+  def left(self) -> float:
+    # fraction of the switch left: drains with time, and from wherever it was to 0 over the ramp-out
+    return self.end_from * self.remaining / SWITCH_END if self.end_from else self.remaining / SWITCH_TIME
 
-  def apply(self, a_e2e: float) -> float:
-    out = min(a_e2e, max(a_e2e - self.taking, -self.taking))
+  def apply(self, a_e2e: float, gate: float) -> float:
+    # slowing takes off up to SWITCH_ACCEL, braking at least that much; boosting tops accel up to SWITCH_ACCEL, adding nothing above it
+    if self.response < 0.0:
+      out = min(a_e2e, max(a_e2e + self.response, self.response))
+    else:
+      lift = self.response * gate * float(np.interp(a_e2e, BOOST_ACTION_GATE, [0.0, 1.0]))
+      out = max(a_e2e, min(a_e2e + lift, self.response))
     self.switch_accel = out - a_e2e
     return out
 
   def shadow_speeds(self) -> list[float]:
     v = [float(x) for x in self.speeds]
-    if self.direction < 0:
-      v[self.personality] = self._target(self.personality, -1)
     anchor = self.personality if self.driven else STANDARD
     for i in range(anchor - 1, -1, -1):
       v[i] = max(v[i], v[i + 1])

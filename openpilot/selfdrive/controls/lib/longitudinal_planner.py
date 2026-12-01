@@ -112,8 +112,8 @@ class LongitudinalPlanner:
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     self.shadow.update(sm, output_a_target_e2e, curve_offset, engaged=not reset_state, v_cruise=v_cruise)
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset, bias_scale=self.shadow.bias_scale)
-    output_a_target_e2e = self.shadow.apply(output_a_target_e2e)
+    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    output_a_target_e2e = self.shadow.apply(output_a_target_e2e, self.accel_boost.gate)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
@@ -150,5 +150,6 @@ class LongitudinalPlanner:
     longitudinalPlan.personalitySwitchAccel = float(self.shadow.switch_accel)
     longitudinalPlan.personalitySwitching = self.shadow.direction < 0
     longitudinalPlan.personalitySwitchBoosting = self.shadow.direction > 0
+    longitudinalPlan.personalitySwitchLeft = self.shadow.left
 
     pm.send('longitudinalPlan', plan_send)

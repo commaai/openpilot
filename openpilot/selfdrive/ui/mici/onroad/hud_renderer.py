@@ -83,6 +83,8 @@ class HudRenderer(Widget):
     self._txt_shadow_bars = [gui_app.texture(f'icons_mici/longitudinal/distance_{i}.png', w, h, keep_aspect_ratio=False)
                              for i, (w, h) in enumerate(((33, 8), (40, 9), (48, 10)), start=1)]
     self._shadow_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._switch_filter = FirstOrderFilter(0.0, 0.08, 1 / gui_app.target_fps)  # fades the current speed and highlight in and out
+    self._switch_dir = 0
 
   def set_wheel_critical_icon(self, critical: bool):
     """Set the wheel icon to critical or normal state."""
@@ -200,27 +202,44 @@ class HudRenderer(Widget):
     personality = ui_state.sm['selfdriveState'].personality.raw
     alpha *= 1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED)
 
-    right, bar_center, top, row_h = rect.x + rect.width - 52, rect.x + rect.width - 180, rect.y + 8, 42
-    rl.draw_rectangle_rounded(rl.Rectangle(bar_center - 34, top - 4, right - bar_center + 42, 3 * row_h + 8),
-                              0.3, 8, rl.Color(0, 0, 0, int(90 * alpha)))
-    for i, (speed, bar) in enumerate(zip(plan.shadowSpeeds, self._txt_shadow_bars, strict=True)):
+    switching = plan.personalitySwitching or plan.personalitySwitchBoosting
+    if switching:  # hold the last direction while fading out
+      self._switch_dir = -1 if plan.personalitySwitching else 1
+    sw = self._switch_filter.update(float(switching))
+    color = WHEEL_ORANGE if self._switch_dir < 0 else WHEEL_GREEN
+
+    # two right-aligned columns: numbers at the edge, dashes 12 px left of room for 1xx. While switching, the gap opens for the
+    # arrow, and the selected row's dash turns into the current speed over a highlight that drains as the switch runs out
+    right, top, row_h = rect.x + rect.width - 52, rect.y + 8, 42
+    font, fs = self._font_semi_bold, FONT_SIZES.shadow_speed
+    texts = [str(round(max(v, 0.0) * conversion)) for v in plan.shadowSpeeds]
+    aw, ah, col_w = 16, 14, 48
+    gap = 12 + (aw + 16) * sw
+    col_r = right - max(measure_text_cached(font, t, fs).x for t in [*texts, '100']) - gap
+    cur_text = str(round(self.speed))
+    cur_x = col_r - measure_text_cached(font, cur_text, fs).x
+    row_x = min(col_r - col_w, cur_x if sw > 0.01 else col_r) - 10
+    rl.draw_rectangle_rounded(rl.Rectangle(row_x - 4, top - 4, right + 12 - row_x, 3 * row_h + 8), 0.3, 8, rl.Color(0, 0, 0, int(90 * alpha)))
+    if sw > 0.01:
+      w = (right + 4 - row_x) * plan.personalitySwitchLeft
+      rl.draw_rectangle_rounded(rl.Rectangle(right + 4 - w, top + personality * row_h + 2, w, row_h - 4), 0.5, 8,
+                                rl.Color(color.r, color.g, color.b, int(80 * alpha * sw * min(w / 16, 1.0))))
+
+    for i, (text, bar) in enumerate(zip(texts, self._txt_shadow_bars, strict=True)):
       selected = i == personality
       row_alpha = int(255 * alpha * (0.95 if selected else 0.55))
-      slowing = selected and plan.personalitySwitching
-      boosting = selected and plan.personalitySwitchBoosting and not slowing
-      base = WHEEL_ORANGE if slowing else WHEEL_GREEN if boosting else WHEEL_WHITE
-      tint = rl.Color(base.r, base.g, base.b, row_alpha)
-
-      text = str(round(max(speed, 0.0) * conversion))
-      size = measure_text_cached(self._font_semi_bold, text, FONT_SIZES.shadow_speed)
+      base = lerp_color(WHEEL_WHITE, color, sw) if selected else WHEEL_WHITE
       y = top + i * row_h
-      rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(right - size.x, y + (row_h - size.y) / 2), FONT_SIZES.shadow_speed, 0, tint)
-      if slowing or boosting:
-        aw, ah = 16, 14
-        ax, ay = max(right - size.x - 6 - aw, bar_center + 28), y + (row_h - ah) / 2
-        verts = [(ax, ay), (ax + aw / 2, ay + ah), (ax + aw, ay)] if slowing else [(ax + aw, ay + ah), (ax + aw / 2, ay), (ax, ay + ah)]
-        rl.draw_triangle_fan(verts, 3, tint)
-      rl.draw_texture_ex(bar, rl.Vector2(bar_center - bar.width / 2, y + (row_h - bar.height) / 2), 0.0, 1.0, rl.Color(255, 255, 255, row_alpha))
+      size = measure_text_cached(font, text, fs)
+      rl.draw_text_ex(font, text, rl.Vector2(right - size.x, y + (row_h - size.y) / 2), fs, 0, rl.Color(base.r, base.g, base.b, row_alpha))
+      bar_alpha = int(row_alpha * (1 - sw)) if selected else row_alpha
+      rl.draw_texture_ex(bar, rl.Vector2(col_r - col_w / 2 - bar.width / 2, y + (row_h - bar.height) / 2), 0.0, 1.0, rl.Color(255, 255, 255, bar_alpha))
+      if selected and sw > 0.01:
+        ax, ay = (col_r + right - size.x - aw) / 2, y + (row_h - ah) / 2  # midway between the current speed and the target
+        verts = [(ax, ay), (ax + aw / 2, ay + ah), (ax + aw, ay)] if self._switch_dir < 0 else [(ax + aw, ay + ah), (ax + aw / 2, ay), (ax, ay + ah)]
+        rl.draw_triangle_fan(verts, 3, rl.Color(color.r, color.g, color.b, int(row_alpha * sw)))
+        cur_size = measure_text_cached(font, cur_text, fs)
+        rl.draw_text_ex(font, cur_text, rl.Vector2(cur_x, y + (row_h - cur_size.y) / 2), fs, 0, rl.Color(255, 255, 255, int(200 * alpha * sw)))
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""

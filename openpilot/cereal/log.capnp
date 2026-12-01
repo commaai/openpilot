@@ -1253,12 +1253,14 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
 
   # m/s each personality would be going had it been driving the whole time, in aggressive/standard/relaxed order
   shadowSpeeds @41 :List(Float32);
-  # m/s^2 taken off by the personality switch slowdown (<= 0)
+  # m/s^2 the personality switch response added to the model's accel (< 0 slowing, > 0 boosting)
   personalitySwitchAccel @42 :Float32;
-  # slowing toward the selected personality (shadowSpeeds shows the slowdown target on that row)
+  # slowing toward the selected personality's shadow speed
   personalitySwitching @43 :Bool;
-  # boosting toward the selected personality
+  # boosting toward the selected personality's shadow speed
   personalitySwitchBoosting @44 :Bool;
+  # fraction of the switch response left: 1 at a press, draining to 0 as the car takes on the selected personality
+  personalitySwitchLeft @45 :Float32;
 
   enum LongitudinalPlanSource {
     cruise @0;
