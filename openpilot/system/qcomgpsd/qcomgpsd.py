@@ -83,7 +83,11 @@ measurementStatusGlonassFields = {
 
 @retry(attempts=10, delay=1.0)
 def try_setup_logs(diag, logs):
-  return setup_logs(diag, logs)
+  try:
+    return setup_logs(diag, logs)
+  except Exception:
+    cloudlog.exception("setup_logs failed")
+    raise
 
 AT_PORT = "/dev/modem_at0"
 AT_LOCK = "/dev/shm/modem.lock"  # shared with modem.py and LPA
