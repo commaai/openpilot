@@ -255,9 +255,6 @@ def retry(attempts=3, delay=1.0, ignore_failure=False):
           if i == attempts - 1 and not ignore_failure:
             raise Exception(f"{func.__name__} failed after retry") from e
 
-      if ignore_failure:
-        print(f"{func.__name__} failed after retry")
-      else:
-        raise Exception(f"{func.__name__} failed after retry")
+      print(f"{func.__name__} failed after retry")
     return wrapper
   return decorator
