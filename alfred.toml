@@ -153,6 +153,10 @@ uses = "build"
 uses = "flash-chestnut"
 
 [[jobs.chestnut.steps]]
+name = "Model replay"
+run = "openpilot/selfdrive/test/process_replay/model_replay.py --chestnut"
+
+[[jobs.chestnut.steps]]
 name = "Onroad tests"
 run = "./openpilot/selfdrive/test/test_onroad.py TestChestnutOnroad"
 timeout-minutes = 2
