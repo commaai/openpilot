@@ -1,6 +1,6 @@
 // the device page: header with location map, then tabs for its drives, uploads, users, logs and settings. In user mode
 // it's connect's dashboard: the map, the device's name and buttons, its totals and the drives as cards
-import {api, auth, engagedFraction, memo, utcTimes, versionAtLeast} from "../api.js";
+import {SEGMENT, api, auth, engagedFraction, memo, segmentAt, utcTimes, versionAtLeast} from "../api.js";
 import {h, fmt, isMetric} from "../dom.js";
 import {icon} from "../icons.js";
 import {go, isOnline, link, onlineMark} from "../app.js";
@@ -230,14 +230,20 @@ function drivesSection(device) {
 }
 
 // developer mode's drives: newest first, LIMIT at a time (the next as the end of the list nears), under a filter of their
-// days or only the preserved ones, a row each.
-// Options, for the navigator's: compact (a narrow list), browse (false: a device that isn't the
+// days or only the preserved ones and the view: a dense row each (list) or a card each, its strip on top (grid).
+// Options, for the navigator's: compact (a narrow list, no view to pick), browse (false: a device that isn't the
 // account's, whose drives can't be listed: only the ones shown), onOpen(name) (a drive's row opens it), observer (the
 // list's scroller's nearObserver)
+const VIEW_KEY = "ycpe_drive_view";
+const savedView = () => { try { return localStorage.getItem(VIEW_KEY) === "grid" ? "grid" : "list"; } catch { return "list"; } };
 const WHEN = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
 export function driveList(device, {compact = false, browse = true, onOpen = null, observer} = {}) {
   const dongleId = device.dongle_id;
-  const rows = h("div", {class: `drive-rows${compact ? " compact" : ""}`});
+  const rows = h("div", {class: `drive-rows${compact ? " compact" : savedView() === "grid" ? " grid" : ""}`});
+  const view = !compact && viewPicker(savedView(), (v) => {
+    rows.classList.toggle("grid", v === "grid");
+    try { localStorage.setItem(VIEW_KEY, v); } catch {}
+  });
   const note = h("p", {class: "muted small drive-note"});
   const more = h("button", {class: "drive-more", hidden: true, onclick: () => load()}, "older drives…");
   const which = driveFilter(() => restart());
@@ -253,7 +259,7 @@ export function driveList(device, {compact = false, browse = true, onOpen = null
   // a drive's row, in its place by when it started (newest first)
   function add(r) {
     if (seen.has(r.fullname)) return seen.get(r.fullname);
-    const row = driveRow(r, {onOpen, observer});
+    const row = driveRow(r, {onOpen, observer, thumb: !compact});
     seen.set(r.fullname, row);
     const after = [...rows.children].find((el) => el.start < row.start);
     rows.insertBefore(row, after ?? null);
@@ -297,7 +303,7 @@ export function driveList(device, {compact = false, browse = true, onOpen = null
   const matches = (row) => !q || row.dataset.text.includes(q);
   const ready = load();
   if (!browse) note.textContent = "Not one of this account's devices: only the drive that's open.";
-  return Object.assign(h("div", {class: "drive-list"}, h("div", {class: "drive-bar"}, browse && which.el), rows, note, more), {
+  return Object.assign(h("div", {class: "drive-list"}, h("div", {class: "drive-bar"}, browse && which.el, view?.el), rows, note, more), {
     ready,
     // the open drive (a route record, or null) marked, joining the list if it isn't in it yet
     show(route) {
@@ -314,10 +320,66 @@ export function driveList(device, {compact = false, browse = true, onOpen = null
   });
 }
 
+// the drive list's view, list or grid: onChange(view) as it's picked
+function viewPicker(value, onChange) {
+  const pick = (v) => { for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.view === v); };
+  const buttons = [["list", "List", "viewList"], ["grid", "Grid", "viewGrid"]].map(([v, label, glyph]) =>
+    h("button", {class: "icon-btn", "data-view": v, title: label, "aria-label": label, onclick: () => { pick(v); onChange(v); }}, icon(glyph, 16)));
+  pick(value);
+  return {el: h("div", {class: "drive-view", role: "group", "aria-label": "View"}, h("span", {}, "view"), buttons)};
+}
+
+// a drive's thumbnail, the grid's: its first frame, and under a pointer the frame at that point of the drive, the
+// strip's mark and the time there showing where. A segment's sprite is its frames side by side, each 128×96 with a black
+// band under its 128×80 picture (sized 120% tall so the band falls outside, as the strip's); most have one frame, so
+// how many is read off the image
+const framesIn = memo((url) => new Promise((resolve) => {
+  const img = new Image();
+  img.onload = () => resolve(Math.max(1, Math.round(img.naturalWidth / (img.naturalHeight * 128 / 96))));
+  img.onerror = () => resolve(1);
+  img.src = url;
+}));
+function scrubThumb(r, strip) {
+  const length = duration(r) / 1000, slots = Math.max(1, Math.ceil(length / SEGMENT));
+  const time = h("span", {class: "drive-thumb-time", hidden: true});
+  const mark = h("span", {class: "drive-mark", hidden: true});
+  const img = h("i");
+  const el = h("div", {class: "drive-thumb"}, img, time);
+  strip.append(mark);
+  let want = null;
+  const frame = async (t) => {
+    const slot = Math.max(0, Math.min(slots - 1, Math.floor(t / SEGMENT)));
+    const url = api.segmentAsset(r, segmentAt(r, slot), "sprite.jpg");
+    if (!url) return;
+    want = t;
+    const n = await framesIn(url);
+    if (want !== t) return;  // the pointer moved on while the sprite loaded
+    const i = Math.max(0, Math.min(n - 1, Math.floor((t - slot * SEGMENT) / (SEGMENT / n))));
+    img.style.backgroundImage = `url(${url})`;
+    img.style.backgroundSize = `${n * 100}% 120%`;
+    img.style.backgroundPositionX = n > 1 ? `${(100 * i / (n - 1)).toFixed(3)}%` : "0";
+  };
+  // the first frame once the card's in the grid (none while it's a list's row)
+  new IntersectionObserver(([e], o) => { if (e.isIntersecting) { o.disconnect(); if (want === null) frame(0); } }, {rootMargin: "400px"}).observe(el);
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;  // a finger scrolls the page; a tap opens the drive
+    const box = el.getBoundingClientRect(), at = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+    frame(at * length);
+    time.textContent = `${fmt.clock(at * length)} / ${fmt.clock(length)}`;
+    mark.style.left = `${(100 * at).toFixed(2)}%`;
+    time.hidden = mark.hidden = false;
+  });
+  el.addEventListener("pointerleave", () => {
+    frame(0);
+    time.hidden = mark.hidden = true;
+  });
+  return el;
+}
+
 // a drive: when, how long, how far and how much engaged, from where to where, its strip (filled as it nears the view),
-// on which openpilot (and whether it's preserved); its tooltip has the rest.
-// onOpen(name), observer: driveList's
-function driveRow(r, {onOpen, observer}) {
+// on which openpilot (and whether it's preserved); its tooltip has the rest. The grid shows it as a card, its thumbnail
+// (scrubThumb; thumb false: a list that's never a grid) on top. onOpen(name), observer: driveList's
+function driveRow(r, {onOpen, observer, thumb}) {
   const name = r.fullname, start = r.start_time_utc_millis, path = routePath(name);
   const engaged = h("span"), places = h("span", {class: "drive-places"}), tag = h("span", {"data-preserve": name});
   markPreserved(tag, isPreserved(r));
@@ -331,7 +393,7 @@ function driveRow(r, {onOpen, observer}) {
     title: about.filter(Boolean).join("\n"), "data-route": name, "data-text": `${WHEN.format(start)} ${name} ${r.platform || ""} ${r.version || ""}`.toLowerCase()},
     h("span", {class: "drive-when"}, WHEN.format(start)),
     h("span", {class: "drive-nums"}, `${fmt.minutes(duration(r))} · ${fmt.distance(r.distance ?? 0)}`, engaged),
-    places, h("span", {class: "drive-version"}, tag, r.version), s);
+    places, h("span", {class: "drive-version"}, tag, r.version), thumb && scrubThumb(r, s), s);
   return Object.assign(row, {start});
 }
 const placeName = (loc) => loc?.place || loc?.details || "?";

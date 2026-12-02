@@ -112,11 +112,14 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
 .page-tabs { display: flex; gap: 2px; margin: 4px 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .page-tabs .tab { flex-shrink: 0; height: 28px; margin-bottom: -1px; }
 .stats { min-height: 1lh; }  /* its line is there before the numbers, so nothing under it moves */
-/* developer mode's drives: their filter, then a row each */
+/* developer mode's drives: their filter and view, then a row each */
 .drive-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
 .drive-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .drive-filter label { display: inline-flex; align-items: center; gap: 4px; }
 .drive-filter .field { height: 24px; font-size: 12px; }
+.drive-view { display: flex; align-items: center; gap: 2px; }
+.drive-view > span { margin-right: 4px; }
+.drive-view .icon-btn[aria-pressed="true"] { background: var(--active); color: var(--fg); }
 /* one line each: the version's column fixed too, so the strips line up from row to row */
 .drive-row { display: grid; grid-template-columns: 110px 150px minmax(0, 1fr) minmax(0, 1.4fr) 140px; grid-template-areas: "when nums places strip version";
   align-items: center; gap: 2px 12px; padding: 4px 8px; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; white-space: nowrap; }
@@ -128,6 +131,19 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
 .drive-version { grid-area: version; display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; }
 .drive-version .tag { padding: 0 4px; font-size: 9px; line-height: 13px; }
 .drive-row > .strip { grid-area: strip; --spans: 4px; height: 24px; }
+.drive-thumb { display: none; }
+/* the grid: a card each, the drive's thumbnail on top at its frame's 16:10 (scrubbed by a pointer over it), its spans
+   and where the pointer is under it, then when and version, numbers, from → to */
+.drive-rows.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.drive-rows.grid .drive-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "thumb thumb" "strip strip" "when version" "nums nums" "places places";
+  gap: 4px 8px; padding: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.drive-rows.grid .drive-row > :not(.strip, .drive-thumb) { margin: 0 10px; }
+.drive-rows.grid .drive-thumb { display: block; grid-area: thumb; position: relative; aspect-ratio: 128 / 80; overflow: hidden; background: var(--bg); cursor: ew-resize; }
+.drive-thumb > i { position: absolute; inset: 0; background: 0 0 / 100% 120% no-repeat; }
+.drive-thumb-time { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,.65); color: #fff; font: 11px var(--mono); font-variant-numeric: tabular-nums; pointer-events: none; }
+.drive-rows.grid .drive-row > .strip { --spans: 6px; height: 6px; margin-top: -4px; border-radius: 0; contain: none; overflow: visible; }
+.drive-rows.grid .strip-thumbs { display: none; }
+.drive-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--fg); box-shadow: 0 0 0 1px var(--panel); pointer-events: none; }
 .drive-more { display: block; margin: 8px auto; padding: 4px 8px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 /* a narrow list (the navigator's): when and numbers, from → to and version, the strip under them */
 .drive-rows.compact .drive-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "when nums" "places version" "strip strip";
