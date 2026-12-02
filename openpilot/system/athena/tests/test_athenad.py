@@ -527,6 +527,21 @@ class TestAthenadMethods(OpenpilotTestCase):
       assert isinstance(resp[k], str), f"{k} is not a string"
       assert len(resp[k]) > 0, f"{k} has no value"
 
+  @parameterized.expand([
+    # stock connect: the wide road camera, carState and deviceState as JSON
+    ({}, dict(cameras=["wideRoad"], bridge_services_out=["carState", "deviceState"], services=[], files=False, raw=False)),
+    # ycpe peer to peer: logged services and the files channel, no cameras
+    (dict(services=["peripheralState"], cameras=[], files=True), dict(cameras=[], bridge_services_out=[], services=["peripheralState"], files=True, raw=False)),
+  ])
+  def test_start_stream_body(self, kwargs, expected):
+    self.params.put_bool("IsOffroad", False)
+    with mock.patch("openpilot.system.webrtc.helpers.post_stream_request", return_value={"sdp": "a"}) as post:
+      assert dispatcher["startStream"]("v=0", True, **kwargs) == {"sdp": "a"}
+    body = post.call_args.args[0]
+    assert body.sdp == "v=0" and body.enabled
+    for k, v in expected.items():
+      assert getattr(body, k) == v, k
+
   def test_jsonrpc_handler(self, mocker):
     # private queues, so the shutdown wakeup below can't leak into other tests
     for q in ('recv_queue', 'send_queue', 'log_recv_queue'):

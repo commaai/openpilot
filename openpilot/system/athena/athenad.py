@@ -889,8 +889,9 @@ def startStream(sdp: str, enabled: bool, services: list[str] | None = None, came
       cloudlog.event("athena.startStream.webrtcd_offroad_start_timeout", error=True)
       raise
 
-  return post_stream_request(StreamRequestBody(sdp, cameras, enabled, bridge_services_in, ["carState", "deviceState"] if stock else [],
-                                               list(services or []), files))
+  return post_stream_request(StreamRequestBody(sdp, cameras, enabled, bridge_services_in=bridge_services_in,
+                                               bridge_services_out=["carState", "deviceState"] if stock else [],
+                                               services=list(services or []), files=files))
 
 
 def get_logs_to_send_sorted() -> list[str]:
