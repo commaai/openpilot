@@ -225,7 +225,7 @@ class SelfdriveD:
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
         self.events.add(EventName.tooDistracted)
       # Alerts
-      if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleepWarning and \
+      if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
          self.sm['driverMonitoringState'].alertLevel == AlertLevel.none:
         self.events.add(EventName.sleepWarning)
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision

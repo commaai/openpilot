@@ -2240,9 +2240,13 @@ struct DriverMonitoringState {
     pose @5 :Pose;
     wheeltouchFallbackPercent @6 :Int8;
     uncertainOffroadAlertPercent @7 :Int8;
+    alwaysOnSleep @8 :AlwaysOnSleep;
 
-    alwaysOnSleepWarning @9 :Bool;
-    alwaysOnSleepFrameCount @8 :Int64;
+    struct AlwaysOnSleep {
+      warning @0 :Bool;
+      validCount @1 :Int64;
+      cooldownCount @2 :Int64;
+    }
 
     struct DistractedTypes {
       pose @0: Bool;

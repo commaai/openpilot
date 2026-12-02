@@ -475,8 +475,9 @@ class DriverMonitoring:
     dm.visionPolicyState.pose.uncertainty = self.model_std_max
     dm.visionPolicyState.wheeltouchFallbackPercent = to_percent(self.hi_stds / self.settings._HI_STD_FALLBACK_TIME)
     dm.visionPolicyState.uncertainOffroadAlertPercent = to_percent(self.dcam_uncertain_cnt / self.settings._DCAM_UNCERTAIN_ALERT_COUNT)
-    dm.visionPolicyState.alwaysOnSleepWarning = self.always_on_sleep_filter.warning
-    dm.visionPolicyState.alwaysOnSleepFrameCount = self.always_on_sleep_filter.frames
+    dm.visionPolicyState.alwaysOnSleep.warning = self.always_on_sleep_filter.warning
+    dm.visionPolicyState.alwaysOnSleep.validCount = self.always_on_sleep_filter.frames
+    dm.visionPolicyState.alwaysOnSleep.cooldownCount = self.always_on_sleep_filter.warning_cooldown
 
     dm.wheeltouchPolicyState.awarenessPercent = to_percent(self.last_wheeltouch_awareness if self.active_policy == MonitoringPolicy.vision else self.awareness)
     dm.wheeltouchPolicyState.awarenessStep = 0. if self.active_policy == MonitoringPolicy.vision else self.step_change

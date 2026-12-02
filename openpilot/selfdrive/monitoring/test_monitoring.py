@@ -238,13 +238,15 @@ class TestMonitoring(OpenpilotTestCase):
   def test_sleep_alert_timing(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
-    for frames in (200, 201, 1000, 1400, 1401, 2000):
+    for frames, cooldown in ((200, 0), (201, 1200), (1000, 401), (1400, 1), (1401, 1200), (2000, 601)):
       levels, dm = self._run_seq([sleep] * frames, always_false, always_false, always_false)
       assert levels == [0] * frames
       assert self.sleep_alert_frames == [frame for frame in (200, 1400) if frame < frames]
       assert dm.always_on_sleep_filter.frames == frames
       msg = dm.get_state_packet().driverMonitoringState
-      assert msg.visionPolicyState.alwaysOnSleepWarning == (frames in (201, 1401))
+      assert msg.visionPolicyState.alwaysOnSleep.warning == (frames in (201, 1401))
+      assert msg.visionPolicyState.alwaysOnSleep.validCount == frames
+      assert msg.visionPolicyState.alwaysOnSleep.cooldownCount == cooldown
       assert not msg.alwaysOnLockout and not msg.lockout and not msg.noResponseForceDecel
       assert msg.alert3Count == msg.noResponseCount == 0
 
