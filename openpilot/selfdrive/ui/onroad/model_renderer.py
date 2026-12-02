@@ -1,10 +1,7 @@
 import colorsys
 import numpy as np
 import raylib_nb as rl
-from openpilot.cereal import messaging
-from opendbc.car.structs import car
 from dataclasses import dataclass, field
-from openpilot.common.params import Params
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
@@ -41,7 +38,6 @@ class ModelRenderer(Widget):
 
   def __init__(self):
     super().__init__()
-    self._longitudinal_control = False
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
@@ -64,11 +60,6 @@ class ModelRenderer(Widget):
       colors=[],
       stops=[],
     )
-
-    # Get longitudinal control setting from car parameters
-    if car_params := Params().get("CarParams"):
-      cp = messaging.log_from_bytes(car_params, car.CarParams)
-      self._longitudinal_control = cp.openpilotLongitudinalControl
 
   def set_transform(self, transform: np.ndarray):
     self._car_space_transform = transform.astype(np.float32)
@@ -93,13 +84,10 @@ class ModelRenderer(Widget):
     extrinsics_calibration = sm['extrinsicsCalibration']
     self._path_offset_z = extrinsics_calibration.height[0] if extrinsics_calibration.height else HEIGHT_INIT[0]
 
-    if sm.updated['carParams']:
-      self._longitudinal_control = sm['carParams'].openpilotLongitudinalControl
-
     model = sm['modelV2']
     radar_state = sm['radarState'] if sm.valid['radarState'] else None
     lead_one = radar_state.leadOne if radar_state else None
-    render_lead_indicator = self._longitudinal_control and radar_state is not None
+    render_lead_indicator = ui_state.has_longitudinal_control and radar_state is not None
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']
@@ -181,7 +169,7 @@ class ModelRenderer(Widget):
     self._update_path_gradient()
 
   def _update_path_gradient(self):
-    if not self._longitudinal_control:
+    if not ui_state.has_longitudinal_control:
       return
 
     path_pts = self._path.projected_points + self._draw_offset()
@@ -271,7 +259,7 @@ class ModelRenderer(Widget):
     if not self._path.projected_points.size:
       return
 
-    if not self._longitudinal_control:
+    if not ui_state.has_longitudinal_control:
       draw_polygon(self._rect, self._path.projected_points, gradient=STOCK_PATH_GRADIENT)
     elif len(self._path_gradient.colors) > 1:
       draw_polygon(self._rect, self._path.projected_points, gradient=self._path_gradient)
