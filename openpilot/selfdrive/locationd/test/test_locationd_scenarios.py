@@ -157,7 +157,7 @@ class TestLocationdScenarios(OpenpilotTestCase):
     Test: consistent timing spikes for N gyroscope messages in the middle of the segment
     Expected Result: inputsOK becomes False after N of bad measurements
     """
-    orig_data, replayed_data = run_scenarios(Scenario.GYRO_CONSISTENT_SPIKES)
+    _, replayed_data = run_scenarios(Scenario.GYRO_CONSISTENT_SPIKES)
     assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
     assert np.diff(replayed_data['inputs_flag'])[708] == 1.0
 
@@ -198,6 +198,6 @@ class TestLocationdScenarios(OpenpilotTestCase):
     Test: consistent timing spikes for N accelerometer messages in the middle of the segment
     Expected Result: inputsOK becomes False after N of bad measurements
     """
-    orig_data, replayed_data = run_scenarios(Scenario.SENSOR_TIMING_CONSISTENT_SPIKES)
+    _, replayed_data = run_scenarios(Scenario.SENSOR_TIMING_CONSISTENT_SPIKES)
     assert np.diff(replayed_data['inputs_flag'])[501] == -1.0
     assert np.diff(replayed_data['inputs_flag'])[707] == 1.0

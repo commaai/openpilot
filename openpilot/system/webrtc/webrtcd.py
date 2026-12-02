@@ -17,6 +17,7 @@ from typing import Any
 from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
 from openpilot.system.webrtc.device.files import FilesChannel
 from openpilot.system.webrtc.device.messaging import CerealEventChannel, CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
+from openpilot.system.webrtc.device.params import ParamsReader
 from openpilot.system.webrtc.helpers import StreamRequestBody
 from openpilot.system.webrtc.schema import generate_field
 from openpilot.common.params import Params
@@ -60,26 +61,25 @@ class StreamSession:
     # create video tracks and add to sdp
     from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
     self.video_enabled = body.enabled
+    # with no cameras, a session takes nothing another one needs: any number of them, and a stream, can run at once
+    self.video = bool(body.cameras)
+    self._set_live_streaming(self.video_enabled)
     self.video_tracks = []
     for camera in body.cameras:
       track = LiveStreamVideoStreamTrack(camera, self.video_enabled)
       self.video_tracks.append(track)
       builder.add_video_stream(camera, track)
     self.stream = builder.stream()
-    # with no video, a session takes nothing another one needs: any number of them, and a stream, can run at once
-    self.video = bool(self.video_tracks)
     self.bitrate_controller: LivestreamBitrateController | None = None
     if self.video:
       self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
 
     # the browser's "files" and "cereal" channels beside teleoprtc's "data"
-    self.loop = asyncio.get_running_loop()
     self.services = [s for s in body.services if s in SERVICE_LIST]
     self.files_enabled = body.files
-    self.channels: list = []
     self.files: FilesChannel | None = None
     self.cereal: CerealEventChannel | None = None
-    self.stream.peer_connection.on_data_channel(self.on_data_channel)
+    self.stream.peer_connection.on_data_channel = self.on_data_channel
 
     # start proxies
     self.raw = body.raw
@@ -89,7 +89,8 @@ class StreamSession:
     if len(body.bridge_services_in) > 0:
       self.incoming_bridge = CerealIncomingMessageProxy(self.shared_pub_master)
     if len(body.bridge_services_out) > 0:
-      self.outgoing_bridge = CerealOutgoingMessageProxy(body.bridge_services_out, self.video_enabled, self.raw)
+      self.outgoing_bridge = CerealOutgoingMessageProxy(body.bridge_services_out, self.video_enabled, self.raw, body.developer_mode)
+    self.params_reader = ParamsReader(self._send_message, self.params)
 
     # async tasks helpers
     self.run_task: asyncio.Task | None = None
@@ -105,23 +106,26 @@ class StreamSession:
       self.services, body.files,
     )
 
-  # called on libdatachannel's thread
   def on_data_channel(self, channel):
-    if channel.label() in ("files", "cereal"):
-      self.loop.call_soon_threadsafe(self.add_channel, channel)
-    else:
+    if channel.label not in ("files", "cereal"):
       self.stream._on_incoming_datachannel(channel)
-
-  def add_channel(self, channel):
-    if self._cleanup_done:
-      self.stream._retained_messaging_channels.append(channel)  # see post_run_cleanup
+    elif self._cleanup_done:
       return
-    self.channels.append(channel)
-    if channel.label() == "files" and self.files_enabled and self.files is None:
-      self.files = FilesChannel(channel, self.loop)
-    elif channel.label() == "cereal" and self.services and self.cereal is None:
+    elif channel.label == "files" and self.files_enabled and self.files is None:
+      self.files = FilesChannel(channel)
+    elif channel.label == "cereal" and self.services and self.cereal is None:
       self.cereal = CerealEventChannel(channel, self.services)
       self.background_tasks.append(asyncio.create_task(self.cereal.run()))
+
+  def _send_message(self, message: str):
+    channel = self.stream.get_messaging_channel()
+    if channel.is_open():
+      channel.send(message)
+
+  def _set_live_streaming(self, video_enabled: bool):
+    # a session without cameras neither needs camerad nor ends another's stream
+    if self.video:
+      self.params.put_bool("IsLiveStreaming", video_enabled)
 
   def start(self):
     self.run_task = asyncio.create_task(self.run())
@@ -137,7 +141,7 @@ class StreamSession:
   async def get_answer(self):
     return await self.stream.start()
 
-  def message_handler(self, message: bytes):
+  def message_handler(self, message: bytes | str):
     try:
       if self.raw and isinstance(message, bytes):
         service = messaging.log_from_bytes(message).which()
@@ -160,6 +164,7 @@ class StreamSession:
           case "livestreamVideoEnable":
             video_enabled = payload["data"]["enabled"]
             self.video_enabled = video_enabled
+            self._set_live_streaming(video_enabled)
             for track in self.video_tracks:
               track.enable(video_enabled)
             if self.outgoing_bridge is not None:
@@ -173,6 +178,13 @@ class StreamSession:
               "action": "pong", "browserSendTime": payload["data"]["browserSendTime"], "deviceTime": time.time() * 1000, # noqa: TID251
             }})
             self.stream.get_messaging_channel().send(pong)
+          case "paramsSubscribe":
+            self.params_reader.subscribe(payload["data"]["keys"])
+          case "paramsUnsubscribe":
+            self.params_reader.unsubscribe(payload["data"]["keys"])
+          case "developerMode":
+            if self.outgoing_bridge is not None:
+              self.outgoing_bridge.set_developer_mode(bool(payload["data"]["enabled"]))
           case "enableTimingSei":
             for track in self.video_tracks:
               track.timing_sei_enabled = bool(payload["data"]["enabled"])
@@ -213,6 +225,7 @@ class StreamSession:
           channel = self.stream.get_messaging_channel()
           self.outgoing_bridge.add_channel(channel)
           self.background_tasks.append(asyncio.create_task(self.outgoing_bridge.run()))
+        self.background_tasks.append(asyncio.create_task(self.params_reader.run()))
       if self.bitrate_controller is not None:
         self.background_tasks.append(asyncio.create_task(self.bitrate_controller.run()))
 
@@ -244,9 +257,6 @@ class StreamSession:
       self.background_tasks.clear()
       if self.files is not None:
         self.files.stop()
-      # as teleoprtc keeps its "data" channel: freeing a channel's wrapper as it closes can deadlock
-      self.stream._retained_messaging_channels.extend(self.channels)
-      self.channels.clear()
       for track in self.video_tracks:
         track.stop()
       self.video_tracks.clear()
@@ -258,18 +268,33 @@ class ServerState:
     self.streams: dict[str, StreamSession] = {}
     self.stream_lock = asyncio.Lock()
     self.teardown: asyncio.TimerHandle | None = None
+    self.release_task: asyncio.Task | None = None
 
 
-def schedule_teardown(state: ServerState):
+async def release_native(state: ServerState):
+  # once idle, stop libdatachannel's global threads (thread pool, usrsctp timer). the next PeerConnection re-initializes them
+  import libdatachannel
+  async with state.stream_lock:
+    if state.streams:
+      return
+    if not await asyncio.get_running_loop().run_in_executor(None, libdatachannel.cleanup, 5.0):
+      logging.getLogger("webrtcd").warning("libdatachannel cleanup timed out, a PeerConnection is still alive")
+
+
+def schedule_teardown(state: ServerState, delay: float = 5.0):
   if state.teardown is not None:
     state.teardown.cancel()
 
   def clear():
+    params = Params()
     if not any(s.video for s in state.streams.values()):
-      Params().put_bool("IsLiveStreaming", False)
+      params.put_bool("IsLiveStreaming", False)
+    if not state.streams:
+      params.put_bool("IsPeerConnected", False)
+      state.release_task = asyncio.get_running_loop().create_task(release_native(state))
 
-  # if nothing connects for 5 seconds, tear down livestreaming processes
-  state.teardown = asyncio.get_running_loop().call_later(5.0, clear)
+  # if nothing connects for a while, tear down webrtcd and livestreaming processes
+  state.teardown = asyncio.get_running_loop().call_later(delay, clear)
 
 
 def _json_response(obj: Any, status: int = 200) -> tuple[int, bytes, str]:
@@ -340,6 +365,7 @@ async def handle_get_stream(state: ServerState, raw_body: bytes, content_type: s
       stream_dict.pop(session.identifier, None)
       schedule_teardown(state)
 
+    assert session.run_task is not None
     session.run_task.add_done_callback(remove_finished_session)
 
   return _json_response({"sdp": answer.sdp, "type": answer.type})
@@ -398,9 +424,11 @@ class WebrtcdHandler(BaseHTTPRequestHandler):
     return self.rfile.read(length) if length else b""
 
   def _run(self, coro) -> tuple[int, bytes, str]:
+    assert isinstance(self.server, WebrtcdHTTPServer)
     return asyncio.run_coroutine_threadsafe(coro, self.server.loop).result()
 
   def _dispatch_request(self) -> None:
+    assert isinstance(self.server, WebrtcdHTTPServer)
     parsed = urlparse(self.path)
     allowed = self._routes.get(parsed.path)
 
@@ -463,7 +491,12 @@ class WebrtcdHTTPServer(ThreadingHTTPServer):
 async def _shutdown(server: WebrtcdHTTPServer, state: ServerState, loop: asyncio.AbstractEventLoop) -> None:
   # stop accepting new HTTP connections (blocks until serve_forever returns, so
   # run it off the loop) then tear down active stream sessions.
-  await loop.run_in_executor(None, server.shutdown)
+  # serve_forever blocks in select() without a timeout, so poke the listening socket until it notices the request
+  stopped = loop.run_in_executor(None, server.shutdown)
+  while not stopped.done():
+    with contextlib.suppress(OSError):
+      socket.create_connection(server.server_address[:2], timeout=0.5).close()
+    await asyncio.wait([stopped], timeout=0.1)
   await on_shutdown(state)
   loop.stop()
 
@@ -485,13 +518,16 @@ def webrtcd_thread(host: str, port: int):
   loop = asyncio.new_event_loop()
   asyncio.set_event_loop(loop)
   state = ServerState()
+  # athenad asks for a stream right after we're up, but the request can die with its athena session
+  loop.call_soon(schedule_teardown, state, 30.0)
 
   server = WebrtcdHTTPServer((host, port), WebrtcdHandler)
   server.state = state
   server.loop = loop
 
   # serve HTTP on a daemon thread so the asyncio loop can own the main thread
-  http_thread = threading.Thread(target=server.serve_forever, name="webrtcd-http", daemon=True)
+  # poll_interval=None: block in select() instead of waking every 0.5s while idle
+  http_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": None}, name="webrtcd-http", daemon=True)
   http_thread.start()
 
   shutting_down = False

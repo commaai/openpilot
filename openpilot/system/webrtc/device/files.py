@@ -53,14 +53,15 @@ def scan() -> list[dict]:
 
 
 class FilesChannel:
-  def __init__(self, channel, loop: asyncio.AbstractEventLoop):
+  # made on the asyncio loop, where libdatachannel calls on_message too
+  def __init__(self, channel):
     self.channel = channel
     self.requests: asyncio.Queue[dict] = asyncio.Queue()
     self.cancelled: set[int] = set()
     self.reading, self.acked = 0, 0  # the read under way, and how far its reader has it
     self.ack = asyncio.Event()
-    channel.on_message(lambda message: loop.call_soon_threadsafe(self.receive, message))
-    self.task = loop.create_task(self.run())
+    channel.on_message = self.receive
+    self.task = asyncio.get_running_loop().create_task(self.run())
 
   def stop(self):
     self.task.cancel()

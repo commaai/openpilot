@@ -93,7 +93,7 @@ class TogglesLayout(Widget):
       icon="speed_limit.png"
     )
 
-    self._toggles = {}
+    self._toggles: dict[str, ListItem] = {}
     self._initial_cruise_speed = ListItem(
       title=lambda: tr("Initial Max Speed"),
       description=lambda: tr("Max speed when engaging openpilot. If you are already driving faster, your current speed is used. " +

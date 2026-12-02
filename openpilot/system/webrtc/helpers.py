@@ -15,6 +15,7 @@ class StreamRequestBody:
   raw: bool = False  # bridge services as raw capnp bytes instead of JSON
   services: list[str] = field(default_factory=list)  # sent as logged, a capnp Event per message on the "cereal" channel
   files: bool = False  # the "files" channel: the log root, read-only (device/files.py)
+  developer_mode: bool = False  # send JSON bridge services at 100Hz instead of 5Hz
 
 
 def post_stream_request(body: StreamRequestBody) -> dict:
