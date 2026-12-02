@@ -52,7 +52,13 @@ export function gate(dongle) {
     const reason = api.device(dongle).then(async (d) => {
       if (!(Date.now() / 1000 - d.last_athena_ping < ONLINE_S)) return "the device is offline";
       if (versionAtLeast(d, P2P_VERSION)) return null;
-      const running = await api.athena(dongle, "getVersion").then((v) => v?.version, () => null);
+      let running = null;
+      try {
+        running = (await api.athena(dongle, "getVersion"))?.version;
+      } catch (e) {
+        // the device is reached through athena, so one that can't be asked can't connect either
+        return `athena didn't answer (${e.message})`;
+      }
       if (running && versionAtLeast({openpilot_version: running}, P2P_VERSION)) return null;
       const has = running || d.openpilot_version;
       return `needs openpilot ${P2P_VERSION} or newer${has ? ` (it has ${has})` : ""}`;

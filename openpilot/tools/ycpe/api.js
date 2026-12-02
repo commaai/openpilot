@@ -239,7 +239,11 @@ export const api = {
   athenaOfflineQueue: (dongleId) => get(`v1/devices/${dongleId}/athena_offline_queue`),
   // JSON-RPC on the device; with an expiry, athena queues the call while the device is offline
   async athena(dongleId, method, params, expiry) {
-    const resp = await request("POST", dongleId, {host: ATHENA, body: {id: 0, jsonrpc: "2.0", method, params, expiry}});
+    const resp = await request("POST", dongleId, {host: ATHENA, body: {id: 0, jsonrpc: "2.0", method, params, expiry}}).catch((e) => {
+      // athena answers browsers only on localhost:3000 (CORS), where the API takes any port: a fetch that never left
+      throw e instanceof TypeError && location.hostname === "localhost" && location.port !== "3000"
+        ? new Error(`athena.comma.ai doesn't answer pages on port ${location.port}: serve ycpe on localhost:3000`) : e;
+    });
     if (resp.error) throw new Error(resp.error.data?.message || resp.error.message || String(resp.error));
     return resp.result;
   },
