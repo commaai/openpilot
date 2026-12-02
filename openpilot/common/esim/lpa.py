@@ -18,6 +18,7 @@ from typing import Any
 from pathlib import Path
 
 from openpilot.common.time_helpers import system_time_valid
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.esim.base import LPABase, LPAError, LPAProfileNotFoundError, Profile
 from openpilot.common.serial import Serial, SerialException
 
@@ -135,7 +136,7 @@ class AtClient:
     self._baud = baud
     self._timeout = timeout
     self._serial: Serial | None = None
-    self.lock_fd: int | None = None  # the AT port lock, while the LPA holds it
+    self.lock_fd = -1  # the LPA's hold on LOCK_FILE, for _reset_modem
 
   def send_raw(self, data: bytes) -> None:
     self._ensure_serial()
@@ -221,40 +222,20 @@ class AtClient:
         return
     raise RuntimeError("Failed to open ISD-R application")
 
-  def _close_serial(self) -> None:
-    self.channel = None
+  def _reset_modem(self) -> None:
     if self._serial:
       try:
         self._serial.close()
       except Exception:
         pass
       self._serial = None
-
-  def _reset_modem(self) -> None:
-    self._close_serial()
-
-    # AGNOS's modem service power cycles the modem on restart, then links the AT port again and takes the lock for that
-    assert self.lock_fd is not None
+    # AGNOS's modem service power cycles the modem when restarted. It can't stop or bring the modem back up without the lock
     fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+    subprocess.run(['sudo', 'systemctl', 'restart', 'modem'], capture_output=True)
     deadline = time.monotonic() + MODEM_RESET_TIMEOUT_S
-    try:
-      subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True)
-      # restart can return before the modem is off USB (the EG25 takes a few seconds)
-      gone_by = time.monotonic() + 10
-      while os.path.exists(self._device) and time.monotonic() < gone_by:
-        time.sleep(0.1)
-      while not os.access(self._device, os.R_OK | os.W_OK) and time.monotonic() < deadline:
-        time.sleep(0.5)
-    finally:
-      fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
-
-    while time.monotonic() < deadline:
-      try:
-        if "+CPIN: READY" in (line.strip() for line in self.query("AT+CPIN?")):
-          return
-      except (RuntimeError, TimeoutError, termios.error, SerialException, OSError):
-        self._close_serial()
+    while HARDWARE.get_modem_state().get('state') != 'CONNECTED' and time.monotonic() < deadline:
       time.sleep(0.5)
+    fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
 
   def open_isdr(self) -> None:
     for attempt in range(OPEN_ISDR_RETRIES):
@@ -728,7 +709,6 @@ class LPA(LPABase):
       self._client.lock_fd = fd
       yield
     finally:
-      self._client.lock_fd = None
       fcntl.flock(fd, fcntl.LOCK_UN)
       os.close(fd)
 
