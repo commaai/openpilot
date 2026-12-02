@@ -5,7 +5,7 @@ import {icon} from "../icons.js";
 import {cnIcon} from "./connect/icons.js";
 import {userMode} from "./connect/mode.js";
 
-await css(new URL("./cnui.css", import.meta.url));
+css(new URL("./cnui.css", import.meta.url));  // not awaited: shared, see can/common.js
 
 // replaceChildren that skips what isn't there and flattens lists, as h() does
 export const fill = (el, ...children) => el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));

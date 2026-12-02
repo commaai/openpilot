@@ -172,9 +172,9 @@ function panel(fm, ctx, pinned, close) {
     tip,
     h("div", {class: "fl-seg"},
       h("div", {class: "fl-seg-head"},
-        h("button", {class: "icon-btn", title: "Previous segment", "aria-label": "Previous segment", onclick: () => step(-1)}, icon("rewind", 12)),
+        h("button", {class: "icon-btn", title: "Previous segment", "aria-label": "Previous segment", onclick: () => step(-1)}, icon("prev", 16)),
         segName,
-        h("button", {class: "icon-btn", title: "Next segment", "aria-label": "Next segment", onclick: () => step(1)}, icon("forward", 12)),
+        h("button", {class: "icon-btn", title: "Next segment", "aria-label": "Next segment", onclick: () => step(1)}, icon("next", 16)),
         segNote, follow),
       h("div", {class: "fl-cells"}, COLS.map((kind, j) => h("span", {}, h("span", {class: "fl-kind muted"}, kindName(kind)), cells[j].el)))),
     h("details", {class: "fl-queue"}, queueTitle, queueEl));

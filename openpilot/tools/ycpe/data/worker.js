@@ -10,7 +10,7 @@ import {CanFrames} from "./can.js";
 import {bootLog} from "./boot.js";
 import {Slots, concat} from "./slots.js";
 import {sprite, summarize} from "./summary.js";
-import schema from "./schema.json" with {type: "json"};  // the same instance as migrate.js's, so enum names match
+import schema from "./schema.js";  // the same instance as migrate.js's, so enum names match
 
 const codec = initCodec(), ready = codec.then(() => new Reader(schema));
 

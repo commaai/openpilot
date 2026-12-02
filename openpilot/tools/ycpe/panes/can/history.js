@@ -3,7 +3,9 @@
 import {h, fmt} from "/dom.js";
 import {format, value} from "/data/dbc.js";
 import {offer} from "/verbs.js";
-import {canOf, hex2, ink, setText, subs} from "./common.js";
+import {canOf, hex2, ink, setText, styled, subs} from "./common.js";
+
+await styled;
 
 const PAGE = 500, ROW = 20, AHEAD = 1;  // frames a request brings; px per row; s past the playhead a request reads
 

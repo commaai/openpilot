@@ -1,7 +1,7 @@
 // referrals, connect's page (its markup and copy): the share link, what's been earned, claiming by email; and the device
 // page's "refer a friend" card for owners
 import {api, auth} from "../api.js";
-import {h, css} from "../dom.js";
+import {h, css, copied} from "../dom.js";
 import {cnIcon} from "./connect/icons.js";
 import {REFERRALS_SEEN, link} from "../app.js";
 import {signInCard} from "./login.js";
@@ -31,7 +31,7 @@ async function shareLink(url, sheet = true) {
       if (e.name === "AbortError") return null;
     }
   }
-  return navigator.clipboard.writeText(url).then(() => "copied", () => "failed");
+  return (await copied(url)) ? "copied" : "failed";
 }
 
 // the email to support that claims what's available, as connect writes it; null when there's nothing to claim

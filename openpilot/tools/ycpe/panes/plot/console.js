@@ -7,10 +7,10 @@ import {TEMPLATES} from "/data/custom.js";
 
 // spec = {name, inputs, globals, code}; run(spec) resolves when the series is computed, or rejects with the error
 export function openConsole(x, y, spec, run) {
-  const name = h("input", {value: spec.name || "", placeholder: "name", spellcheck: false});
-  const inputs = h("textarea", {rows: 3, spellcheck: false, placeholder: "/carState/vEgo\n(one path per line, or drop series here)"}, (spec.inputs || []).join("\n"));
-  const globals = h("textarea", {rows: 3, spellcheck: false, placeholder: "// runs once; its variables persist across samples"}, spec.globals || "");
-  const code = h("textarea", {rows: 8, spellcheck: false, placeholder: "return value * 3.6;"}, spec.code || "");
+  const name = h("input", {value: spec.name || "", placeholder: "name"});
+  const inputs = h("textarea", {rows: 3, placeholder: "/carState/vEgo\n(one path per line, or drop series here)"}, (spec.inputs || []).join("\n"));
+  const globals = h("textarea", {rows: 3, placeholder: "// runs once; its variables persist across samples"}, spec.globals || "");
+  const code = h("textarea", {rows: 8, placeholder: "return value * 3.6;"}, spec.code || "");
   const error = h("div", {class: "error"}), size = h("span");
   // all of the code shows, however it's padded, since it can send the series it reads anywhere (see data/custom.js)
   const fit = () => {

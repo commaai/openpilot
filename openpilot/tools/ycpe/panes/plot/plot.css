@@ -1,5 +1,5 @@
 /* plot panes: time plot, XY plot, their popups */
-.plot-pane { position: absolute; inset: 0; overflow: hidden; user-select: none; }
+.plot-pane { position: absolute; inset: 0; overflow: hidden; -webkit-user-select: none; user-select: none; }
 .plot-pane canvas { position: absolute; left: 0; top: 0; }
 .plot-pane canvas.over { cursor: crosshair; touch-action: none; }
 .plot-pane canvas.over:focus-visible { outline: none; }  /* keys still work in a focused plot; the ring only covered the curves */
@@ -32,6 +32,7 @@
 .plot-pane .legend .val { min-width: 5ch; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 .plot-pane .legend .x { display: grid; place-items: center; height: 17px; visibility: hidden; color: var(--muted); }
 .plot-pane .legend .row:is(:hover, :focus-within) .x { visibility: visible; }
+@media (pointer: coarse) { .plot-pane .legend .x { visibility: visible; } }  /* no hover to reveal it */
 .plot-pane .legend .x:hover { color: var(--fg); }
 .plot-pane .legend .stats { grid-column: 2 / -1; color: var(--muted); white-space: pre; }
 

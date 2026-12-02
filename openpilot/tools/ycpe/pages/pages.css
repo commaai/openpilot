@@ -185,8 +185,10 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .list td { height: 36px; }
   .page-tabs .tab { height: 36px; }
   /* the strip scrolls: its right edge fades out until it's scrolled to the end */
-  .page-tabs { mask: linear-gradient(to right, #000 calc(100% - 32px), transparent) 0 0 / calc(100% + 32px) 100% no-repeat;
-    animation: tabs-more linear both; animation-timeline: scroll(self inline); }
+  @supports (animation-timeline: scroll()) {  /* not before Safari 26, where the strip just scrolls */
+    .page-tabs { mask: linear-gradient(to right, #000 calc(100% - 32px), transparent) 0 0 / calc(100% + 32px) 100% no-repeat;
+      animation: tabs-more linear both; animation-timeline: scroll(self inline); }
+  }
   .page .icon-btn, .page .dl { min-width: 32px; min-height: 32px; justify-content: center; align-items: center; }
   :is(.page, .page-msg, .login-card) :is(.button, .field) { min-height: 32px; }
 }
@@ -209,9 +211,9 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .ws .pane-body:has(> .plot-pane) { height: min(max(200px, 40vh), calc(100cqh - var(--head))); }
   /* the series browser is a drawer: its filter and a few rows, opening over the plots while it has the focus (a tap
      on a plot, or a double-tapped series going in, closes it) */
-  .ws .pane:has(> .pane-body > .browser) { z-index: 2; }
-  .ws .pane-body:has(> .browser) { height: 124px; }
-  .ws .pane:has(> .pane-body > .browser):focus-within { margin-bottom: calc(124px - 60vh); box-shadow: var(--shadow); }
+  .ws .pane:has(> .pane-body > .browser) { z-index: 2; --drawer: max(124px, 20vh); }  /* 3 rows on a phone, more on a foldable */
+  .ws .pane-body:has(> .browser) { height: var(--drawer); }
+  .ws .pane:has(> .pane-body > .browser):focus-within { margin-bottom: calc(var(--drawer) - 60vh); box-shadow: var(--shadow); }
   .ws .pane:has(> .pane-body > .browser):focus-within > .pane-body { height: 60vh; }
   /* cabana's list, then the selected message's bits, signals and history, then the charts */
   .ws .pane-body:has(> .can-messages) { height: 60vh; }
@@ -246,12 +248,19 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
   .playbar .rate { height: 32px; }
   .playbar .pb-clock { overflow: hidden; }
 }
+/* a 375px phone: the buttons closer, so the clock's "0:00.00 / 15:25" fits beside them */
+@media (max-width: 400px) { .playbar { column-gap: 0; } .playbar .tbtn { min-width: 36px; } }
 /* small phones: no keyboard help on a touchscreen */
 @media (max-width: 380px) and (pointer: coarse) { .topbar .help-btn { display: none; } }
 
 /* fingers: every control in the bars at least 32 px tall */
 @media (pointer: coarse) {
-  :root { --top: 44px; --head: 34px; }
+  :root { --top: 44px; --head: 34px; touch-action: manipulation; }  /* no double-tap zoom: double-taps are the app's */
+  /* a long-press opens a menu (dom.js touchGestures), not Safari's selection and callout; text fields still select */
+  :is(.topbar, .workspace, .playbar) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  :is(input, textarea, [contenteditable]) { -webkit-user-select: text; user-select: text; }
+  /* Safari zooms into a focused field under 16px */
+  :is(input:not([type=checkbox], [type=radio], [type=range]), select, textarea) { font-size: max(16px, 1em); }
   .topbar :is(.brand, .crumb, .tbtn, .load-pill, .tab), .playbar :is(.tbtn, select) { min-height: 32px; min-width: 32px; }
   .omnibox { min-height: 32px; }
   .pane-type, .pane-btn { height: 32px; }

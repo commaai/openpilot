@@ -3,7 +3,7 @@
 // Each open camera publishes its segments to status.js; while the playhead waits on one, the pane says so.
 // Once logs are loading, the onroad alert at the playhead shows over the picture, as in cabana.
 import {SEGMENT, api, segmentAt, slotCount} from "/api.js";
-import {h, css, listeners} from "/dom.js";
+import {h, css, idle, listeners} from "/dom.js";
 import {icon} from "/icons.js";
 import {status} from "/status.js";
 import {CAMERA_NAMES, SOURCES, routeCameraFiles, routeCameras} from "/data/sources.js";
@@ -14,7 +14,7 @@ import {userMode} from "/pages/connect/mode.js";
 import {cnIcon} from "/pages/connect/icons.js";
 import {progress as cnProgress} from "/pages/cnui.js";
 
-await css(new URL("./camera.css", import.meta.url));
+css(new URL("./camera.css", import.meta.url));  // not awaited: shared, see can/common.js
 
 const ALERT_STATUS = ["normal", "prompt", "critical"];  // selfdriveState.alertStatus
 // each camera's lane in status.js, in this order
@@ -203,7 +203,7 @@ let hlsReady = null;
 const loadHls = () => hlsReady ||= new Promise((resolve, reject) => {
   const attrs = {integrity: HLS_SRI, crossorigin: "anonymous"};
   document.head.append(h("link", {rel: "preload", as: "script", href: HLS, ...attrs}));
-  requestIdleCallback(() => document.head.append(h("script", {src: HLS, ...attrs, onload: () => resolve(window.Hls), onerror: reject})), {timeout: 1000});
+  idle(() => document.head.append(h("script", {src: HLS, ...attrs, onload: () => resolve(window.Hls), onerror: reject})), 1000);
 });
 export const prefetch = () => loadHls().catch(() => {});
 
@@ -257,6 +257,13 @@ function qcamera(ctx, pane, {wait, absent}) {
   Promise.all([loadHls(), own && listed]).then(([Hls]) => {
     if (gone || files && !files.some(Boolean)) return;
     src = own ? list = playlist(ctx.route, files) : api.qcameraUrl(ctx.route);
+    // no Media Source for hls.js (Safari before 17.1, some iOS 17 builds): Safari's own HLS plays the API's playlist,
+    // though not one of ours from a blob
+    if (!Hls.isSupported()) {
+      if (list || !video.canPlayType("application/vnd.apple.mpegurl")) return absent("this browser can't play qcamera", UNABLE);
+      video.src = src;
+      return;
+    }
     hls = new Hls({maxBufferLength: 20});
     // the codecs hls.js finds say whether there's sound, as connect reads it
     hls.on(Hls.Events.BUFFER_CODECS, (e, data) => {

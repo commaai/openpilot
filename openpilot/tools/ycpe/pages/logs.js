@@ -105,7 +105,7 @@ function render(s, q, mark) {
 
 function openBoot(url, name) {
   const ctl = new AbortController();
-  const filter = h("input", {type: "search", class: "field boot-filter", placeholder: "Filter lines  (ctrl+f)", spellcheck: false});
+  const filter = h("input", {type: "search", class: "field boot-filter", placeholder: "Filter lines  (ctrl+f)"});
   const matches = h("span", {class: "muted small nowrap"});
   const copyBtn = (text) => copyButton(text, "Copy what's shown", 18);
   const save = h("a", {class: "icon-btn", "aria-label": "Download as text", title: "Download as text", download: name.replace(/\.zst$/, ".txt"), hidden: true}, icon("download", 20));

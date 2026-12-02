@@ -5,7 +5,9 @@ import {MUX, MUXED, NORMAL, format, value} from "/data/dbc.js";
 import {busOf, hexId} from "/data/can.js";
 import {PATHS_MIME, onCurves} from "/panes/plot/view.js";
 import {chart, charted, offer} from "/verbs.js";
-import {canOf, createSignal, dialog, editMsg, field, ink, newMsg, removeSignal, sigColor, subs, updateSignal} from "./common.js";
+import {canOf, createSignal, dialog, editMsg, field, ink, newMsg, removeSignal, sigColor, styled, subs, updateSignal} from "./common.js";
+
+await styled;
 
 const SPARK_W = 80;  // sparkline width
 
@@ -207,17 +209,17 @@ function editor(can, k, m, sg) {
     if (Number.isFinite(v) && v >= lo && v <= hi && (!ints[prop] || Number.isInteger(v))) commit({[prop]: v});
     else e.target.value = sg[prop];
   }});
-  const text = (prop) => h("input", {"data-prop": prop, value: sg[prop], spellcheck: false, onchange: (e) => commit({[prop]: e.target.value.trim()})});
+  const text = (prop) => h("input", {"data-prop": prop, value: sg[prop], onchange: (e) => commit({[prop]: e.target.value.trim()})});
   const check = (prop) => h("input", {type: "checkbox", "data-prop": prop, checked: sg[prop], onchange: (e) => commit({[prop]: e.target.checked})});
   const type = h("select", {"data-prop": "type", onchange: (e) => commit({type: +e.target.value})},
     [[NORMAL, "normal"], [MUX, "multiplexor"], [MUXED, "multiplexed"]].map(([v, n]) =>
       h("option", {value: v, selected: sg.type === v, disabled: (v === MUXED && !m.mux) || (v === MUX && m.mux && m.mux !== sg)}, n)));
   const valsText = (x) => x.vals.map(([v, d]) => `${v} "${d}"`).join(" ");
-  const vals = h("input", {value: valsText(sg), spellcheck: false, placeholder: '0 "off" 1 "on"',
+  const vals = h("input", {value: valsText(sg), placeholder: '0 "off" 1 "on"',
     onchange: (e) => commit({vals: [...e.target.value.matchAll(/(-?[\d.]+)\s+"([^"]*)"/g)].map(([, v, d]) => [+v, d])})});
   const error = h("div", {class: "error"});
   const el = h("div", {class: "can-sig-editor"},
-    field("Name", h("input", {value: sg.name, spellcheck: false, onchange: (e) => {
+    field("Name", h("input", {value: sg.name, onchange: (e) => {
       const name = e.target.value.trim();
       error.textContent = !/^\w+$/.test(name) ? "Names are letters, digits and underscores"
         : name !== sg.name && !commit({name}) ? "There is already a signal with the same name" : "";
@@ -248,9 +250,9 @@ function editor(can, k, m, sg) {
 
 function messageDialog(can, k) {
   const m = can.dbcMsg(k), x = m || newMsg(can, k);
-  const name = h("input", {value: x.name, spellcheck: false});
+  const name = h("input", {value: x.name});
   const size = h("input", {type: "number", min: 1, max: 64, value: x.size});
-  const node = h("input", {value: x.transmitter, spellcheck: false});
+  const node = h("input", {value: x.transmitter});
   const comment = h("textarea", {rows: 3}, x.comment);
   const error = h("div", {class: "error"});
   const d = dialog(m ? `Edit ${m.name}` : "New message", h("div", {class: "can-form"},

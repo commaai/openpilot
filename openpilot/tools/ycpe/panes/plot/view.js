@@ -14,7 +14,7 @@ const curvesSubs = listeners();  // a plot's curves changed, or a plot came or w
 
 // a copy of a plot (a duplicated tab) takes an id of its own
 export function join(p) {
-  if (byId(p.id)) p.id = crypto.randomUUID().slice(0, 8);
+  if (byId(p.id)) p.id = Math.random().toString(36).slice(2, 10);  // not crypto.randomUUID: http to a LAN address has none either
   panes.add(p);
 }
 export function leave(p) {

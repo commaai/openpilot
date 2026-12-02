@@ -65,7 +65,7 @@ export async function resolve(text) {
 export function omnibox({go, me, onMiss}) {
   // the "/" shortcut is only worth a mention with a keyboard
   const placeholder = `route, dongle id or URL${matchMedia("(pointer: coarse)").matches ? "" : "  ( / )"}`;
-  const input = h("input", {type: "search", class: "omnibox", placeholder, spellcheck: false, autocomplete: "off", "aria-label": "Open a route or device"});
+  const input = h("input", {type: "search", class: "omnibox", placeholder, autocomplete: "off", "aria-label": "Open a route or device"});
 
   // as in useradmin's search box, your own user id, email or username finds your account
   const mine = (q) => [me()?.user_id, me()?.email, me()?.username].some((s) => s?.toLowerCase() === q);

@@ -29,7 +29,10 @@
 [hidden] { display: none !important; }  /* over the classes that set a display */
 html, body { margin: 0; height: 100%; }
 body { font: 12px/1.4 var(--font); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+/* a phone on its side: the page (viewport-fit=cover, for the playbar's home-indicator room) clear of the notch */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 body.in-ws { overflow: hidden; }
+html:has(> body.in-ws) { overscroll-behavior: none; }  /* a pane scrolled past its end pulls no page bounce or refresh */
 a { color: inherit; }
 button, input, select { font: inherit; color: inherit; }
 /* dropdowns draw their lists in the page (Chrome's customizable select), so the lists take the theme: a native one can
@@ -40,6 +43,12 @@ select, ::picker(select) { appearance: base-select !important; }
 select { display: inline-flex; gap: 6px; min-block-size: 0; min-inline-size: 0; }
 select::picker-icon { content: ""; align-self: center; width: 4px; height: 4px; margin: 0 1px 2px auto; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg; transition: none; }
 select:open::picker-icon { margin: 2px 1px 0 auto; rotate: 225deg; }
+/* Safari has no customizable select: its own menu on a tap, under a chevron drawn here rather than its up-down arrows */
+@supports not (appearance: base-select) {
+  select { appearance: none !important; padding-right: 16px !important; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M.7.7 4 4 7.3.7' fill='none' stroke='%23888' stroke-width='1.4'/%3E%3C/svg%3E") !important;
+    background-repeat: no-repeat !important; background-position: right 5px center !important; background-size: 8px 5px !important; }
+  .pane-type { padding-right: 14px !important; background-image: none !important; }  /* the svg over its padding is the chevron */
+}
 ::picker(select) { margin: 2px 0; padding: 3px; border: 1px solid var(--line); border-radius: 5px; background: var(--raised); color: var(--fg); box-shadow: var(--shadow); }
 option { min-block-size: 0; padding: 2px 12px 2px 6px; border-radius: 3px; color: var(--fg); font-weight: normal; white-space: nowrap; }
 option:hover, option:focus-visible { background: var(--hover); outline: none; }
@@ -133,7 +142,7 @@ body.in-ws #main { overflow: hidden; }
 .nav-version { grid-area: version; display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
 .nav-version .tag { padding: 0 4px; font-size: 9px; line-height: 13px; }
 .nav-drive > .strip { grid-area: strip; --spans: 4px; height: 16px; }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1366px) {  /* app.js NAV_OVER */
   .navigator { position: absolute; inset: 0 auto 0 0; z-index: 30; width: min(300px, 85vw); box-shadow: var(--shadow); }
 }
 
@@ -309,7 +318,7 @@ body.loading .topbar::before { content: ""; position: absolute; left: 0; bottom:
 .page-msg h2 { font-size: 20px; margin: 0 0 8px; }
 
 /* pane docking */
-body.docking, body.docking * { cursor: grabbing !important; user-select: none; }
+body.docking, body.docking * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
 .dock-hint { position: fixed; z-index: 45; border: 2px solid var(--accent); border-radius: 5px; background: var(--loop); pointer-events: none; transition: all .08s ease-out; }
 .tab-edit { width: 90px; height: 20px; padding: 0 4px; border: 1px solid var(--accent); border-radius: 3px; background: var(--bg); }
 .help { padding: 0; }

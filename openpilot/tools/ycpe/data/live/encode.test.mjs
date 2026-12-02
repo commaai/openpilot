@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
-import schema from "../schema.json" with {type: "json"};
+import schema from "../schema.js";
 import {Reader} from "../capnp.js";
 import {CanFrames} from "../can.js";
 import {event} from "./encode.js";

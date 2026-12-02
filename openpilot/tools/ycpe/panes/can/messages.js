@@ -1,8 +1,10 @@
 // cabana's message list: every (bus, address) with its name, rate, count and live bytes; filters, sorting and suppression
 import {h, popover, menuList} from "/dom.js";
 import {icon} from "/icons.js";
-import {canOf, hex2, reveal, setText, subs} from "./common.js";
+import {canOf, hex2, reveal, setText, styled, subs} from "./common.js";
 import {dbcDialog, save, toolsMenu} from "./tools.js";
+
+await styled;
 
 const ROW = matchMedia("(pointer: coarse)").matches ? 28 : 20;  // px per row; can.css agrees
 const OVER = 8;  // rows drawn past each edge of the view
@@ -30,7 +32,7 @@ export function create(ctx, state) {
     refresh();
   }}, c.title, h("span", {class: "can-sort"}))));
   const filterRow = h("div", {class: "can-msg-filters"}, COLS.map((c) => h("input", {class: `can-col can-col-${c.id}`, placeholder: c.title, "aria-label": c.title,
-    value: filters[c.id] || "", spellcheck: false, oninput: (e) => { filters[c.id] = e.target.value; refresh(); }})));
+    value: filters[c.id] || "", oninput: (e) => { filters[c.id] = e.target.value; refresh(); }})));
   const spacer = h("div", {class: "can-msg-spacer", role: "listbox", "aria-label": "Messages"});
   const empty = h("div", {class: "can-empty", hidden: true});
   const body = h("div", {class: "can-msg-body", onscroll: () => { scrollTop = body.scrollTop; ctx.perf.invalidate(pane); }}, spacer, empty);

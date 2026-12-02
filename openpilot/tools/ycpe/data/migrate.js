@@ -9,8 +9,8 @@
 // Some migrations read lists longer than capnp.js's per-index limit, so the reader keeps them (withKeep) and
 // migrate() drops them again afterwards. When the reader skipped one anyway (svc.lists), the derived paths are
 // skipped and reported in `missing`.
-import schema from "./schema.json" with {type: "json"};
-import tables from "./migrate.json" with {type: "json"};
+import schema from "./schema.js";
+import tables from "./migrate-tables.js";
 import {Column, MAX_LIST, pattern} from "./capnp.js";
 
 const STRUCTS = Object.fromEntries(schema.structs.map((s) => [s.name, s]));

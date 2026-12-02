@@ -13,7 +13,7 @@ import {cnModal, modeIcon, progress, spinner, linear, segmented} from "/pages/cn
 import {userMode} from "/pages/connect/mode.js";
 import {CAMERA_NAMES, KINDS} from "/data/sources.js";
 
-await css(new URL("./clips.css", import.meta.url));
+css(new URL("./clips.css", import.meta.url));  // not awaited: shared, see can/common.js
 
 const MAX_DURATION = 30 * 60, POLL = 1000;
 const CHUNKS = 3;  // chunk requests in flight at once
@@ -214,7 +214,7 @@ function clipMenu(anchor, device, route = null, range = null) {
   const speed = choice("speedup", SPEEDUPS.map((v) => [v, `${v}×`]));
   const rangeText = h("div", {class: "clips-range-value"}), hint = h("p", {class: "clips-hint"}, "No camera footage covers this entire range. Choose a smaller range.");
   const output = h("span", {class: "clips-muted"}), size = h("b", {class: "clips-size"});
-  const name = h("input", {class: "clips-input", maxlength: 80, spellcheck: false, autocomplete: "off", "aria-label": "Filename", oninput: changed});
+  const name = h("input", {class: "clips-input", maxlength: 80, autocomplete: "off", "aria-label": "Filename", oninput: changed});
   const nameError = h("p", {class: "clips-error"}, "Use letters, numbers, periods, underscores, and hyphens only.");
   const tooLong = h("p", {class: "clips-error"}, "Choose a range of 30 minutes or less.");
   const createBtn = h("button", {class: "clips-create", onclick: () => create()});

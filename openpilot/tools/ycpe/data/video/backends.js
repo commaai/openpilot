@@ -4,7 +4,8 @@ const QUEUE = 4;  // chunks in flight in a WebCodecs decoder
 
 // io: {emit, pump (it can take more), error (a decode failed), alloc (a plane buffer of size bytes)}
 export async function openBackend(codec, io) {
-  for (const hardwareAcceleration of ["prefer-hardware", "no-preference"]) {
+  // a page not served securely (http to a LAN address) has no WebCodecs
+  for (const hardwareAcceleration of globalThis.VideoDecoder ? ["prefer-hardware", "no-preference"] : []) {
     const config = {codec, hardwareAcceleration, optimizeForLatency: true};
     if ((await VideoDecoder.isConfigSupported(config)).supported) return webcodecs(config, io);
   }

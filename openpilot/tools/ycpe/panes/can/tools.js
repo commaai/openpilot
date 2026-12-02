@@ -28,7 +28,7 @@ export function dbcDialog(can, message = "") {
   };
 
   const index = can.opendbc();
-  const search = h("input", {placeholder: "Search opendbc", spellcheck: false, oninput: () => list()});
+  const search = h("input", {placeholder: "Search opendbc", oninput: () => list()});
   const results = h("div", {class: "can-list"});
   async function list() {
     const {files, dbcsOf, label} = await index;
@@ -47,7 +47,7 @@ export function dbcDialog(can, message = "") {
     recents.map((r) => h("button", {class: "can-list-row", onclick: open(() => reopen(can, r, buses()))}, r.name, h("span", {class: "muted"}, ` · ${r.from}`)))) : null;
 
   const fail = (e) => { error.textContent = e.message; };
-  const paste = h("textarea", {class: "can-paste", placeholder: "Paste DBC text", spellcheck: false});
+  const paste = h("textarea", {class: "can-paste", placeholder: "Paste DBC text"});
   const files = h("div", {class: "can-files"}, can.dbcs.all().map((f) => h("div", {class: "can-file"},
     h("b", {}, f.name), h("span", {class: "muted"}, ` ${can.dbcs.buses(f).map((b) => (b < 0 ? "all buses" : `bus ${b}`)).join(", ")} · ${f.msgs.size} messages`),
     h("span", {class: "can-file-actions"},
@@ -173,7 +173,7 @@ function similarDialog(can) {
 }
 
 function findDialog(can, ctx) {
-  const inp = (value, attrs = {}) => h("input", {value, spellcheck: false, ...attrs});
+  const inp = (value, attrs = {}) => h("input", {value, ...attrs});
   const f = {bus: inp("", {placeholder: "all"}), addr: inp("", {placeholder: "all, hex, comma separated"}), t0: inp("0"), t1: inp(ctx.clock.duration.toFixed(0)),
              min: inp("8", {type: "number", min: 1, max: 64}), max: inp("8", {type: "number", min: 1, max: 64}),
              le: h("input", {type: "checkbox", checked: true}), signed: h("input", {type: "checkbox"}), factor: inp("1"), offset: inp("0"),
