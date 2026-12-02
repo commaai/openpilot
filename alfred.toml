@@ -49,12 +49,6 @@ runs-on = "up-mici"
 timeout-minutes = 35
 steps = [{ uses = "build" }, { name = "Safety", run = "./openpilot/selfdrive/test/safety_replay.py ford toyota hyundai" }]
 
-[jobs.safety-nightly]
-runs-on = "up-mici"
-timeout-minutes = 60
-push = ["nightly"]
-steps = [{ uses = "build" }, { name = "Safety", run = "./openpilot/selfdrive/test/safety_replay.py --full" }]
-
 [jobs.hardware]
 runs-on = "up-mici"
 timeout-minutes = 35

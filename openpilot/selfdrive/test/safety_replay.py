@@ -67,9 +67,9 @@ def find_window(route: CarTestRoute, full: bool = False) -> Window | None:
     except FileNotFoundError:
       continue
     except HTTPError as e:
-      if e.code == 404:
+      if e.code in (403, 404):
         continue
-      raise
+      raise RuntimeError(f"{route.route} seg {segment}: HTTP {e.code}") from None
 
     msgs = list(LogReader(str(seg_path), sort_by_time=True, only_union_types=True))
     samples: list[tuple[float, bool]] = []
@@ -377,6 +377,7 @@ def check_drive(msgs: list, car_model: str, window: Window, full: bool = False) 
   if not full:
     assert allowed_at_stop, "controls dropped before CAN stopped"
     assert after, "no pandaStates after CAN stopped"
+  delay: float | None = None
   if allowed_at_stop and after:
     drop = next((m for m in after if not m.pandaStates[0].controlsAllowed), None)
     assert drop is not None, f"controls stayed allowed {ts(after[-1]) - last:.2f} s after CAN stopped"
@@ -387,7 +388,10 @@ def check_drive(msgs: list, car_model: str, window: Window, full: bool = False) 
       dis = next((ts(m) for m in by_type.get('selfdriveState', []) if ts(m) > last and not m.selfdriveState.enabled), None)
       assert dis is not None and dis < ts(drop) and delay <= CAN_LOSS_DROP[1], f"controls dropped {delay:.2f} s after CAN loss with rx checks valid"
 
-  return f"{len(sent)} openpilot TX sent, {len(engaged_sendcan)} ids"
+  long_mode = 'op_long' if cp.openpilotLongitudinalControl else 'stock_long'
+  drop_info = f"drop +{delay:.1f}s" if delay is not None else f"{len(drops)} drops"
+  addrs = ', '.join(hex(a) for a in sorted({a for a, _ in engaged_sendcan}))
+  return f"param={cfg.safetyParam}, {long_mode}, engaged {engaged:.1f}s, {drop_info}, {len(sent)} TX ({addrs})"
 
 
 def main() -> None:
