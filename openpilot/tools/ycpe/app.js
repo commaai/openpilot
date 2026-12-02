@@ -10,6 +10,7 @@ import {PANES} from "/panes.js";
 import {PRESETS, WORKSPACE, CONNECT, tabOf} from "/views.js";
 import {playbar} from "/playbar.js";
 import {loadPill, loadSection, footprint} from "/status.js";
+import {sourcesSection} from "/provenance.js";
 import {Store} from "/data/store.js";
 import {routeRecord, routeKey, routeFromPath, routeLogs, localRoute, urlRoute, droppedFiles, watchRouteStart} from "/data/sources.js";
 import {devicePage} from "/pages/device.js";
@@ -166,7 +167,7 @@ function topBar() {
 
 // what's loaded and how the frames go: sections that each keep themselves current
 function statusPanel() {
-  const sections = [loadSection(), perfSection()];
+  const sections = [loadSection(), sourcesSection(), perfSection()];
   return {
     body: sections.map((s) => [h("h4", {}, h("span", {}, s.title), s.actions), s.body]),
     closed: () => { for (const s of sections) s.closed?.(); },

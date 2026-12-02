@@ -18,10 +18,13 @@ import {cnModal, cnTip, modeIcon} from "./cnui.js";
 import {userMode} from "./connect/mode.js";
 import {cnIcon, drawPinCar} from "./connect/icons.js";
 import {routePath} from "./omnibox.js";
+import {label, query} from "../data/query.js";
+import {p2pChip} from "../provenance.js";
 
 const DAY = 86400000, HOUR = 3600000, LIMIT = 50;
 const READY_MS = 600;  // the longest a device page waits for its map, stats and drives before it's shown
 const DEVICE_MS = 5000;  // the longest a page of drives waits on the device's own list
+const BATTERY_HEDGE_MS = 2500;  // the device's own answer for the car's battery, before athena is asked too
 
 // the first page ends at the next hour boundary so prefetch and page share a cache key
 const firstPageEnd = () => Math.ceil(Date.now() / HOUR) * HOUR;
@@ -122,12 +125,15 @@ function driveCard(r, hold) {
   return Object.assign(h("a", {class: "cn-drive", href: path, onclick: link(path), onpointerenter: prefetchDrive},
     h("div", {class: "cn-drive-head"},
       h("div", {class: "cn-drive-grid"},
-        h("div", {class: "cn-c-date"}, day, h("p", {}, `${cnTime(r.start_time_utc_millis)} to ${cnTime(r.end_time_utc_millis)}`)),
+        h("div", {class: "cn-c-date"}, day, h("p", {}, `${cnTime(r.start_time_utc_millis)} to ${cnTime(r.end_time_utc_millis)}`, onDeviceBadge(r))),
         lines("cn-c-dur", cnDuration(duration(r)), distance(r, cnDistance)),
         from, to,
         h("div", {class: "cn-c-arrow"}, cnIcon("arrow", 32, "100%")))),
     s), {loaded: s.loaded, shown: s.shown});
 }
+// a drive only its device has: it isn't uploaded, and opens from the device itself while that's online
+const onDeviceBadge = (r) => r.device_only && h("span", {class: "src-badge", title: "Not uploaded yet: read straight from the device, peer to peer"}, "on device");
+
 // a drive's distance; a drive only its device has (data/live/p2p.js) says it once its segments are summed up
 function distance(r, format) {
   const el = h("span", {}, r.miles ? "" : format(r.distance ?? 0));
@@ -172,7 +178,7 @@ function drivesSection(device) {
   const dongleId = device.dongle_id;
   const body = h("div", {class: "cn-drives"});
   const foot = h("div", {class: "cn-more"});
-  const status = h("p");
+  const status = h("p"), where = h("p", {class: "cn-where"});
   const filter = h("button", {class: "cn-filter", onclick: () => timeSelect(range, (r) => restart(r))}, icon("filter", 20), h("span", {}, "Filter"));
   let range = defaultRange(), end = range[1], gen = 0, done = false, loading = false;
   const seen = new Set();
@@ -191,11 +197,9 @@ function drivesSection(device) {
   async function loadMore(g = gen) {
     loading = true;
     if (!body.children.length) status.textContent = "Loading...";
-    let page, routes;
+    let page;
     try {
-      page = await api.routes(dongleId, range[0], end, LIMIT);
-      for (const r of page) api.route.prime(r, r.fullname);
-      routes = await fromDevice(device, page, page.length < LIMIT ? range[0] : Math.min(...page.map((r) => r.start_time_utc_millis)), end, seen);
+      page = await drivesPage(device, range[0], end, seen);
     } catch (err) {
       if (g !== gen) return;
       status.textContent = `Couldn't load drives: ${err.message}`;
@@ -203,6 +207,8 @@ function drivesSection(device) {
       return;
     }
     if (g !== gen) return;
+    const {routes} = page;
+    where.textContent = page.note;
     const fresh = routes.filter((r) => !seen.has(r.fullname));
     // the drives in the first screen come in together, once they're all loaded (or after OPENING_MS)
     const first = firstScreen(true), loaded = [], shown = [];
@@ -210,7 +216,6 @@ function drivesSection(device) {
     const hold = body.children.length < first && new Promise((r) => release = r);
     for (const r of fresh) {
       seen.add(r.fullname);
-      if (r.device_only) api.route.prime(r, r.fullname);
       const now = body.children.length < first && hold;
       body.append(driveCard(r, now));
       if (now) {
@@ -219,7 +224,7 @@ function drivesSection(device) {
       }
     }
     if (hold) opening = Promise.race([Promise.allSettled(loaded), sleep(OPENING_MS)]).then(release);
-    done = page.length < LIMIT || !fresh.length;
+    done = !page.more || !fresh.length;
     if (fresh.length) end = Math.min(...fresh.map((r) => r.start_time_utc_millis));
     loading = false;
     foot.hidden = false;
@@ -236,18 +241,41 @@ function drivesSection(device) {
   const ready = loadMore();
   return Object.assign(h("div", {class: "cn-drivelist"},
     h("div", {class: "cn-drivelist-head"}, device.shared ? h("div") : cnStats(dongleId), filter),
-    body, foot, h("div", {class: "cn-empty"}, status)), {ready});
+    where, body, foot, h("div", {class: "cn-empty"}, status)), {ready});
 }
 
-// a page of the API's drives from [t0, t1) as the device has them while it's online (data/live/p2p.js): those it has
-// marked so their thumbnails and spans come from it, and those only it has (not uploaded yet) among them. The API's
-// alone when the device doesn't answer within DEVICE_MS
-async function fromDevice(device, routes, t0, t1, seen) {
-  if (!isOnline(device)) return routes;
-  const p2p = await import("../data/live/p2p.js"), names = new Set([...seen, ...routes.map((r) => r.fullname)]);
-  const merged = Promise.all([Promise.all(routes.map((r) => p2p.onDevice(r))), p2p.deviceOnly(device.dongle_id, names, t0, t1)])
-    .then(([have, only]) => [...have, ...only].sort((a, b) => b.start_time_utc_millis - a.start_time_utc_millis));
-  return Promise.race([merged, sleep(DEVICE_MS).then(() => routes)]).catch(() => routes);
+// a page of drives from [t0, t1), newest first, through query.js: the API's, with what the device has of each laid
+// over and those only it has (not uploaded yet) among them while it's online (data/live/p2p.js) within DEVICE_MS; the
+// device's alone when the API can't be reached. seen: the names already listed.
+// → {routes, more (whether an older page may follow), note: where they came from, when that's worth saying}
+async function drivesPage(device, t0, t1, seen) {
+  const dongleId = device.dongle_id, p2p = () => import("../data/live/p2p.js");
+  const gate = async () => (await p2p()).gate(dongleId);
+  const r = await query("drives", [
+    {backend: "api", run: () => api.routes(dongleId, t0, t1, LIMIT)},
+    {backend: "p2p", gate, run: async () => (await p2p()).deviceOnly(dongleId, new Set(seen.keys?.() ?? seen), t0, t1)},
+  ], {key: dongleId, what: `drives of ${fmt.deviceName(device)}`});
+  const page = r.value ?? [];
+  for (const route of page) api.route.prime(route, route.fullname);
+  if (r.from === "p2p") {
+    const asked = r.tried.find((t) => t.backend === "api");
+    return {routes: page, more: false, note: `From the device, peer to peer: ${label("api")} ${asked.outcome === "timeout" ? "timed out" : "didn't answer"}${asked.reason ? ` (${asked.reason})` : ""}`};
+  }
+  const routes = await overlay(dongleId, page, gate, page.length < LIMIT ? t0 : Math.min(...page.map((x) => x.start_time_utc_millis)), t1, seen);
+  return {routes, more: page.length >= LIMIT, note: ""};
+}
+
+// the API's page as its device has it: those it has marked so their thumbnails and spans come from it, and those only
+// it has among them. The API's alone when the device can't serve or doesn't answer within DEVICE_MS
+async function overlay(dongleId, routes, gate, t0, t1, seen) {
+  if (await gate()) return routes;
+  const p2p = await import("../data/live/p2p.js"), names = new Set([...(seen.keys?.() ?? seen), ...routes.map((r) => r.fullname)]);
+  // soft: a device slow to sum up its drives isn't one that's down
+  const r = await query("drives", [{backend: "p2p", timeout: DEVICE_MS, soft: true, run: () => Promise.all([Promise.all(routes.map((x) => p2p.onDevice(x))), p2p.deviceOnly(dongleId, names, t0, t1)])
+    .then(([have, only]) => [...have, ...only].sort((a, b) => b.start_time_utc_millis - a.start_time_utc_millis))}],
+  {key: dongleId, what: "what the device has of the API's drives"}).catch(() => null);
+  for (const route of r?.value ?? []) if (route.device_only) api.route.prime(route, route.fullname);
+  return r?.value ?? routes;
 }
 
 // developer mode's drives: newest first, LIMIT at a time (the next as the end of the list nears), under a filter of their
@@ -275,8 +303,8 @@ export function driveList(device, {compact = false, browse = true, onOpen = null
   let end = firstEnd(), gen = 0, loading = null, current = null, q = "";
   // the first page shares prefetchDevice's cache key
   const page = () => which.preserved()
-    ? api.preservedRoutes(dongleId).then((routes) => routes.map((r) => utcTimes({...r, is_preserved: true})))
-    : api.routes(dongleId, which.since(), end, LIMIT);
+    ? api.preservedRoutes(dongleId).then((routes) => ({routes: routes.map((r) => utcTimes({...r, is_preserved: true})), more: false, note: ""}))
+    : drivesPage(device, which.since(), end, seen);
   // a drive's row, in its place by when it started (newest first)
   function add(r) {
     if (seen.has(r.fullname)) return seen.get(r.fullname);
@@ -292,15 +320,12 @@ export function driveList(device, {compact = false, browse = true, onOpen = null
     const g = gen;
     more.disabled = true;
     note.textContent = seen.size ? "" : "Loading…";
-    loading = page().then((routes) => {
+    loading = page().then(({routes, more: older, note: from}) => {
       if (g !== gen) return;
-      for (const r of routes) {
-        api.route.prime(r, r.fullname);
-        add(r);
-      }
+      for (const r of routes) add(r);
       if (routes.length) end = Math.min(...routes.map((r) => r.start_time_utc_millis));
-      more.hidden = which.preserved() || routes.length < LIMIT;
-      note.textContent = seen.size ? "" : which.preserved() ? "No preserved drives." : "No drives in this range.";
+      more.hidden = which.preserved() || !older;
+      note.textContent = seen.size ? from : which.preserved() ? "No preserved drives." : "No drives in this range.";
     }, (e) => { if (g === gen) note.textContent = `Couldn't load drives: ${e.message}`; });
     await loading;
     loading = null;
@@ -413,8 +438,8 @@ function driveRow(r, {onOpen, observer, thumb}) {
   const row = h("a", {class: "drive-row", href: path, onclick: link(path, onOpen && (() => onOpen(name))), onpointerenter: prefetchDrive,
     title: about.filter(Boolean).join("\n"), "data-route": name, "data-text": `${WHEN.format(start)} ${name} ${r.platform || ""} ${r.version || ""}`.toLowerCase()},
     h("span", {class: "drive-when"}, WHEN.format(start)),
-    h("span", {class: "drive-nums"}, `${fmt.minutes(duration(r))} · ${fmt.distance(r.distance ?? 0)}`, engaged),
-    places, h("span", {class: "drive-version"}, tag, r.version), thumb && scrubThumb(r, s), s);
+    h("span", {class: "drive-nums"}, `${fmt.minutes(duration(r))} · `, distance(r, fmt.distance), engaged),
+    places, h("span", {class: "drive-version"}, tag, onDeviceBadge(r), r.version), thumb && scrubThumb(r, s), s);
   return Object.assign(row, {start});
 }
 const placeName = (loc) => loc?.place || loc?.details || "?";
@@ -493,9 +518,12 @@ export function stats(dongleId) {
 
 // the car battery's volts from an online device: its peripheralState (in millivolts) straight from it, peer to peer,
 // else as connect asks athena for it; 0 when neither answers
-const volts = (dongleId) => import("../data/live/p2p.js").then((m) => m.latest(dongleId, "peripheralState"))
-  .catch(() => api.athena(dongleId, "getMessage", {service: "peripheralState", timeout: 5000}).then((r) => r?.peripheralState))
-  .then((s) => s?.voltage / 1000 || 0, () => 0);
+const volts = (dongleId) => query("state", [
+  {backend: "p2p", gate: async () => (await import("../data/live/p2p.js")).gate(dongleId),
+    run: async () => (await import("../data/live/p2p.js")).latest(dongleId, "peripheralState")},
+  {backend: "athena", run: () => api.athena(dongleId, "getMessage", {service: "peripheralState", timeout: 5000}).then((r) => r?.peripheralState)},
+// a new connection takes a few seconds: athena is asked too once the device has had BATTERY_HEDGE_MS
+], {key: dongleId, hedge: BATTERY_HEDGE_MS, what: "car battery"}).then((r) => r.value?.voltage / 1000 || 0, () => 0);
 
 // the car's battery, as connect shows it for an online device; red under 11 V
 function battery(device) {
@@ -543,7 +571,7 @@ function deviceInfo(device, snapshots) {
   const buttons = h("div", {class: "cn-info-btns"},
     versionAtLeast(device, "0.11.2") ? cnTip(h("button", {class: "cn-pill", disabled: !online, "aria-label": "Livestream", onclick: link(live)}, cnIcon("livestream")), "Livestream", "pill")
       : snapshotButton(device, snapshots, true),
-    cnBattery(device));
+    cnBattery(device), p2pChip(device));
   // connect's scissors on the clips track's button, a pill as the others
   import("../panes/clips.js").then(({deviceClips}) => {
     const b = deviceClips(device);
@@ -671,7 +699,7 @@ export async function devicePage(dongleId) {
   const online = isOnline(device), map = deviceMap(device, api.deviceLocation(dongleId).catch(() => null), user ? {connect: true, drawPin: drawPinCar} : undefined);
   const snapshots = h("div", {class: "snapshot", hidden: true});
   if (user) return keepPage(dongleId, keep, select, map, h("div", {class: "cn-dash"}, map, deviceInfo(device, snapshots), snapshots, body));
-  const actions = h("span", {class: "device-actions"}, battery(device), snapshotButton(device, snapshots));
+  const actions = h("span", {class: "device-actions"}, battery(device), snapshotButton(device, snapshots), p2pChip(device));
   // what can be done with it, between what it is and its tabs: stream it live, cut clips (once it says it can)
   const live = `/${dongleId}/live`;
   const buttons = h("div", {class: "device-buttons"},

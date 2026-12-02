@@ -10,6 +10,23 @@ Plot, CAN, logs, inspector and video follow a live edge. A route opened live is 
 | `/live/replay` | a route's rlog played back as if live | none | cereal services |
 | any route | the device first: while it's online, its segments' files over WebRTC (the "p2p" source, first in data/sources.js), and what comma's servers derive from qlogs (thumbnails, events, GPS) is derived from its qlogs; the API's files for what it doesn't have, or when it stops answering | athena startStream | rlog, qlog, cameras, clips, device state |
 
+## Sources, in order
+
+What a page shows comes from backends tried in an order, through `data/query.js`: the device peer to peer first, then
+comma's servers (the API, or athena for the device's state and clips). A backend that fails is held down for a while
+(`data/health.js`) and skipped with its reason, so the next ask goes straight to the next one. Each answer says which
+backend gave it and what each one before it did. The status panel's Sources section lists both, and the device page's
+chip shows whether its data comes from the device. Peer to peer needs openpilot 0.11.4 or newer (`P2P_VERSION` in
+p2p.js), whose webrtcd has the channels below. Older devices go straight to the API.
+
+| What | Order | How |
+|---|---|---|
+| drives (device page) | API, else the device's own list | the device's segments laid over the API's, and drives only it has added, within 5 s |
+| route record | API, device, daemon / commaCarSegments | the device's segments laid over the API's record |
+| log and camera files | device, daemon, API, … (`AUTO`) | a device on a metered connection is asked for its camera files last |
+| car battery | device, athena | athena is started too if the device hasn't answered within 2.5 s |
+| clips | device, athena | strictly one after the other |
+
 ## Device protocol
 
 The offer's request gains optional fields; a device without them answers as stock webrtcd does (JSON carState and

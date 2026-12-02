@@ -3,10 +3,15 @@
 // qlog (sprite.jpg, events.json, coords.json: data/summary.js), derived here. URLs under /p2p/ are served by /p2p-sw.js,
 // which asks this page for the bytes, so workers, <img>s and players fetch, resume and cache them like any download. The
 // connection is the device's shared one (peer.js), let go a while after the last read.
-import {api, auth} from "../../api.js";
+import {api, auth, versionAtLeast} from "../../api.js";
+import {health} from "../health.js";
+import {queries} from "../query.js";
 import {API_KIND, KINDS} from "../sources.js";
 import {peer} from "./peer.js";
 
+// the first openpilot whose webrtcd serves its files and logged services (README.md's protocol); older ones are
+// left to the API and athena
+export const P2P_VERSION = "0.11.4";
 const IDLE_MS = 30000, LISTED_MS = 30000, KEPT_MS = 10 * 60e3, ONLINE_S = 120, SEGMENT_MS = 60000, STATE_MS = 5000;
 const STATE = ["peripheralState"];  // what the pages show of the device's state as it is (its car's battery)
 const PAGE = crypto.randomUUID().slice(0, 8);  // URLs name the page that can read them
@@ -34,17 +39,35 @@ function idle(dongle) {
   }, IDLE_MS);
 }
 
-// whether the device reached athena lately, by a device record at most LISTED_MS old; false for devices this account
-// can't see, and for LISTED_MS after a read it didn't answer
-const seen = new Map();  // dongle → {at, online: Promise}
-const unanswered = new Map();  // dongle → when a read last couldn't reach it
-export function online(dongle) {
-  if (performance.now() - unanswered.get(dongle) < LISTED_MS) return Promise.resolve(false);
+// why the device can't serve peer to peer right now, or null when it can: one this account can't see, an openpilot
+// older than P2P_VERSION, one that hasn't reached athena lately (by a device record at most LISTED_MS old), or one
+// that didn't answer a read lately (health.js holds it down)
+const seen = new Map();  // dongle → {at, reason: Promise}
+export function gate(dongle) {
+  const held = health.skip("p2p", dongle);
+  if (held) return Promise.resolve(held);
   if (!(performance.now() - seen.get(dongle)?.at < LISTED_MS)) {
     api.device.forget(dongle);
-    seen.set(dongle, {at: performance.now(), online: api.device(dongle).then((d) => Date.now() / 1000 - d.last_athena_ping < ONLINE_S, () => false)});
+    const reason = api.device(dongle).then((d) => !versionAtLeast(d, P2P_VERSION)
+      ? `needs openpilot ${P2P_VERSION} or newer${d.openpilot_version ? ` (it has ${d.openpilot_version})` : ""}`
+      : Date.now() / 1000 - d.last_athena_ping < ONLINE_S ? null : "the device is offline",
+    () => "this account can't see the device");
+    seen.set(dongle, {at: performance.now(), reason});
   }
-  return seen.get(dongle).online;
+  return seen.get(dongle).reason.then((reason) => {
+    if (reason) health.down("p2p", dongle, reason, 0);
+    return reason;
+  });
+}
+
+// whether the device is on a metered connection (cellular), as athena says, asked again after LISTED_MS: its big
+// files then come from the API where it has them, and from the device only for what it doesn't
+const meteredAt = new Map();  // dongle → {at, metered: Promise}
+export function metered(dongle) {
+  if (!(performance.now() - meteredAt.get(dongle)?.at < LISTED_MS)) {
+    meteredAt.set(dongle, {at: performance.now(), metered: api.athena(dongle, "getNetworkMetered").then(Boolean, () => false)});
+  }
+  return meteredAt.get(dongle).metered;
 }
 
 // the device's routes, newest first: [{name, segments: [{n, t, files: {name: size}}]}]. Asked again after LISTED_MS (a
@@ -112,6 +135,7 @@ async function read({data, ports: [port]}) {
   };
   let user;
   const derived = DERIVED[name] && seg !== "clips";
+  let gated = null;
   try {
     if (derived) {
       const bytes = DERIVED[name](await summary(ask.dongle, seg));
@@ -119,19 +143,24 @@ async function read({data, ports: [port]}) {
       size(bytes.length);
       chunk(bytes);
     } else {
-      if (!await online(ask.dongle)) throw Object.assign(new Error("the device is offline"), {offline: true});
+      if ((gated = await gate(ask.dongle))) throw new Error(gated);
       const ch = await files(ask.dongle);
       user = devices.get(ask.dongle);
       user.reads++;
       await ch.read(ask.path, {offset: ask.offset, length: ask.length, signal: ctl.signal, onSize: size, onChunk: chunk});
+      health.up("p2p", ask.dongle);
     }
     port.postMessage({done: true});
   } catch (e) {
     if (ctl.signal.aborted) return;
-    if (!e.device && !e.offline && !derived) unanswered.set(ask.dongle, performance.now());
-    // the device's own errors (no such file) are final; a dropped connection is worth the worker's retries
+    // the device's own errors (no such file) leave it up; one it didn't answer holds it down, so the next reads go
+    // to the API at once
+    if (!e.device && !gated && !derived) health.down("p2p", ask.dongle, e.message);
+    // a read that has started can't switch: the device's copy of the segment being written isn't the uploaded one
     const fallback = !sized && await cloud(ask, size, chunk, ctl.signal).catch(() => false);
     port.postMessage(fallback ? {done: true} : {error: e.message, status: e.device ? 404 : 503});
+    queries.note({op: "file", key: ask.dongle, what: ask.path, from: fallback ? "api" : null,
+      tried: [{backend: "p2p", outcome: gated ? "skipped" : e.device ? "missing" : "failed", reason: e.message}, ...(sized ? [] : [{backend: "api", outcome: fallback ? "ok" : "missing"}])]});
     if (fallback) dispatchEvent(new CustomEvent("ycpe:p2p-cloud", {detail: `/p2p/${PAGE}/${ask.dongle}/${ask.path}`}));
   } finally {
     if (user) user.reads--;
@@ -160,6 +189,8 @@ const url = (dongle, logId, n, file) => `/p2p/${PAGE}/${dongle}/${logId}--${n}/$
 
 // the next message of one of the STATE services (peripheralState, say) as the device sends it, decoded
 export async function latest(dongle, service) {
+  const reason = await gate(dongle);
+  if (reason) throw new Error(reason);
   try {
     const conn = await connection(dongle);
     return await new Promise((resolve, reject) => {
@@ -180,14 +211,14 @@ export async function latest(dongle, service) {
 
 // a clip the device cut (athenad's createClip), to fetch from it while it's online; null while it's offline
 export async function clipUrl(dongle, filename) {
-  if (!await online(dongle)) return null;
+  if (await gate(dongle)) return null;
   await serviceWorker();
   return `/p2p/${PAGE}/${dongle}/clips/${encodeURIComponent(filename)}`;
 }
 
 // SOURCES.p2p.find: for each segment, the first of names (a kind's file names) the device has; nothing while it's offline
 export async function find(sr, segs, names) {
-  if (!await online(sr.dongle)) return new Map();
+  if (await gate(sr.dongle)) return new Map();
   const [segments] = await Promise.all([routeSegments(sr), serviceWorker()]), found = new Map();
   for (const n of segs) {
     const seg = segments.find((s) => s.n === n), file = seg && names.find((f) => seg.files[f] != null);
@@ -198,7 +229,7 @@ export async function find(sr, segs, names) {
 
 // what one account could read isn't the next one's
 auth.on(() => {
-  for (const cache of [seen, listed, kept, summaries]) cache.clear();
+  for (const cache of [seen, meteredAt, listed, kept, summaries]) cache.clear();
 });
 
 // ---- segments summed up from their qlogs, in a log worker of their own ----
@@ -244,7 +275,7 @@ export function summary(dongle, seg) {
 // from it (api.segmentAsset), and its last segments too, where the API's record has fewer. A record as it was otherwise
 export async function onDevice(record) {
   const [dongle, logId] = record.fullname.split("|");
-  if (!await online(dongle)) return record;
+  if (await gate(dongle)) return record;
   const [segments] = await Promise.all([routeSegments({dongle, logId}), serviceWorker()]);
   if (!segments.length) return record;
   const last = segments.at(-1).n, more = Math.max(0, last - (record.maxqlog ?? -1));
@@ -255,7 +286,7 @@ export async function onDevice(record) {
 // an API-shaped record of a route only its device has, from its first and last segments' summaries, with miles: the
 // distance once every segment's summary is in; null when the device doesn't have the route
 export async function deviceRoute(sr) {
-  if (!await online(sr.dongle)) return null;
+  if (await gate(sr.dongle)) return null;
   const segments = await routeSegments(sr, true);
   if (!segments.length) return null;
   const sum = (s) => summary(sr.dongle, `${sr.logId}--${s.n}`).catch(() => null);

@@ -2,6 +2,8 @@
 // (tools/lib/logreader.py, file_sources.py, route.py), plus local files. A source finds, for some segments of one
 // file kind, {url, file, size?}; file is the name the OPFS cache keys on, the same whichever source served it.
 import {api, auth} from "../api.js";
+import {HOLD_MS, health} from "./health.js";
+import {BACKENDS, notHere, queries, query} from "./query.js";
 
 const setting = (key) => globalThis.localStorage?.getItem(key);
 
@@ -141,6 +143,8 @@ export const SOURCES = {
   // the device itself while it's online: its files over WebRTC (data/live/p2p.js), uploaded or not
   p2p: {
     label: "device (peer to peer)",
+    // why the device can't serve now (offline, too old an openpilot), or null
+    gate: async (sr) => (await import("./live/p2p.js")).gate(sr.dongle),
     find: async (sr, segs, kind) => (await import("./live/p2p.js")).find(sr, segs, KINDS[kind]),
   },
   openpilotci: {label: "openpilotci", daemon: true, find: daemonOnly},
@@ -181,34 +185,81 @@ export const routeSource = {
 // the OPFS cache, which keys on it
 const cacheName = (f) => f.source === "carSegments" && !f.file.startsWith("ccs-") ? {...f, file: `ccs-${f.file}`} : f;
 
+// the camera files too big to want over a metered connection when the API has them
+const BIG = new Set(["fcamera", "ecamera", "dcamera"]);
+
 // file_sources' walk: for each kind, each source in turn on the segments still without it. Partial results are kept,
-// not raised. "auto" is the device's files, then the daemon's order, or without it AUTO's sources a browser reaches.
-// → {found: Map "<n>/<kind>" → {url, file, size, source}, errors: {source: message}}
+// not raised. "auto" is the device's files, then the daemon's order, or without it AUTO's sources a browser reaches;
+// a device on a metered connection gives its big files last, filling in what the others don't have. A source that's
+// down (health.js) or can't serve this route (its gate) is skipped, saying why.
+// → {found: Map "<n>/<kind>" → {url, file, size, source}, errors: {source: message}, tried: query.js's rows, with
+// found: how many files each gave}
 export async function resolveFiles(sr, segs, kinds, sources = "auto", {sizes = false} = {}) {
   const found = new Map(), errors = {}, served = daemon.sources(), order = sources === "auto" ? AUTO : sources;
+  const rows = new Map();  // source → its row of tried
+  const row = (name) => rows.get(name) ?? rows.set(name, {backend: name, outcome: "missing", found: 0}).get(name);
+  const keyOf = (name) => name === "p2p" ? sr.dongle : "";
   const need = (kind) => segs.filter((n) => !found.has(`${n}/${kind}`));
-  const walk = (names) => Promise.all(kinds.map(async (kind) => {
+  async function ask(name, kind) {
+    const r = row(name), key = keyOf(name), reason = health.skip(name, key) ?? await SOURCES[name].gate?.(sr);
+    if (reason) {
+      if (r.outcome === "missing") Object.assign(r, {outcome: "skipped", reason});
+      return;
+    }
+    const t0 = performance.now();
+    try {
+      const got = await SOURCES[name].find(sr, need(kind), kind);
+      for (const [n, f] of got) found.set(`${n}/${kind}`, cacheName({...f, source: name}));
+      r.ms = Math.round(performance.now() - t0);
+      health.up(name, key, r.ms);
+      if (got.size) Object.assign(r, {outcome: "ok", found: r.found + got.size, reason: undefined});
+    } catch (e) {
+      errors[name] = e.message;
+      health.down(name, key, e.message, BACKENDS[name]?.hold ?? HOLD_MS);
+      if (r.outcome !== "ok") Object.assign(r, {outcome: "failed", reason: e.message});
+    }
+  }
+  const walk = (names, only = kinds) => Promise.all(only.map(async (kind) => {
     for (const name of names) {
       if (!need(kind).length) break;
-      try {
-        for (const [n, f] of await SOURCES[name].find(sr, need(kind), kind)) found.set(`${n}/${kind}`, cacheName({...f, source: name}));
-      } catch (e) {
-        errors[name] = e.message;
-      }
+      await ask(name, kind);
     }
   }));
-  if (order[0] === "p2p") await walk(["p2p"]);
+  const p2p = order.includes("p2p") ? await import("./live/p2p.js") : null;
+  const last = sources === "auto" && p2p && kinds.some((k) => BIG.has(k)) && !await p2p.gate(sr.dongle) && await p2p.metered(sr.dongle)
+    ? kinds.filter((k) => BIG.has(k)) : [];
+  if (order[0] === "p2p") await walk(["p2p"], kinds.filter((k) => !last.includes(k)));
   const rest = order.filter((name) => name !== "p2p"), missing = segs.filter((n) => kinds.some((kind) => need(kind).includes(n)));
   const theirs = !served ? [] : sources === "auto" ? "auto" : rest.filter((name) => served.includes(name));
   if (theirs.length && missing.length) {
-    const r = await daemon.resolve(sr, missing, kinds, theirs, sizes);
-    for (const [n, byKind] of Object.entries(r.segments)) {
-      for (const [kind, f] of Object.entries(byKind)) if (!found.has(`${n}/${kind}`)) found.set(`${n}/${kind}`, f);
+    const r = row("daemon"), t0 = performance.now();
+    try {
+      const got = await daemon.resolve(sr, missing, kinds, theirs, sizes);
+      for (const [n, byKind] of Object.entries(got.segments)) {
+        for (const [kind, f] of Object.entries(byKind)) {
+          if (found.has(`${n}/${kind}`)) continue;
+          found.set(`${n}/${kind}`, f);
+          r.found++;
+        }
+      }
+      Object.assign(errors, got.errors);
+      Object.assign(r, {outcome: r.found ? "ok" : "missing", ms: Math.round(performance.now() - t0)},
+        Object.keys(got.errors).length ? {reason: Object.entries(got.errors).map(([k, m]) => `${k}: ${m}`).join("; ")} : {});
+      health.up("daemon", "", r.ms);
+    } catch (e) {
+      errors.daemon = e.message;
+      Object.assign(r, {outcome: "failed", reason: e.message});
+      health.down("daemon", "", e.message);
     }
-    Object.assign(errors, r.errors);
   }
   await walk(rest.filter((name) => !served?.includes(name) && !SOURCES[name].daemon));
-  return {found, errors};
+  if (last.length) {
+    await walk(["p2p"], last);
+    row("p2p").note = "asked after the API: the device is on a metered connection";
+  }
+  const tried = [...rows.values()];
+  queries.note({op: "files", key: sr.dongle, what: `${kinds.join(", ")} of ${sr.route}`, from: [...new Set([...found.values()].map((f) => f.source))], tried});
+  return {found, errors, tried};
 }
 
 // logreader.auto_source: rlogs (qlogs for /q) for every segment; /a, the default here, falls back to qlogs for what no
@@ -232,20 +283,31 @@ export async function resolveLogs(sr, segs, {sources = "auto", mode = sr.selecto
 // With a range ("<route>/2:5/q"), the record is of those segments played back to back: range is "2:5/q",
 // segment_numbers the segments in timeline order (slot k plays segment_numbers[k]), and the start and end times span
 // just them.
+// The record says where it came from, as record.provenance: {from, tried, overlay}: the backend that gave it, what was
+// asked on the way (query.js's rows), and "p2p" when the device's segments were laid over the API's record.
 export async function routeRecord(name) {
   const sr = parseRange(name), p2p = await import("./live/p2p.js");
-  let record;
-  try {
-    record = await api.route(sr.route);
-    record = await p2p.onDevice(record).catch(() => record);
-  } catch (e) {
-    if (![401, 403, 404].includes(e.status)) throw e;
-    // a route only its device has (not uploaded yet), else one the other sources have
-    record = await p2p.deviceRoute(sr).catch(() => null);
-    const files = !record && await elsewhere(sr).catch(() => new Map());
-    if (!record && !files.size) throw e;
-    record ||= looseRoute(sr.route, files).route;
-  }
+  let refused = null;  // the API's answer when it doesn't have the route or won't show it, which is the error to show
+  const r = await query("route", [
+    {backend: "api", run: () => api.route(sr.route).catch((e) => {
+      if (![401, 403, 404].includes(e.status)) throw e;
+      refused = e;
+      throw notHere(e.message);
+    })},
+    // a route only its device has (not uploaded yet), or any route while the API can't be reached
+    {backend: "p2p", gate: () => p2p.gate(sr.dongle), run: () => p2p.deviceRoute(sr)},
+    // else the other sources: this machine's disk through the daemon, else commaCarSegments
+    {backend: daemon.sources() ? "daemon" : "carSegments", run: async () => {
+      const files = await elsewhere(sr);
+      return files.size ? looseRoute(sr.route, files).route : null;
+    }},
+  ], {key: sr.dongle, what: `route ${sr.route}`}).catch((e) => {
+    throw refused ?? e;
+  });
+  if (!r.value) throw refused ?? new Error("No source has this route");
+  // the API's record with what the device has of it while it's online: its last segments, its derived files
+  let record = r.from === "api" ? await p2p.onDevice(r.value).catch(() => r.value) : r.value;
+  record = {...record, provenance: {from: r.from, tried: r.tried, overlay: r.from === "api" && record.p2p ? "p2p" : null}};
   if (!sr.slice && !sr.selector) return record;
   const have = new Set(record.segment_numbers ?? segIdxs({slice: ":"}, record.maxqlog));
   const want = segIdxs(sr, record.maxqlog), segs = want.filter((n) => have.has(n));
@@ -448,3 +510,9 @@ export async function droppedFiles(dataTransfer) {
   for (const entry of entries) await walk(entry, "");
   return out;
 }
+
+// what one account could reach isn't the next one's
+auth.on(() => {
+  health.clear();
+  queries.clear();
+});

@@ -7,6 +7,7 @@ import {parseRemote} from "/data/github.js";
 import {canManage} from "/pages/home.js";
 import {isPreserved, setPreserved} from "/pages/device.js";
 import {routeAnatomy} from "/routeid.js";
+import {routeSources} from "/provenance.js";
 
 css(new URL("./routemenu.css", import.meta.url));
 
@@ -56,6 +57,8 @@ export function routeMenu(ctx, {segment, files}) {
       ["from", place(route.start_lat, route.start_lng)],
       ["to", place(route.end_lat, route.end_lng)],
       ["user id", route.user_id && h("span", {class: "mono"}, route.user_id)],
+      // which backend the record came from, and what was asked on the way (data/query.js)
+      ["sources", routeSources(route)],
     ],
     Car: [
       ["car", [route.platform, route.make && `(${route.make})`].filter(Boolean).join(" ")],

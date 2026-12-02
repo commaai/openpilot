@@ -311,3 +311,23 @@ body.docking, body.docking * { cursor: grabbing !important; -webkit-user-select:
 .help dd { margin: 0; color: var(--muted); }
 @media (max-width: 480px) { .help dl { grid-template-columns: 1fr; row-gap: 2px; } .help dt { margin-top: 6px; text-align: left; white-space: normal; } }  /* a phone: each key over what it does */
 kbd { display: inline-block; min-width: 18px; margin-left: 3px; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--bg); font: 11px var(--mono); text-align: center; }
+
+/* where data comes from (provenance.js): the device's peer-to-peer chip, a badge on what only the device has, and the
+   status panel's Sources */
+.src-chip { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--active); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.src-chip i, .src-state i { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.src-chip[data-state="up"] { color: var(--fg); }
+.src-chip[data-state="up"] i, .src-state[data-state="up"] i { background: var(--engaged); box-shadow: none; }
+.src-chip[data-state="down"] i, .src-state[data-state="down"] i { background: var(--alert); box-shadow: none; }
+.src-chip[data-state="probing"] i, .src-state[data-state="probing"] i { background: var(--muted); box-shadow: none; animation: src-pulse 1s ease-in-out infinite alternate; }
+@keyframes src-pulse { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .src-chip i, .src-state i { animation: none !important; } }
+.src-badge { display: inline-block; margin: 0 4px; padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, var(--engaged) 20%, transparent); color: var(--fg); font-size: 11px; line-height: 16px; vertical-align: 1px; }
+.src-badge[data-from="api"] { background: var(--active); }
+.src-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; }
+.src-line .src-badge { margin-left: 0; }
+.src-states, .src-recent { display: grid; gap: 4px; margin-bottom: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.src-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px; }
+.src-query.fell { padding-left: 6px; border-left: 2px solid var(--alert); }
+.cn-where:empty { display: none; }
+.cn-where { margin: 0 0 8px; color: var(--muted); font-size: 13px; }

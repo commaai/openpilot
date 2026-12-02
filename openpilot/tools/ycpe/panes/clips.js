@@ -5,6 +5,7 @@
 // asking the device.
 // clipButton(ctx) is the drive view's Clip button, deviceClips(device) a device's clips
 import {api, memo, versionAtLeast} from "/api.js";
+import {query} from "/data/query.js";
 import {deviceRecord} from "/devices.js";
 import {h, css, ask, fmt, download, openModal, toast} from "/dom.js";
 import {perf} from "/perf.js";
@@ -80,17 +81,25 @@ async function chunk(dongle, filename, offset, attempt = 0) {
 // decoded by the browser off the main thread, not a loop over the string
 const bytes = async (b64) => new Uint8Array(await (await fetch(`data:application/octet-stream;base64,${b64}`)).arrayBuffer());
 
-// the clip straight from the device while it's online, peer to peer (data/live/p2p.js), else through athena
+// the clip straight from the device while it's online, peer to peer (data/live/p2p.js), else through athena: one after
+// the other (data/query.js), a download being too big to ask for twice
 async function fetchClip(dongle, filename, progress, cancelled) {
-  const url = await import("/data/live/p2p.js").then((m) => m.clipUrl(dongle, filename)).catch(() => null);
-  if (url) {
-    try {
-      return await direct(url, progress, cancelled);
-    } catch (e) {
-      if (cancelled()) throw e;  // else athena may reach it still
-    }
-  }
-  return chunked(dongle, filename, progress, cancelled);
+  const p2p = () => import("/data/live/p2p.js"), CANCELLED = {};
+  // cancelled ends the download there: it isn't a failure to fall back from
+  const stop = (e) => {
+    if (cancelled()) return CANCELLED;
+    throw e;
+  };
+  const {value} = await query("clip", [
+    {backend: "p2p", gate: async () => (await p2p()).gate(dongle),
+      run: async () => {
+        const url = await (await p2p()).clipUrl(dongle, filename);
+        return url && direct(url, progress, cancelled).catch(stop);
+      }},
+    {backend: "athena", run: () => chunked(dongle, filename, progress, cancelled).catch(stop)},
+  ], {key: dongle, what: filename});
+  if (value === CANCELLED) throw new Error("Clip download cancelled");
+  return value;
 }
 
 async function direct(url, progress, cancelled) {
