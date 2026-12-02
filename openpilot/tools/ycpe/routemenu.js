@@ -1,5 +1,5 @@
 // the route crumb's menu, the open route's one home in developer mode: its name part by part, every field of its API
-// record useradmin shows (grouped as it does), links to copy, its public/preserved toggles, and its files. Every tab has it, so none needs a pane for it; the device's other drives are the navigator's
+// record useradmin shows (grouped as it does), links to copy, its public/preserved toggles, and its files. Every tab has it, so none needs a pane for it; the device's other drives are on its page
 import {api, segmentAtTime} from "/api.js";
 import {deviceRecord} from "/devices.js";
 import {h, fmt, css, ask, copy, copyButton, keyValues} from "/dom.js";

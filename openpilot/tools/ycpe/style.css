@@ -95,7 +95,7 @@ input[type=color]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .dot.online { background: #2ea44f; box-shadow: none; }
 #app { display: flex; flex-direction: column; height: 100%; }
 .frame { flex: 1; min-height: 0; display: flex; position: relative; }
-#main { flex: 1; min-width: 0; overflow: auto; }
+#main { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; }  /* a page that comes to scroll (a long tab) doesn't move sideways */
 body.in-ws #main { overflow: hidden; }
 
 /* the navigator (nav.js): developer mode's sidebar; on a phone it slides over the page */
@@ -105,7 +105,7 @@ body.in-ws #main { overflow: hidden; }
 .nav-tree { flex: 1; min-height: 0; overflow: auto; padding-bottom: 12px; }
 .nav-section h4 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 8px 8px 3px; background: var(--panel); color: var(--muted); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .nav-section:has(> div:empty) { display: none; }
-.nav-row { display: flex; align-items: center; gap: 5px; width: 100%; height: 22px; padding: 0 8px 0 calc(8px + var(--depth, 0) * 14px); border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.nav-row { display: flex; align-items: center; gap: 5px; width: 100%; height: 22px; padding: 0 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .nav-row:hover { background: var(--hover); }
 .nav-row.on { background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 2px 0 var(--accent); }
 .nav-row.off { color: var(--muted); cursor: default; }
@@ -113,35 +113,16 @@ body.in-ws #main { overflow: hidden; }
 .nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .nav-aside { flex-shrink: 0; color: var(--muted); font-size: 11px; }
 .nav-device .nav-label { font-weight: 600; }
-.nav-twisty { display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: -2px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--muted); cursor: pointer; }
-.nav-twisty:hover { background: var(--active); }
-.nav-twisty svg { transition: rotate .1s; }
-.nav-group.open > .nav-row > .nav-twisty svg { rotate: 90deg; }
-.nav-group:not(.open) > .nav-kids { display: none; }
-.nav-kids { --depth: 1; }
-.nav-kids .nav-kids { --depth: 2; }
-.nav-tools { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 1px 8px 4px 22px; }
-.nav-tool { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 11px; text-decoration: none; cursor: pointer; }
-.nav-tool:hover { text-decoration: underline; }
-.nav-more { color: var(--accent); }
 .nav-note { margin: 4px 8px 4px 22px; font-size: 11px; }
-/* a device's totals and drive filter */
-.nav-device-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 2px 22px; font-size: 11px; }
-.nav-device-head .stats { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-device-head .stats-week { display: none; }
-.nav-device-head .icon-btn.on { color: var(--accent); }
-.nav-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 2px 8px 6px 22px; color: var(--muted); font-size: 11px; }
-.nav-filter label { display: inline-flex; align-items: center; gap: 4px; }
-.nav-filter .field { height: 22px; font-size: 11px; }
-/* a drive: when and its numbers, from → to and its version, its strip */
-.nav-row.nav-drive { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "when nums" "places version" "strip strip";
-  gap: 1px 5px; height: auto; padding-top: 4px; padding-bottom: 5px; }
-.nav-drive > .nav-label { grid-area: when; }
-.nav-drive > .nav-aside { grid-area: nums; font-variant-numeric: tabular-nums; }
-.nav-places { grid-area: places; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
-.nav-version { grid-area: version; display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; }
-.nav-version .tag { padding: 0 4px; font-size: 9px; line-height: 13px; }
-.nav-drive > .strip { grid-area: strip; --spans: 4px; height: 16px; }
+/* a device's heading, where the top's Devices is: the path there, Devices back to the top */
+.nav-crumbs { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.nav-crumb { flex-shrink: 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; letter-spacing: inherit; text-transform: inherit; text-decoration: none; cursor: pointer; }
+.nav-crumb:hover { text-decoration: underline; }
+.nav-where { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+.nav-drives .drive-list { padding: 0 6px; }
+.nav-drives .drive-bar { padding-top: 6px; font-size: 11px; }
+.nav-drives .drive-filter .field { height: 22px; font-size: 11px; }
+.nav-drives .drive-note { margin: 6px 2px; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1366px) {  /* app.js NAV_OVER */
   .navigator { position: absolute; inset: 0 auto 0 0; z-index: 30; width: min(300px, 85vw); box-shadow: var(--shadow); }
 }
