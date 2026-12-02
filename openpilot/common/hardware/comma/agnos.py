@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys
 import hashlib
 import json
 import lzma
@@ -269,19 +270,20 @@ if __name__ == "__main__":
   args = parser.parse_args()
 
   logging.basicConfig(level=logging.INFO)
+  logger = logging.getLogger("agnos")
 
   target_slot_number = get_target_slot_number()
   if args.verify:
     if verify_agnos_update(args.manifest, target_slot_number):
-      swap(args.manifest, target_slot_number, logging)
-      exit(0)
-    exit(1)
+      swap(args.manifest, target_slot_number, logger)
+      sys.exit(0)
+    sys.exit(1)
   elif args.swap:
     while not verify_agnos_update(args.manifest, target_slot_number):
-      logging.error("Verification failed. Flashing AGNOS")
-      flash_agnos_update(args.manifest, target_slot_number, logging, standalone=True)
+      logger.error("Verification failed. Flashing AGNOS")
+      flash_agnos_update(args.manifest, target_slot_number, logger, standalone=True)
 
-    logging.warning(f"Verification succeeded. Swapping to slot {target_slot_number}")
-    swap(args.manifest, target_slot_number, logging)
+    logger.warning(f"Verification succeeded. Swapping to slot {target_slot_number}")
+    swap(args.manifest, target_slot_number, logger)
   else:
-    flash_agnos_update(args.manifest, target_slot_number, logging, standalone=True)
+    flash_agnos_update(args.manifest, target_slot_number, logger, standalone=True)

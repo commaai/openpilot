@@ -129,7 +129,7 @@ class FfmpegDecoder:
     end_fidx = end_fidx or self.frame_count
     fidx = start_fidx
     while fidx < end_fidx:
-      f_b, f_e, off_b, off_e = self._gop_bounds(fidx)
+      f_b, _, off_b, off_e = self._gop_bounds(fidx)
       with FileReader(self.fn) as f:
         f.seek(off_b)
         raw = self.prefix + f.read(off_e - off_b)
