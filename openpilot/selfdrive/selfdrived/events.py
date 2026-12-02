@@ -510,7 +510,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "PAY ATTENTION",
       "Sleep Detected",
       AlertStatus.userPrompt, AlertSize.full,
-      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.promptDistracted, 3.),
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
   },
 
   EventName.ldw: {
