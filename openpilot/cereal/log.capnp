@@ -2244,8 +2244,8 @@ struct DriverMonitoringState {
 
     struct AlwaysOnSleep {
       warning @0 :Bool;
-      validCount @1 :Int64;
-      cooldownCount @2 :Int64;
+      validCount @1 :UInt32;
+      cooldownCount @2 :UInt32;
     }
 
     struct DistractedTypes {
