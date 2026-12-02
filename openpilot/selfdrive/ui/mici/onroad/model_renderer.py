@@ -123,13 +123,10 @@ class ModelRenderer(BaseModelRenderer):
     extrinsics_calibration = sm['extrinsicsCalibration']
     self._path_offset_z = extrinsics_calibration.height[0] if extrinsics_calibration.height else HEIGHT_INIT[0]
 
-    if sm.updated['carParams']:
-      self._longitudinal_control = sm['carParams'].openpilotLongitudinalControl
-
     model = sm['modelV2']
     radar_state = sm['radarState'] if sm.valid['radarState'] else None
     lead_one = radar_state.leadOne if radar_state else None
-    render_lead_indicator = self._longitudinal_control and radar_state is not None
+    render_lead_indicator = ui_state.has_longitudinal_control and radar_state is not None
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']
@@ -260,7 +257,7 @@ class ModelRenderer(BaseModelRenderer):
 
     path_pts = self._path.projected_points + self._draw_offset()
 
-    if not self._longitudinal_control:
+    if not ui_state.has_longitudinal_control:
       draw_polygon(self._rect, path_pts, gradient=_faded(STOCK_PATH_GRADIENT, self._visible))
     elif len(self._path_gradient.colors) > 1:
       draw_polygon(self._rect, path_pts, gradient=_faded(self._path_gradient, self._visible))

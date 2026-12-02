@@ -8,8 +8,9 @@ from openpilot.system.manager.process_config import managed_processes
 from openpilot.common.hardware import HARDWARE
 
 if __name__ == "__main__":
-  CP = car.CarParams(notCar=True, wheelbase=1, steerRatio=10)
+  CP = car.CarParams(notCar=True, wheelbase=1, steerRatio=10, openpilotLongitudinalControl=True)
   Params().put("CarParams", CP.to_bytes(), block=True)
+  Params().put("CarParamsPersistent", CP.to_bytes(), block=True)
 
   procs = ['camerad', 'ui', 'modeld', 'calibrationd', 'plannerd', 'dmonitoringmodeld', 'dmonitoringd']
   for p in procs:
@@ -20,7 +21,6 @@ if __name__ == "__main__":
   msgs = {s: messaging.new_message(s) for s in ['controlsState', 'deviceState', 'carParams']}
   msgs['deviceState'].deviceState.started = True
   msgs['deviceState'].deviceState.deviceType = HARDWARE.get_device_type()
-  msgs['carParams'].carParams.openpilotLongitudinalControl = True
 
   msgs['pandaStates'] = messaging.new_message('pandaStates', 1)
   msgs['pandaStates'].pandaStates[0].ignitionLine = True
