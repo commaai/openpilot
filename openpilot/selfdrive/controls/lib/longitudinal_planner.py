@@ -77,6 +77,7 @@ class LongitudinalPlanner:
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
+    self.v_cruise_filter.update(v_cruise)
 
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
@@ -109,7 +110,7 @@ class LongitudinalPlanner:
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
-    self.a_cruise = get_cruise_accel(self.v_cruise_filter.update(v_cruise), self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt)
+    self.a_cruise = get_cruise_accel(self.v_cruise_filter.x, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     self.shadow.update(sm, output_a_target_e2e, curve_offset, engaged=not reset_state, v_cruise=v_cruise)
