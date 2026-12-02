@@ -9,8 +9,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.button import SmallCircleIconButton
 from openpilot.system.ui.widgets.scroller import NavScroller, Scroller
 from openpilot.system.ui.widgets.nav_widget import NavWidget
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton, BigPillButton
-from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
+from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillButton
 from openpilot.system.ui.widgets.label import gui_label
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.common.version import terms_version, training_version
@@ -296,14 +295,6 @@ class TrainingGuideMaxSpeed(NavScroller):
   def __init__(self, continue_callback: Callable[[], None]):
     super().__init__()
 
-    self._driving_panel: DrivingLayoutMici | None = None
-
-    # driving settings depend on the car, so only link to them once the car is known
-    has_car = lambda: ui_state.CP is not None and ui_state.has_longitudinal_control  # noqa: E731
-    driving_button = BigButton("driving settings", "", gui_app.texture("icons_mici/wheel.png", 64, 64))
-    driving_button.set_click_callback(self._show_driving_settings)
-    driving_button.set_visible(has_car)
-
     continue_button = BigPillButton("next")
     continue_button.set_click_callback(continue_callback)
 
@@ -312,14 +303,8 @@ class TrainingGuideMaxSpeed(NavScroller):
                     gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
       GreyBigButton("", "On supported cars, openpilot picks your speed. It can stop for red lights and stop signs."),
       GreyBigButton("", "Your cruise speed is the max. Change it with your cruise control buttons."),
-      driving_button,
       continue_button,
     ])
-
-  def _show_driving_settings(self):
-    if self._driving_panel is None:
-      self._driving_panel = DrivingLayoutMici()
-    gui_app.push_widget(self._driving_panel)
 
 
 class TrainingGuide(NavWidget):
