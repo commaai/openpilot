@@ -22,14 +22,13 @@ class SerialException(OSError):
 
 class Serial:
   def __init__(self, port: str, baudrate: int = 9600, timeout: float | None = None, *,
-               rtscts: bool = False, dsrdtr: bool = False, exclusive: bool = False, flush_input: bool = True):
+               rtscts: bool = False, dsrdtr: bool = False, exclusive: bool = False):
     self._port = port
     self._baudrate = baudrate
     self._timeout = timeout
     self._rtscts = rtscts
     self._dsrdtr = dsrdtr
     self._exclusive = exclusive
-    self._flush_input = flush_input
     self._dtr = True
     self._fd = -1
     self.open()
@@ -93,8 +92,7 @@ class Serial:
           if e.errno not in (errno.EINVAL, errno.ENOTTY):
             raise
 
-      if self._flush_input:
-        self.reset_input_buffer()
+      self.reset_input_buffer()
     except BaseException:
       self._close_fd()
       raise
