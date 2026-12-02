@@ -815,9 +815,13 @@ def startStream(sdp: str, enabled: bool) -> dict:
         bridge_services_in.append("testJoystick")
 
   if params.get_bool("IsOffroad"):
-    # manager owns camerad/stream_encoderd/webrtcd; flip the param and let it bring them up.
-    # webrtcd clears IsLiveStreaming when the session ends
-    params.put_bool("IsLiveStreaming", True)
+    # manager owns webrtcd/camerad/stream_encoderd. IsPeerConnected brings up only webrtcd for the p2p
+    # connection; IsLiveStreaming additionally brings up camerad/stream_encoderd and is managed by webrtcd
+    # per session. webrtcd clears both when the session ends
+    params.put_bool("IsPeerConnected", True)
+    if enabled:
+      params.put_bool("IsLiveStreaming", True)
+
     # wait for webrtcd end points to wake up
     try:
       wait_for_webrtcd()

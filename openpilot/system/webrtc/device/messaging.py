@@ -7,12 +7,16 @@ import capnp
 
 from openpilot.cereal import messaging
 
+DEVELOPER_MODE_INTERVAL = 0.01  # 100Hz
+DEFAULT_INTERVAL = 0.2  # 5Hz
+
 
 class CerealOutgoingMessageProxy:
-  def __init__(self, services: list[str], enabled: bool = True, raw: bool = False):
+  def __init__(self, services: list[str], enabled: bool = True, raw: bool = False, developer_mode: bool = False):
     self.logger = logging.getLogger("webrtcd")
     self.services = list(services)
     self.raw = raw
+    self.developer_mode = developer_mode
     if raw:
       self.socks = [messaging.sub_sock(s) for s in self.services]
     else:
@@ -25,6 +29,15 @@ class CerealOutgoingMessageProxy:
 
   def enable(self, enable: bool):
     self._enabled = enable
+
+  def set_developer_mode(self, developer_mode: bool):
+    self.developer_mode = developer_mode
+
+  @property
+  def interval(self) -> float:
+    # raw forwards every message (used by the bridge tool), so it always drains at full rate.
+    # json only sends the latest message per service each tick, so the tick rate is the send rate
+    return DEVELOPER_MODE_INTERVAL if self.raw or self.developer_mode else DEFAULT_INTERVAL
 
   def to_json(self, msg_content: Any):
     if isinstance(msg_content, capnp._DynamicStructReader):
@@ -67,13 +80,13 @@ class CerealOutgoingMessageProxy:
   async def run(self):
     while True:
       if not self._enabled:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(DEVELOPER_MODE_INTERVAL)
         continue
       try:
         self.update()
       except Exception:
         self.logger.exception("Cereal outgoing proxy failure")
-      await asyncio.sleep(0.01)
+      await asyncio.sleep(self.interval)
 
 
 class CerealIncomingMessageProxy:
