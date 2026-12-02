@@ -1,9 +1,10 @@
 from math import radians
+from unittest.mock import patch
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_DMON
-from openpilot.selfdrive.monitoring.policy import DriverMonitoring, DRIVER_MONITOR_SETTINGS
+from openpilot.selfdrive.monitoring.policy import AlwaysOnSleepFilter, DriverMonitoring, DRIVER_MONITOR_SETTINGS
 
 EventName = log.OnroadEvent.EventName
 dm_settings = DRIVER_MONITOR_SETTINGS()
@@ -54,6 +55,7 @@ class TestMonitoring(OpenpilotTestCase):
   def _run_seq(self, msgs, interaction, engaged, lowspeed):
     DM = DriverMonitoring()
     alert_lvls = []
+    self.sleep_alert_frames = []
     for idx in range(len(msgs)):
       DM._update_states(msgs[idx], [0, 0, 0], 0, engaged[idx], lowspeed[idx])
       # cal_rpy and car_speed don't matter here
@@ -61,6 +63,8 @@ class TestMonitoring(OpenpilotTestCase):
       # evaluate events at 10Hz for tests
       DM._update_events(interaction[idx], engaged[idx], lowspeed[idx], 0)
       alert_lvls.append(DM.alert_level)
+      if DM.always_on_sleep_filter.warning:
+        self.sleep_alert_frames.append(idx)
     assert len(alert_lvls) == len(msgs), f"got {len(alert_lvls)} for {len(msgs)} driverState input msgs"
     return alert_lvls, DM
 
@@ -234,56 +238,59 @@ class TestMonitoring(OpenpilotTestCase):
   def test_sleep_alert_timing(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
-    for frames in (200, 201, 501):
+    for frames in (200, 201, 1000, 1400, 1401, 2000):
       levels, dm = self._run_seq([sleep] * frames, always_false, always_false, always_false)
-      assert levels == ([0] * 200 + [1] * 60 + [2] * 100 + [3] * 141)[:frames]
+      assert levels == [0] * frames
+      assert self.sleep_alert_frames == [frame for frame in (200, 1400) if frame < frames]
+      assert dm.always_on_sleep_filter.frames == frames
       msg = dm.get_state_packet().driverMonitoringState
-      assert msg.alwaysOnLockout == (frames >= 201)
-      assert dm.always_on_sleep_alert_2_cnt == (frames >= 261)
-    assert msg.alert3Count == 1 and msg.noResponseForceDecel
+      assert msg.visionPolicyState.alwaysOnSleepWarning == (frames in (201, 1401))
+      assert not msg.alwaysOnLockout and not msg.lockout and not msg.noResponseForceDecel
+      assert msg.alert3Count == msg.noResponseCount == 0
 
-    for resumed in (0, 261):
-      frames = 361 + 300 + resumed
-      levels, dm = self._run_seq([sleep] * frames, always_false, always_false, [False] * 361 + [True] * 300 + [False] * resumed)
-      assert levels == ([0] * 200 + [1] * 60 + [2] * 100 + [3] + [0] * 500 + [1] * 60 + [2])[:frames]
-      assert dm.always_on_sleep_filter.frames == resumed
-      assert dm.always_on_sleep_alert_2_cnt == 1 + (resumed >= 261)
-      assert dm.get_state_packet().driverMonitoringState.alwaysOnLockout == (resumed >= 201)
+    for resumed in (0, 201):
+      frames = 200 + 300 + resumed
+      levels, dm = self._run_seq([sleep] * frames, always_false, always_false, [False] * 200 + [True] * 300 + [False] * resumed)
+      assert self.sleep_alert_frames == ([700] if resumed else [])
+      assert levels == [0] * frames and dm.always_on_sleep_filter.frames == resumed
 
     for engaged in (False, True):
-      levels, dm = self._run_seq([sleep] * 362, always_false, [engaged] * 361 + [not engaged], always_false)
-      assert levels[-2:] == [3, 0]
-      assert dm.always_on_sleep_filter.frames == 1
-      assert dm.always_on_sleep_filter.awareness == 1.
-      assert dm.always_on_sleep_alert_2_cnt == 1
-      assert not dm.get_state_packet().driverMonitoringState.alwaysOnLockout
+      _, dm = self._run_seq([sleep] * 401, always_false, [engaged] * 200 + [not engaged] * 201, always_false)
+      assert self.sleep_alert_frames == [400]
+      assert dm.always_on_sleep_filter.frames == 201
 
   def test_sleep_resets_require_a_new_episode(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
     for field, value in (('sleepProb', .5), ('phoneProb', .2), ('faceOrientation', [radians(20), 0., 0.]),
-                         ('faceProb', 0.), ('faceOrientationStd', [1., 1., 1.])):
+                         ('faceProb', 0.), ('faceOrientationStd', [1., 1., 1.]), ('faceOrientation', [])):
       with self.subTest(field=field):
         reset = make_msg(True)
         reset.leftDriverData.sleepProb = .9
         setattr(reset.leftDriverData, field, value)
-        levels, dm = self._run_seq([sleep] * 201 + [reset] + [sleep] * 261, always_false, always_false, always_false)
-        assert levels == [0] * 200 + [1] + [0] * 201 + [1] * 60 + [2]
-        assert dm.always_on_sleep_alert_2_cnt == 1
+        levels, _ = self._run_seq([sleep] * 1400 + [reset] + [sleep] * 401, always_false, always_false, always_false)
+        assert self.sleep_alert_frames == [200, 1601]
+        assert levels == [0] * 1802
 
-  def test_three_sleep_alerts_lock_out_until_restart(self):
+  def test_sleep_cooldown_without_lockout(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
-    episode = [sleep] * 261 + [msg_ATTENTIVE]
-    for count in (2, 3):
-      msgs = episode * count + [msg_ATTENTIVE] * (dm_settings._LOCKOUT_TIMES[0] + 1)
-      levels, dm = self._run_seq(msgs, always_false, always_false, always_false)
-      msg = dm.get_state_packet().driverMonitoringState
-      assert levels.count(2) == count and max(levels) == 2
-      assert dm.always_on_sleep_alert_2_cnt == count
-      assert msg.lockout == msg.lockoutUntilRestart == (count == 3)
-      assert msg.lockoutMinutesRemaining == 0
-    assert DriverMonitoring().always_on_sleep_alert_2_cnt == 0
+    for idle in (msg_ATTENTIVE, log.DriverStateV2.new_message()):
+      for gap in (1, 998, 999):
+        msgs = [sleep] * 201 + [idle] * gap + [sleep] * 1200
+        levels, dm = self._run_seq(msgs, always_false, always_false, always_false)
+        assert self.sleep_alert_frames == [200, 1400]
+    msgs = ([sleep] * 201 + [msg_ATTENTIVE]) * 2 + [msg_ATTENTIVE] * 1200
+    self._run_seq(msgs, always_false, always_false, always_false)
+    assert self.sleep_alert_frames == [200]
+    msgs = ([sleep] * 201 + [msg_ATTENTIVE] * 999) * 3
+    inactive = [False] * len(msgs)
+    levels, dm = self._run_seq(msgs, inactive, inactive, inactive)
+    assert self.sleep_alert_frames == [200, 1400, 2600]
+    assert levels == [0] * len(msgs)
+    msg = dm.get_state_packet().driverMonitoringState
+    assert not msg.lockout and not msg.alwaysOnLockout and not msg.noResponseForceDecel
+    assert msg.alert3Count == msg.noResponseCount == msg.lockoutCount == 0
 
   def test_wheeltouch_excludes_sleep_without_resetting_it(self):
     sleep = make_msg(True)
@@ -291,17 +298,21 @@ class TestMonitoring(OpenpilotTestCase):
     msgs = [msg_NO_FACE_DETECTED] * 600 + [sleep] * 400
     _, dm = self._run_seq(msgs, always_false, always_true, always_false)
     assert dm.active_policy == log.DriverMonitoringState.MonitoringPolicy.wheeltouch
-    assert dm.always_on_sleep_filter.frames == 400 and dm.always_on_sleep_alert_2_cnt == 0
+    assert dm.always_on_sleep_filter.frames == 400 and not self.sleep_alert_frames
     assert not dm.get_state_packet().driverMonitoringState.alwaysOnLockout
     levels, dm = self._run_seq(msgs + [sleep] * 2, always_false, [True] * 1000 + [False] * 2, always_false)
     assert levels[-2:] == [0, 0]
     assert dm.active_policy == log.DriverMonitoringState.MonitoringPolicy.vision
-    assert dm.always_on_sleep_filter.frames == 2 and dm.always_on_sleep_alert_2_cnt == 0
+    assert dm.always_on_sleep_filter.frames == 2 and not self.sleep_alert_frames
 
   def test_sleep_recovery_preserves_normal_dm_red(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
     levels, dm = self._run_seq([sleep] * 380 + [msg_ATTENTIVE] * 40, always_false, [True] * 419 + [False], always_false)
     assert levels[380:] == [3] * 39 + [0]
-    assert dm.always_on_sleep_filter.awareness == 1. and dm.awareness == 1.
-    assert dm.always_on_sleep_alert_2_cnt == 1 and dm.alert_3_cnt == 1
+    assert self.sleep_alert_frames == [200]
+    assert dm.always_on_sleep_filter.frames == 0 and dm.awareness == 1.
+    assert dm.alert_3_cnt == 1
+    with patch.object(AlwaysOnSleepFilter, 'update'):
+      normal_levels, _ = self._run_seq([sleep] * 380 + [msg_ATTENTIVE] * 40, always_false, [True] * 419 + [False], always_false)
+    assert levels == normal_levels

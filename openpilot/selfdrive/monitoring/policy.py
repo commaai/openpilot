@@ -41,7 +41,6 @@ class DRIVER_MONITOR_SETTINGS:
     # lockout specs
     self._MAX_ALERT_3 = 2
     self._MAX_NO_RESPONSE = 1
-    self._MAX_ALWAYS_ON_SLEEP_ALERT_2 = 3
     self._LOCKOUT_TIMES = [int(60 * n_min / DT_DMON) for n_min in [1, 5, 15, 30]]
 
     self._TIMEOUT_RECOVERY_FACTOR_MAX = 5.
@@ -89,7 +88,9 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_DATA_VAR = 3*5.5e-5
     self._WHEELPOS_MAX_COUNT = -1
 
-    self._ALWAYS_ON_SLEEP_MIN_TIME = 5.
+    self._ALWAYS_ON_SLEEP_MIN_TIME = 10.
+    self._ALWAYS_ON_SLEEP_ALERT_COOLDOWN = 60.
+    self._ALWAYS_ON_SLEEP_POSE_WINDOW = 5.
     self._ALWAYS_ON_SLEEP_PHONE_THRESH = 0.1
     self._ALWAYS_ON_SLEEP_POSE_RANGE = radians(15.)
 
@@ -115,17 +116,14 @@ class DriverBlink:
 class AlwaysOnSleepFilter:
   def __init__(self, settings):
     self.settings = settings
-    self.window_size = int(settings._ALWAYS_ON_SLEEP_MIN_TIME / DT_DMON) + 1
+    self.window_size = int(settings._ALWAYS_ON_SLEEP_POSE_WINDOW / DT_DMON) + 1
     self.pose_samples = np.empty((self.window_size, 3))
+    self.warning_cooldown = 0
     self.reset()
 
   def reset(self):
     self.frames = 0
-
-  @property
-  def awareness(self):
-    frames_since_sleep = max(self.frames - self.window_size, 0)
-    return max(1. - frames_since_sleep * DT_DMON / self.settings._VISION_POLICY_ALERT_3_TIMEOUT, -0.1)
+    self.warning = False
 
   def update(self, driver_data):
     self.pose_samples[self.frames % self.window_size] = driver_data.faceOrientation
@@ -133,6 +131,12 @@ class AlwaysOnSleepFilter:
     if driver_data.sleepProb <= self.settings._SLEEP_THRESH or driver_data.phoneProb > self.settings._ALWAYS_ON_SLEEP_PHONE_THRESH or \
        np.ptp(self.pose_samples[:min(self.frames, self.window_size)], axis=0).max() > self.settings._ALWAYS_ON_SLEEP_POSE_RANGE:
       self.frames = 0
+
+  def update_warning(self, enabled):
+    self.warning_cooldown = max(0, self.warning_cooldown - 1)
+    self.warning = enabled and self.warning_cooldown == 0 and self.frames >= int(self.settings._ALWAYS_ON_SLEEP_MIN_TIME / DT_DMON) + 1
+    if self.warning:
+      self.warning_cooldown = int(self.settings._ALWAYS_ON_SLEEP_ALERT_COOLDOWN / DT_DMON)
 
 # model output refers to center of undistorted+leveled image
 ref_undistorted_cam = DEVICE_CAMERAS[("tici", "ar0231")].cabin
@@ -182,7 +186,6 @@ class DriverMonitoring:
     self.cnt_since_alert_3 = 0
     self.no_response_timeout = int(self.settings._NO_RESPONSE_TIMEOUT / DT_DMON)
     self.no_response_cnt = 0
-    self.always_on_sleep_alert_2_cnt = 0
     self.lockout_active = Params().get_bool("DriverTooDistracted")
     self.lockout_count = Params().get("DriverLockoutCount") or 0
     self.lockout_duration = self.settings._LOCKOUT_TIMES[min(max(self.lockout_count - 1, 0), len(self.settings._LOCKOUT_TIMES) - 1)]
@@ -339,7 +342,6 @@ class DriverMonitoring:
         if self.dcam_reset_cnt > self.settings._DCAM_UNCERTAIN_RESET_COUNT:
           self.dcam_uncertain_cnt = 0
 
-    always_on_sleep_awareness_prev = self.always_on_sleep_filter.awareness if self.active_policy == MonitoringPolicy.vision else 1.
     self.is_model_uncertain = self.hi_stds >= self.settings._HI_STD_FALLBACK_TIME
     self._set_policy(MonitoringPolicy.vision if self.face_detected and not self.is_model_uncertain else MonitoringPolicy.wheeltouch)
     if self.face_detected:
@@ -356,10 +358,8 @@ class DriverMonitoring:
     else:
       self.always_on_sleep_filter.reset()
 
-    if self.active_policy == MonitoringPolicy.vision and self.always_on_sleep_filter.awareness <= self.threshold_alert_2 < always_on_sleep_awareness_prev:
-      self.always_on_sleep_alert_2_cnt = min(self.always_on_sleep_alert_2_cnt + 1, self.settings._MAX_ALWAYS_ON_SLEEP_ALERT_2)
-
   def _update_events(self, driver_engaged, op_engaged, lowspeed, wrong_gear):
+    self.always_on_sleep_filter.update_warning(self.active_policy == MonitoringPolicy.vision)
     alert_level_prev = self.alert_level
     self.alert_level = AlertLevel.none
     self.driver_interacting = driver_engaged
@@ -371,22 +371,18 @@ class DriverMonitoring:
         Params().put("DriverLockoutCount", self.lockout_count)
       self.lockout_active = True
 
-    if self.always_on_sleep_alert_2_cnt < self.settings._MAX_ALWAYS_ON_SLEEP_ALERT_2:
-      if self.lockout_active:
-        self.lockout_time_elapsed += 1
-        if self.lockout_time_elapsed > self.lockout_duration:
-          self.lockout_active = False
-          self.alert_3_cnt = 0
-          self.cnt_since_alert_3 = 0
-          self.no_response_cnt = 0
-          self.lockout_time_elapsed = 0
-    else:
-      self.lockout_active = True
+    if self.lockout_active:
+      self.lockout_time_elapsed += 1
+      if self.lockout_time_elapsed > self.lockout_duration:
+        self.lockout_active = False
+        self.alert_3_cnt = 0
+        self.cnt_since_alert_3 = 0
+        self.no_response_cnt = 0
+        self.lockout_time_elapsed = 0
 
     awareness = self._update_awareness(op_engaged, lowspeed, wrong_gear)
-    awareness_effective = min(awareness, self.always_on_sleep_filter.awareness) if self.active_policy == MonitoringPolicy.vision else awareness
 
-    if awareness_effective <= 0.:
+    if awareness <= 0.:
       # terminal alert: disengagement required
       self.alert_level = AlertLevel.three
       if alert_level_prev != AlertLevel.three:
@@ -397,9 +393,9 @@ class DriverMonitoring:
       if self.cnt_since_alert_3 == self.no_response_timeout:
         self.no_response_cnt += 1
     else:
-      if awareness_effective <= self.threshold_alert_2:
+      if awareness <= self.threshold_alert_2:
         self.alert_level = AlertLevel.two
-      elif awareness_effective <= self.threshold_alert_1:
+      elif awareness <= self.threshold_alert_1:
         self.alert_level = AlertLevel.one
 
   def _update_awareness(self, op_engaged, lowspeed, wrong_gear):
@@ -448,16 +444,13 @@ class DriverMonitoring:
 
     dm.lockout = self.lockout_active
     dm.lockoutCount = self.lockout_count
-    dm.lockoutUntilRestart = self.lockout_active and self.always_on_sleep_alert_2_cnt >= self.settings._MAX_ALWAYS_ON_SLEEP_ALERT_2
-    if self.lockout_active and not dm.lockoutUntilRestart:
+    if self.lockout_active:
       dm.lockoutMinutesRemaining = max(1, round((self.lockout_duration - self.lockout_time_elapsed) * DT_DMON / 60.))
     dm.alert3Count = self.alert_3_cnt
-    dm.alwaysOnSleepAlert2Count = self.always_on_sleep_alert_2_cnt
     dm.noResponseCount = self.no_response_cnt
     dm.noResponseForceDecel = self.alert_level == AlertLevel.three and self.cnt_since_alert_3 >= self.no_response_timeout
     dm.alwaysOn = self.always_on
-    dm.alwaysOnLockout = ((self.always_on and self.awareness <= self.threshold_alert_2) or
-                         (self.active_policy == MonitoringPolicy.vision and self.always_on_sleep_filter.awareness <= self.threshold_alert_1))
+    dm.alwaysOnLockout = self.always_on and self.awareness <= self.threshold_alert_2
     dm.alertLevel = self.alert_level
     dm.activePolicy = self.active_policy
     dm.isRHD = self.wheel_on_right
@@ -482,8 +475,8 @@ class DriverMonitoring:
     dm.visionPolicyState.pose.uncertainty = self.model_std_max
     dm.visionPolicyState.wheeltouchFallbackPercent = to_percent(self.hi_stds / self.settings._HI_STD_FALLBACK_TIME)
     dm.visionPolicyState.uncertainOffroadAlertPercent = to_percent(self.dcam_uncertain_cnt / self.settings._DCAM_UNCERTAIN_ALERT_COUNT)
+    dm.visionPolicyState.alwaysOnSleepWarning = self.always_on_sleep_filter.warning
     dm.visionPolicyState.alwaysOnSleepFrameCount = self.always_on_sleep_filter.frames
-    dm.visionPolicyState.alwaysOnSleepAwarenessPercent = to_percent(self.always_on_sleep_filter.awareness)
 
     dm.wheeltouchPolicyState.awarenessPercent = to_percent(self.last_wheeltouch_awareness if self.active_policy == MonitoringPolicy.vision else self.awareness)
     dm.wheeltouchPolicyState.awarenessStep = 0. if self.active_policy == MonitoringPolicy.vision else self.step_change
