@@ -31,8 +31,11 @@ export function p2pChip(device) {
   show();
   // its reason up front (an openpilot too old, the device offline), before anything has asked
   import("/data/live/p2p.js").then((m) => m.gate(dongle)).then(show, () => {});
+  // pages are built before they're attached: it stops listening once it has been shown and is taken away
+  let shown = false;
   const off = health.on((e) => {
-    if (!el.isConnected && e) return off();
+    if (el.isConnected) shown = true;
+    else if (shown) return off();
     if (!e || e.backend === "p2p" && e.key === dongle) show();
   });
   return el;

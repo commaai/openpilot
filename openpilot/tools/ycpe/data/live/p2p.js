@@ -39,19 +39,24 @@ function idle(dongle) {
   }, IDLE_MS);
 }
 
-// why the device can't serve peer to peer right now, or null when it can: one this account can't see, an openpilot
-// older than P2P_VERSION, one that hasn't reached athena lately (by a device record at most LISTED_MS old), or one
-// that didn't answer a read lately (health.js holds it down)
+// why the device can't serve peer to peer right now, or null when it can: one this account can't see, one that hasn't
+// reached athena lately (by a device record at most LISTED_MS old), an openpilot older than P2P_VERSION, or one that
+// didn't answer a read lately (health.js holds it down). The API's version is the one the device last uploaded with,
+// so one it says is too old is asked what it runs now (athena's getVersion): an update shows at once
 const seen = new Map();  // dongle → {at, reason: Promise}
 export function gate(dongle) {
   const held = health.skip("p2p", dongle);
   if (held) return Promise.resolve(held);
   if (!(performance.now() - seen.get(dongle)?.at < LISTED_MS)) {
     api.device.forget(dongle);
-    const reason = api.device(dongle).then((d) => !versionAtLeast(d, P2P_VERSION)
-      ? `needs openpilot ${P2P_VERSION} or newer${d.openpilot_version ? ` (it has ${d.openpilot_version})` : ""}`
-      : Date.now() / 1000 - d.last_athena_ping < ONLINE_S ? null : "the device is offline",
-    () => "this account can't see the device");
+    const reason = api.device(dongle).then(async (d) => {
+      if (!(Date.now() / 1000 - d.last_athena_ping < ONLINE_S)) return "the device is offline";
+      if (versionAtLeast(d, P2P_VERSION)) return null;
+      const running = await api.athena(dongle, "getVersion").then((v) => v?.version, () => null);
+      if (running && versionAtLeast({openpilot_version: running}, P2P_VERSION)) return null;
+      const has = running || d.openpilot_version;
+      return `needs openpilot ${P2P_VERSION} or newer${has ? ` (it has ${has})` : ""}`;
+    }, () => "this account can't see the device");
     seen.set(dongle, {at: performance.now(), reason});
   }
   return seen.get(dongle).reason.then((reason) => {
