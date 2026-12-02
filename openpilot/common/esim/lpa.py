@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import os
 import requests
+import subprocess
 import sys
 import termios
 import time
@@ -230,17 +231,15 @@ class AtClient:
       self._serial = None
 
   def _reset_modem(self) -> None:
-    try:
-      self.query("AT+CFUN=1,1")
-    except (RuntimeError, TimeoutError, termios.error, SerialException, OSError):
-      pass
     self._close_serial()
 
-    # AGNOS's modem service links the AT port again once the modem is back, and it takes the lock for that
+    # AGNOS's modem service power cycles the modem on restart, then links the AT port again and takes the lock for that
     assert self.lock_fd is not None
     fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
     deadline = time.monotonic() + MODEM_RESET_TIMEOUT_S
     try:
+      subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True)
+      # restart can return before the modem is off USB (the EG25 takes a few seconds)
       gone_by = time.monotonic() + 10
       while os.path.exists(self._device) and time.monotonic() < gone_by:
         time.sleep(0.1)
