@@ -92,11 +92,6 @@ const nav = sidebar({
   me: () => state.me,
   search: (path) => go(keepView(path)),
   onMiss: () => toast("Enter a route name, a dongle id, or a connect, useradmin or cabana URL"),
-  // the open drive's device: its panel beside the drive, as a pane; else the device page on that tab
-  openDevice: (dongle, tab) => {
-    if (ws && !ws.session && !ws.user && ws.dongle === dongle) return ws.layout.open("device", {tab});
-    go(`/${dongle}?tab=${tab}`);
-  },
   // the open drive seeks there; another opens in the tab that's open, at t
   openRoute: (name, t) => {
     if (ws && routeKey(ws.route) === name) return t !== undefined && ws.clock.seek(t);
@@ -147,7 +142,7 @@ function topBar() {
       updateTop();
     }
   });
-  // the route's menu: what it is, its links, toggles and files (its drives are the navigator's)
+  // the route's menu: what it is, its links, toggles and files (its device's drives are on the device page)
   bar.route.addEventListener("click", () => {
     if (!ws || ws.session) return;
     popover(bar.route, (close) => routeMenu(ws.ctx(), {

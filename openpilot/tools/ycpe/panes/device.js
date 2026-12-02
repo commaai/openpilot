@@ -1,5 +1,5 @@
-// the device pane: the route's device as an inspector beside it, with the device page's tabs (its drives, preserved
-// drives, uploads, users, boot and crash logs, settings). The navigator's device links open it on a tab (show).
+// the device pane: the route's device as an inspector beside it, with the device page's tabs (its drives,
+// uploads, users, boot and crash logs, settings); show(state) puts it on a tab.
 import {deviceRecord} from "/devices.js";
 import {h, fmt} from "/dom.js";
 import {onlineMark} from "/app.js";

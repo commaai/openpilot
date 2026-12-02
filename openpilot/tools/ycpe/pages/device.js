@@ -1,7 +1,6 @@
-// the device page: header with location map, then tabs for uploads, users, logs and settings; its drives are the
-// navigator's (nav.js), whose rows' strips and preserved tags come from here. In user mode it's connect's dashboard: the
-// map, the device's name and buttons, its totals and the drives as cards
-import {api, auth, memo, versionAtLeast} from "../api.js";
+// the device page: header with location map, then tabs for its drives, uploads, users, logs and settings. In user mode
+// it's connect's dashboard: the map, the device's name and buttons, its totals and the drives as cards
+import {api, auth, engagedFraction, memo, utcTimes, versionAtLeast} from "../api.js";
 import {h, fmt, isMetric} from "../dom.js";
 import {icon} from "../icons.js";
 import {go, isOnline, link, onlineMark} from "../app.js";
@@ -18,6 +17,7 @@ import {settingsSection} from "./settings.js";
 import {cnModal, cnTip, modeIcon} from "./cnui.js";
 import {userMode} from "./connect/mode.js";
 import {cnIcon, drawPinCar} from "./connect/icons.js";
+import {routePath} from "./omnibox.js";
 
 const DAY = 86400000, HOUR = 3600000, LIMIT = 50;
 const READY_MS = 600;  // the longest a device page waits for its map, stats and drives before it's shown
@@ -159,7 +159,7 @@ export const isoDay = (t) => { const d = new Date(t); return `${d.getFullYear()}
 // connect's DriveList, user mode's: its totals and Filter over the cards, the drives of the last year unless filtered
 // (connect's filter: days within the last year), newest first, LIMIT at a time: each page is the drives that started
 // before the last one's oldest, and the next loads as the end of the list scrolls near. Then connect's word on what's
-// left. Developer mode's drives are the navigator's (nav.js)
+// left. Developer mode's are driveList's
 function drivesSection(device) {
   const dongleId = device.dongle_id;
   const body = h("div", {class: "cn-drives"});
@@ -227,6 +227,134 @@ function drivesSection(device) {
   return Object.assign(h("div", {class: "cn-drivelist"},
     h("div", {class: "cn-drivelist-head"}, device.shared ? h("div") : cnStats(dongleId), filter),
     body, foot, h("div", {class: "cn-empty"}, status)), {ready});
+}
+
+// developer mode's drives: newest first, LIMIT at a time (the next as the end of the list nears), under a filter of their
+// days or only the preserved ones, a row each.
+// Options, for the navigator's: compact (a narrow list), browse (false: a device that isn't the
+// account's, whose drives can't be listed: only the ones shown), onOpen(name) (a drive's row opens it), observer (the
+// list's scroller's nearObserver)
+const WHEN = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
+export function driveList(device, {compact = false, browse = true, onOpen = null, observer} = {}) {
+  const dongleId = device.dongle_id;
+  const rows = h("div", {class: `drive-rows${compact ? " compact" : ""}`});
+  const note = h("p", {class: "muted small drive-note"});
+  const more = h("button", {class: "drive-more", hidden: true, onclick: () => load()}, "older drives…");
+  const which = driveFilter(() => restart());
+  const near = new IntersectionObserver(([e]) => { if (e.isIntersecting && !more.hidden && !loading) load(); }, {rootMargin: "400px 0px"});
+  near.observe(more);
+  const seen = new Map();  // route name → its row
+  const firstEnd = () => which.until() ?? firstPageEnd();
+  let end = firstEnd(), gen = 0, loading = null, current = null, q = "";
+  // the first page shares prefetchDevice's cache key
+  const page = () => which.preserved()
+    ? api.preservedRoutes(dongleId).then((routes) => routes.map((r) => utcTimes({...r, is_preserved: true})))
+    : api.routes(dongleId, which.since(), end, LIMIT);
+  // a drive's row, in its place by when it started (newest first)
+  function add(r) {
+    if (seen.has(r.fullname)) return seen.get(r.fullname);
+    const row = driveRow(r, {onOpen, observer});
+    seen.set(r.fullname, row);
+    const after = [...rows.children].find((el) => el.start < row.start);
+    rows.insertBefore(row, after ?? null);
+    row.hidden = !matches(row);
+    return row;
+  }
+  async function load() {
+    if (!browse) return;
+    const g = gen;
+    more.disabled = true;
+    note.textContent = seen.size ? "" : "Loading…";
+    loading = page().then((routes) => {
+      if (g !== gen) return;
+      for (const r of routes) {
+        api.route.prime(r, r.fullname);
+        add(r);
+      }
+      if (routes.length) end = Math.min(...routes.map((r) => r.start_time_utc_millis));
+      more.hidden = which.preserved() || routes.length < LIMIT;
+      note.textContent = seen.size ? "" : which.preserved() ? "No preserved drives." : "No drives in this range.";
+    }, (e) => { if (g === gen) note.textContent = `Couldn't load drives: ${e.message}`; });
+    await loading;
+    loading = null;
+    more.disabled = false;
+    mark();
+    // observed afresh, it says whether the end is still near
+    near.unobserve(more);
+    near.observe(more);
+  }
+  function restart() {
+    gen++;
+    seen.clear();
+    rows.replaceChildren();
+    more.hidden = true;
+    end = firstEnd();
+    load();
+  }
+  function mark() {
+    for (const row of seen.values()) row.classList.toggle("on", row.dataset.route === current);
+  }
+  const matches = (row) => !q || row.dataset.text.includes(q);
+  const ready = load();
+  if (!browse) note.textContent = "Not one of this account's devices: only the drive that's open.";
+  return Object.assign(h("div", {class: "drive-list"}, h("div", {class: "drive-bar"}, browse && which.el), rows, note, more), {
+    ready,
+    // the open drive (a route record, or null) marked, joining the list if it isn't in it yet
+    show(route) {
+      current = route?.fullname ?? null;
+      if (route?.start_time_utc_millis) add(route);
+      mark();
+      if (current) seen.get(current)?.scrollIntoView({block: "nearest"});
+    },
+    // the rows whose text has q
+    filter(text) {
+      q = text.trim().toLowerCase();
+      for (const row of seen.values()) row.hidden = !matches(row);
+    },
+  });
+}
+
+// a drive: when, how long, how far and how much engaged, from where to where, its strip (filled as it nears the view),
+// on which openpilot (and whether it's preserved); its tooltip has the rest.
+// onOpen(name), observer: driveList's
+function driveRow(r, {onOpen, observer}) {
+  const name = r.fullname, start = r.start_time_utc_millis, path = routePath(name);
+  const engaged = h("span"), places = h("span", {class: "drive-places"}), tag = h("span", {"data-preserve": name});
+  markPreserved(tag, isPreserved(r));
+  const s = driveStrip(r, (spans) => { engaged.textContent = ` · ${Math.round(100 * engagedFraction(spans, duration(r)))}%`; }, (from, to) => {
+    if (!from && !to) return;
+    places.textContent = `${placeName(from)} → ${placeName(to)}`;
+    row.dataset.text += ` ${places.textContent.toLowerCase()}`;
+  }, false, observer);
+  const about = [name, r.platform, r.git_remote && `${r.git_remote} ${r.git_branch || ""}`, r.maxqlog != null && `${r.maxqlog + 1} segments`];
+  const row = h("a", {class: "drive-row", href: path, onclick: link(path, onOpen && (() => onOpen(name))), onpointerenter: prefetchDrive,
+    title: about.filter(Boolean).join("\n"), "data-route": name, "data-text": `${WHEN.format(start)} ${name} ${r.platform || ""} ${r.version || ""}`.toLowerCase()},
+    h("span", {class: "drive-when"}, WHEN.format(start)),
+    h("span", {class: "drive-nums"}, `${fmt.minutes(duration(r))} · ${fmt.distance(r.distance ?? 0)}`, engaged),
+    places, h("span", {class: "drive-version"}, tag, r.version), s);
+  return Object.assign(row, {start});
+}
+const placeName = (loc) => loc?.place || loc?.details || "?";
+
+// the drive list's filter: the days from and to, or only the preserved drives. onChange() as it changes
+function driveFilter(onChange) {
+  const today = isoDay(Date.now());
+  const from = h("input", {type: "date", class: "field", max: today, "aria-label": "From", onchange: () => { to.min = from.value; changed(); }});
+  const to = h("input", {type: "date", class: "field", max: today, "aria-label": "To", onchange: () => changed()});
+  const preserved = h("input", {type: "checkbox", onchange: () => changed()});
+  const clear = h("button", {class: "icon-btn", title: "All drives", "aria-label": "Show all drives", hidden: true, onclick: () => {
+    from.value = to.value = to.min = "";
+    preserved.checked = false;
+    changed();
+  }}, icon("close", 12));
+  const el = h("div", {class: "drive-filter", role: "group", "aria-label": "Filter"}, icon("filter", 14), h("label", {}, "from", from), h("label", {}, "to", to),
+    h("label", {}, preserved, "preserved"), clear);
+  function changed() {
+    clear.hidden = !from.value && !to.value && !preserved.checked;
+    onChange();
+  }
+  const day = (input, last) => input.value ? new Date(`${input.value}T${last ? "23:59:59.999" : "00:00"}`).getTime() : undefined;
+  return {el, since: () => day(from), until: () => day(to, true), preserved: () => preserved.checked};
 }
 
 // connect's: from the start of the hour after this one, back a year
@@ -370,17 +498,17 @@ const snapshot = (jpeg, interior) => jpeg ? h("img", {src: `data:image/jpeg;base
   : h("div", {class: "snapshot-missing"}, h("b", {}, interior ? "Interior snapshot not available" : "Snapshot not available"),
     interior && h("p", {}, "Enable “Record and Upload Driver Camera” on your device for interior camera snapshots"));
 
-// the device's tabs: its uploads, users, boot and crash logs and settings (its drives are the navigator's), and in user
-// mode first its drives, all connect's dashboard shows. The device page shows them under its head; the device pane
+// the device's tabs: its drives (user mode's as connect's cards, all connect's dashboard shows), uploads, users, boot
+// and crash logs and settings. The device page shows them under its head; the device pane
 // (panes/device.js) beside a route. onSelect(key) is told of each tab shown; a key that names none is the first
-export const DEVICE_TABS = {uploads: "Uploads", users: "Users", logs: "Logs", settings: "Settings"};
+export const DEVICE_TABS = {drives: "Drives", uploads: "Uploads", users: "Users", logs: "Logs", settings: "Settings"};
 
 export function deviceTabs(device, onSelect = () => {}) {
   const dongleId = device.dongle_id, user = userMode();
   // the account lost the device (unpaired, or access removed)
   const forget = () => deviceLeft(dongleId);
   const sections = {
-    ...user && {drives: () => drivesSection(device)},
+    drives: () => user ? drivesSection(device) : driveList(device),
     uploads: () => deviceUploads(device),
     users: () => usersSection(device, forget),
     logs: () => h("div", {}, logsSection(dongleId, "boot"), logsSection(dongleId, "crash")),
@@ -407,7 +535,7 @@ export function deviceTabs(device, onSelect = () => {}) {
     onSelect(key);
   };
   bar.append(...Object.keys(sections).map((key) => h("button", {class: "tab", role: "tab", id: `${id}-${key}`,
-    "aria-controls": id, "data-tab": key, onclick: () => select(key)}, DEVICE_TABS[key] ?? "Drives")));
+    "aria-controls": id, "data-tab": key, onclick: () => select(key)}, DEVICE_TABS[key])));
   return {bar, body, select, first};
 }
 let tabsMade = 0;
