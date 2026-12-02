@@ -442,6 +442,7 @@ class MiciOffroadAlerts(NavScroller):
   def _render(self, rect: rl.Rectangle):
     """Render the alerts scroller or empty state."""
     if self.active_alerts() == 0:
+      self._scroller.scroll_panel.set_offset(0.0)
       self._empty_label.render(rect)
     else:
       self._scroller.render(rect)
