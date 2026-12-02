@@ -95,7 +95,7 @@ input[type=color]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 .dot.online { background: #2ea44f; box-shadow: none; }
 #app { display: flex; flex-direction: column; height: 100%; }
 .frame { flex: 1; min-height: 0; display: flex; position: relative; }
-#main { flex: 1; min-width: 0; overflow: auto; }
+#main { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; }  /* a page that comes to scroll (a long tab) doesn't move sideways */
 body.in-ws #main { overflow: hidden; }
 
 /* the navigator (nav.js): developer mode's sidebar; on a phone it slides over the page */
