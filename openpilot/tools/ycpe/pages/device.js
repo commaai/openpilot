@@ -650,7 +650,19 @@ export async function devicePage(dongleId) {
   const snapshots = h("div", {class: "snapshot", hidden: true});
   if (user) return keepPage(dongleId, keep, select, map, h("div", {class: "cn-dash"}, map, deviceInfo(device, snapshots), snapshots, body));
   const actions = h("span", {class: "device-actions"}, battery(device), snapshotButton(device, snapshots));
-  import("../panes/clips.js").then(({deviceClips}) => actions.prepend(deviceClips(device)));  // loaded after the page
+  // what can be done with it, between what it is and its tabs: stream it live, cut clips (once it says it can)
+  const live = `/${dongleId}/live`;
+  const buttons = h("div", {class: "device-buttons"},
+    h("a", {class: `button small${online ? "" : " disabled"}`, href: live, onclick: online ? link(live) : (e) => e.preventDefault(),
+      "aria-disabled": String(!online), title: online ? "Stream its cameras and messages" : "Device offline"}, icon("play", 14), "Live"));
+  import("../panes/clips.js").then(({deviceClips}) => {  // loaded after the page
+    const b = deviceClips(device);
+    b.classList.replace("icon-btn", "button");
+    b.classList.add("small");
+    b.removeAttribute("title");
+    b.append("Clips");
+    buttons.append(b);
+  });
   const el = h("div", {class: "page device-page"},
     h("div", {class: "device-head"},
       h("div", {class: "device-info"},
@@ -660,9 +672,9 @@ export async function devicePage(dongleId) {
           h("span", {class: "mono"}, dongleId),
           device.device_type && h("span", {}, fmt.deviceType(device.device_type)),
           device.openpilot_version && h("span", {}, `openpilot ${device.openpilot_version}`),
-          onlineMark(device, "seen"),
-          online && h("a", {href: `/${dongleId}/live`, onclick: link(`/${dongleId}/live`), title: "Stream its cameras and messages"}, "live")),
-        stats(dongleId)),
+          onlineMark(device, "seen")),
+        stats(dongleId),
+        buttons),
       map),
     snapshots, bar, body);
   return keepPage(dongleId, keep, select, map, el);

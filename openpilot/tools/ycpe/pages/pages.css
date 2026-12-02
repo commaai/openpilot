@@ -103,12 +103,17 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
 /* device page */
 .device-head { display: flex; gap: 16px; align-items: stretch; margin-bottom: 8px; }
 .device-info { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 1fr; align-content: center; gap: 4px 10px; }
-.device-info > :is(.kv, .stats) { grid-column: 1 / -1; }
+.device-info > :is(.kv, .stats, .device-buttons) { grid-column: 1 / -1; }
+/* as far under the stats as the tabs are under them: the row gap and this, against the head's margin and the tabs' */
+.device-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.device-buttons .button { display: inline-flex; align-items: center; gap: 5px; color: inherit; font: inherit; }
+.device-buttons .button.disabled { opacity: .5; cursor: default; pointer-events: none; }
 .device-info > h2 { min-width: 0; }
 .device-actions { display: flex; align-items: center; gap: 4px; }
 .device-info h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 18px; }
 .kv { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); }
-.device-map { width: 400px; height: 150px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg); }
+/* the map as tall as the details beside it */
+.device-map { width: 400px; min-height: 110px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg); }
 .page-tabs { display: flex; gap: 2px; margin: 4px 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .page-tabs .tab { flex-shrink: 0; height: 28px; margin-bottom: -1px; }
 .stats { min-height: 1lh; }  /* its line is there before the numbers, so nothing under it moves */
