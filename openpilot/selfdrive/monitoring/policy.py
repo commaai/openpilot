@@ -88,6 +88,7 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_DATA_VAR = 3*5.5e-5
     self._WHEELPOS_MAX_COUNT = -1
 
+    self._ALWAYS_ON_SLEEP_MAX_WARNINGS = 3
     self._ALWAYS_ON_SLEEP_MIN_TIME = 10.
     self._ALWAYS_ON_SLEEP_ALERT_COOLDOWN = 60.
     self._ALWAYS_ON_SLEEP_POSE_WINDOW = 5.
@@ -119,6 +120,7 @@ class AlwaysOnSleepFilter:
     self.window_size = int(settings._ALWAYS_ON_SLEEP_POSE_WINDOW / DT_DMON) + 1
     self.pose_samples = np.empty((self.window_size, 3))
     self.warning_cooldown = 0
+    self.warning_count = 0
     self.reset()
 
   def reset(self):
@@ -134,8 +136,10 @@ class AlwaysOnSleepFilter:
 
   def update_warning(self, enabled):
     self.warning_cooldown = max(0, self.warning_cooldown - 1)
-    self.warning = enabled and self.warning_cooldown == 0 and self.frames >= int(self.settings._ALWAYS_ON_SLEEP_MIN_TIME / DT_DMON) + 1
+    self.warning = enabled and self.warning_count < self.settings._ALWAYS_ON_SLEEP_MAX_WARNINGS and self.warning_cooldown == 0 and \
+                   self.frames >= int(self.settings._ALWAYS_ON_SLEEP_MIN_TIME / DT_DMON) + 1
     if self.warning:
+      self.warning_count += 1
       self.warning_cooldown = int(self.settings._ALWAYS_ON_SLEEP_ALERT_COOLDOWN / DT_DMON)
 
 # model output refers to center of undistorted+leveled image

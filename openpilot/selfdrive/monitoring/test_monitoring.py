@@ -285,14 +285,17 @@ class TestMonitoring(OpenpilotTestCase):
     msgs = ([sleep] * 201 + [msg_ATTENTIVE]) * 2 + [msg_ATTENTIVE] * 1200
     self._run_seq(msgs, always_false, always_false, always_false)
     assert self.sleep_alert_frames == [200]
-    msgs = ([sleep] * 201 + [msg_ATTENTIVE] * 999) * 3
+    msgs = ([sleep] * 201 + [msg_ATTENTIVE] * 999) * 5
     inactive = [False] * len(msgs)
     levels, dm = self._run_seq(msgs, inactive, inactive, inactive)
     assert self.sleep_alert_frames == [200, 1400, 2600]
+    assert dm.always_on_sleep_filter.warning_count == 3
     assert levels == [0] * len(msgs)
     msg = dm.get_state_packet().driverMonitoringState
     assert not msg.lockout and not msg.alwaysOnLockout and not msg.noResponseForceDecel
     assert msg.alert3Count == msg.noResponseCount == msg.lockoutCount == 0
+    _, dm = self._run_seq([sleep] * 201, inactive, inactive, inactive)
+    assert self.sleep_alert_frames == [200] and dm.always_on_sleep_filter.warning_count == 1
 
   def test_wheeltouch_excludes_sleep_without_resetting_it(self):
     sleep = make_msg(True)
