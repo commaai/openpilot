@@ -323,18 +323,16 @@ class TrainingGuideMaxSpeed(NavScroller):
 
 
 class TrainingGuide(NavWidget):
-  def __init__(self, completed_callback: Callable[[], None]):
+  def __init__(self, completed_callback: Callable[[], None], skip_dm: bool = False):
     super().__init__()
 
-    self._steps = [
-      TrainingGuideAttentionNotice(continue_callback=lambda: gui_app.push_widget(self._steps[1])),
-      TrainingGuideEngage(continue_callback=lambda: gui_app.push_widget(self._steps[2])),
-      TrainingGuideMaxSpeed(continue_callback=lambda: gui_app.push_widget(self._steps[3])),
-      TrainingGuideLaneChange(continue_callback=lambda: gui_app.push_widget(self._steps[4])),
-      TrainingGuidePreDMTutorial(continue_callback=lambda: gui_app.push_widget(self._steps[5])),
-      TrainingGuideDMTutorial(continue_callback=lambda: gui_app.push_widget(self._steps[6])),
-      TrainingGuideRecordFront(continue_callback=completed_callback),
-    ]
+    def next_step(i: int) -> Callable[[], None]:
+      return lambda: gui_app.push_widget(self._steps[i]) if i < len(self._steps) else completed_callback()
+
+    steps = [TrainingGuideAttentionNotice, TrainingGuideEngage, TrainingGuideMaxSpeed, TrainingGuideLaneChange]
+    if not skip_dm:
+      steps += [TrainingGuidePreDMTutorial, TrainingGuideDMTutorial, TrainingGuideRecordFront]
+    self._steps: list[Widget] = [step(continue_callback=next_step(i + 1)) for i, step in enumerate(steps)]
 
     self._child(self._steps[0])
     self._steps[0].set_enabled(lambda: self.enabled and not self.is_dismissing)  # for nav stack
@@ -386,7 +384,9 @@ class OnboardingWindow(Widget):
     # Windows
     self._terms = TermsPage(on_accept=self._on_terms_accepted, on_decline=self._on_uninstall)
     self._terms.set_enabled(lambda: self.enabled)  # for nav stack
-    self._training_guide = TrainingGuide(completed_callback=self._on_completed_training)
+    # the driver monitoring setup didn't change, so skip it if any previous version of the guide was completed
+    skip_dm = ui_state.params.get("CompletedTrainingVersion") not in (None, "0")
+    self._training_guide = TrainingGuide(completed_callback=self._on_completed_training, skip_dm=skip_dm)
     self._training_guide.set_enabled(lambda: self.enabled)  # for nav stack
 
     # skip terms if they're already accepted, e.g. when only the training guide was updated
