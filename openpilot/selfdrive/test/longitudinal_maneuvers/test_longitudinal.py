@@ -185,6 +185,8 @@ def create_stopped_adv_maneuvers(kwargs):
 
 
 def create_hard_braking_adv_maneuvers(kwargs):
+  cases = [(v0, d0, decel) for v0, d0 in ((10., 20.), (20., 35.), (30., 50.)) for decel in (2., 3., 3.5)]
+  cases.append((30., 80., 5.))
   return [
     Maneuver(
       f"steady following ({v0:g}m/s) then lead brakes hard (-{decel:g}m/s^2), "
@@ -201,8 +203,7 @@ def create_hard_braking_adv_maneuvers(kwargs):
       only_radar=model_a is None,
       **kwargs,
     )
-    for v0, d0 in ((10., 20.), (20., 35.), (30., 50.))
-    for decel in (2., 3., 3.5)
+    for v0, d0, decel in cases
     for model_a in (None, 0., 2.)
   ]
 
