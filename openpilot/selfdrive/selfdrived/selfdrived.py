@@ -126,7 +126,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+    self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.recalibrating_seen = False
     self.startup_cruise_checked = False
     self.dm_lockout_set = False
@@ -582,7 +582,9 @@ class SelfdriveD:
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      if personality != self._personality_param:
+        self.personality = self._personality_param = personality
       time.sleep(0.1)
 
   def run(self):
