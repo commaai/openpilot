@@ -43,30 +43,26 @@ function launch {
   # 2. The FINALIZED consistent file has to exist, indicating there's an update
   #    that completed successfully and synced to disk.
 
-  if [ -f "${DIR}/.overlay_init" ]; then
-    find "${DIR}/.git" -newer "${DIR}/.overlay_init" | grep -q '.' 2> /dev/null
-    if [ $? -eq 0 ]; then
+  # The Git repo is only walked when there's an update to install.
+  if [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ] && [ -f "${DIR}/.overlay_init" ]; then
+    if find "${DIR}/.git" -newer "${DIR}/.overlay_init" | grep -q '.' 2> /dev/null; then
       echo "${DIR} has been modified, skipping overlay update installation"
+    elif [ ! -d /data/safe_staging/old_openpilot ]; then
+      echo "Valid overlay update found, installing"
+      LAUNCHER_LOCATION="${BASH_SOURCE[0]}"
+
+      mv "$DIR" /data/safe_staging/old_openpilot
+      mv "${STAGING_ROOT}/finalized" "$DIR"
+      cd "$DIR"
+      # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours
+      [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot
+
+      echo "Restarting launch script ${LAUNCHER_LOCATION}"
+      unset AGNOS_VERSION
+      exec "${LAUNCHER_LOCATION}"
     else
-      if [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ]; then
-        if [ ! -d /data/safe_staging/old_openpilot ]; then
-          echo "Valid overlay update found, installing"
-          LAUNCHER_LOCATION="${BASH_SOURCE[0]}"
-
-          mv "$DIR" /data/safe_staging/old_openpilot
-          mv "${STAGING_ROOT}/finalized" "$DIR"
-          cd "$DIR"
-          # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours
-          [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot
-
-          echo "Restarting launch script ${LAUNCHER_LOCATION}"
-          unset AGNOS_VERSION
-          exec "${LAUNCHER_LOCATION}"
-        else
-          echo "openpilot backup found, not updating"
-          # TODO: restore backup? This means the updater didn't start after swapping
-        fi
-      fi
+      echo "openpilot backup found, not updating"
+      # TODO: restore backup? This means the updater didn't start after swapping
     fi
   fi
 
