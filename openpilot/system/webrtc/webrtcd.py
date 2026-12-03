@@ -62,8 +62,6 @@ class StreamSession:
       track = LiveStreamVideoStreamTrack(camera, self.video_enabled)
       self.video_tracks.append(track)
       builder.add_video_stream(camera, track)
-    self.stream = builder.stream()
-    self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
 
     # start proxies
     self.raw = body.raw
@@ -80,6 +78,15 @@ class StreamSession:
     self.background_tasks: list[asyncio.Task] = []
     self._cleanup_lock = asyncio.Lock()
     self._cleanup_done = False
+
+    # the PeerConnection last, once nothing else can fail: a session that fails here never reaches stop(), so nothing
+    # would close it, and it would keep libdatachannel's native resources alive
+    self.stream = builder.stream()
+    try:
+      self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
+    except BaseException:
+      self.stream.peer_connection.close()
+      raise
 
     # logger
     self.logger = logging.getLogger("webrtcd")
