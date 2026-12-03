@@ -5,6 +5,7 @@ import {AnnexB, HEVC} from "./annexb.js";
 import {openBackend} from "./backends.js";
 import {SEGMENT_FRAMES} from "./frames.js";
 import * as opfs from "../opfs.js";
+import {httpError, describeError} from "../errors.js";
 
 const GAP = 40;   // decode forward through at most this many unwanted frames instead of restarting at a keyframe
 const MEMORY = 120e6;  // bytes of segment files held in memory, nearest the playhead first
@@ -46,9 +47,9 @@ onmessage = async ({data}) => {
 
 // a segment's state for the page, at most once per percent of a download
 const states = [];
-function state(n, s, loaded = 0, total = 0) {
-  const tag = `${s} ${total && Math.floor(100 * loaded / total)}`;
-  if (states[n] !== tag) postMessage({seg: n, state: s, loaded, total});
+function state(n, s, loaded = 0, total = 0, text = null) {
+  const tag = `${s} ${total && Math.floor(100 * loaded / total)} ${text}`;
+  if (states[n] !== tag) postMessage({seg: n, state: s, loaded, total, text});
   states[n] = tag;
 }
 
@@ -120,7 +121,7 @@ async function load(s) {
     } else {
       fetching.add(s.n);
       const resp = await fetch(urls[s.n], {signal: s.abort.signal});
-      if (!resp.ok) throw new Error(`${resp.status}`);
+      if (!resp.ok) throw await httpError(resp);
       s.total = +resp.headers.get("content-length") || 0;  // none while the file is still being written
       s.data = new Uint8Array(s.total || 64 << 20);
       trim();
@@ -142,11 +143,12 @@ async function load(s) {
     s.au.scan(s.data, s.length, true);
     s.done = true;
     if (segs.get(s.n) === s) state(s.n, "ready");
-  } catch {
+  } catch (e) {
     fetching.delete(s.n);
     if (s.abort.signal.aborted) return;
     s.failed = true;
-    state(s.n, "error");
+    console.warn(`video: segment ${s.n} failed: ${describeError(e)}`, {url: urls[s.n], cacheKey: keys[s.n], error: e});
+    state(s.n, "error", 0, 0, describeError(e));
   }
   pump();
 }
@@ -174,7 +176,7 @@ async function prefetch(n) {
   state(n, "queued");
   try {
     const resp = await fetch(urls[n]);
-    if (!resp.ok) throw new Error(`${resp.status}`);
+    if (!resp.ok) throw await httpError(resp);
     const total = +resp.headers.get("content-length");
     const parts = [];
     let loaded = 0;
@@ -186,8 +188,9 @@ async function prefetch(n) {
     }
     await save(n, await new Blob(parts).bytes());
     if (!segs.has(n)) state(n, disk.has(n) ? "disk" : "idle");
-  } catch {
-    state(n, "error");
+  } catch (e) {
+    console.warn(`video: prefetching segment ${n} failed: ${describeError(e)}`, {url: urls[n], cacheKey: keys[n], error: e});
+    state(n, "error", 0, 0, `prefetch: ${describeError(e)}`);
   }
   fetching.delete(n);
   pump();

@@ -4,6 +4,7 @@ import {initCodec, withDecompressed} from "../codec/codec.js";
 import {Reader, compact, pattern} from "./capnp.js";
 import {migrate, withKeep} from "./migrate.js";
 import * as opfs from "./opfs.js";
+import {httpError, describeError} from "./errors.js";
 import {pack} from "./pack.js";
 import {decode, index, messageAt} from "./message.js";
 import {CanFrames} from "./can.js";
@@ -26,7 +27,7 @@ async function download(url, progress, signal, head = null) {
   for (let attempt = 1; ; attempt++) {
     try {
       const resp = await fetch(url, {signal, headers: loaded ? {range: `bytes=${loaded}-`} : {}});
-      if (!resp.ok) throw Object.assign(new Error(`HTTP ${resp.status}`), {transient: resp.status >= 500 || resp.status === 429});
+      if (!resp.ok) throw await httpError(resp);
       if (resp.status !== 206) chunks.length = loaded = 0;  // the whole file after all
       const total = loaded + (+resp.headers.get("content-length") || 0), reader = resp.body.getReader();
       let last = 0;
@@ -42,8 +43,9 @@ async function download(url, progress, signal, head = null) {
     } catch (e) {
       if (signal?.aborted) throw {partial: concat(chunks).buffer};
       // fetch() rejects with a TypeError on network failures (ERR_NETWORK_CHANGED, resets, ...)
-      if (!(e.transient ?? e instanceof TypeError) || attempt > RETRIES) throw e;
-      progress({retry: attempt, of: RETRIES, error: e.message});
+      if (!(e.transient ?? e instanceof TypeError)) throw new Error(describeError(e));
+      if (attempt > RETRIES) throw new Error(`${describeError(e)} (gave up after ${RETRIES} retries)`);
+      progress({retry: attempt, of: RETRIES, error: describeError(e)});
       await sleep(500 * 2 ** (attempt - 1));
     }
   }
@@ -202,7 +204,7 @@ onmessage = async ({data: {id, op, key, url, buf, opts, ...rest}}) => {
       // a cached log that doesn't parse is dropped, so a retry downloads it again
       const r = await parse(buf, opts).catch(async (e) => {
         if (key) await opfs.remove(key);
-        throw e;
+        throw new Error(`couldn't parse it: ${describeError(e).replace(/^decompress failed \(-\d+\)$/, "truncated or corrupt log")}`);
       });
       postMessage({id, ...r}, [...r.bufs, r.recs.buffer, ...r.canBufs]);
     }

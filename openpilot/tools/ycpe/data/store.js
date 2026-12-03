@@ -189,6 +189,7 @@ export class Store {
     if (this.disposed) return;
     seg.status = "error";
     seg.error = String(e?.message ?? e).replace(/^decompress failed \(-\d+\)$/, "truncated or corrupt log");  // zstd's error codes
+    console.warn(`logs: segment ${seg.real ?? seg.n} failed: ${seg.error}`, {source: seg.source, url: seg.url, cacheKey: seg.key, error: e});
     seg.retry = 0;
     seg.loading = null;
     this.publish(seg);

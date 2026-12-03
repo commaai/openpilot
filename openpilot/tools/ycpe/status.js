@@ -186,7 +186,8 @@ export function loadSection() {
         n.error && `${n.error} failed`, k.rate && `${fmtBytes(k.rate)}/s`, k.memory && `mem ${fmtBytes(k.memory)}`, k.disk && `disk ${fmtBytes(k.disk)}`,
         k.buffering && `waiting on ${k.buffering.text}`];
       info.textContent = ` ${n.total} segments · ${bits.filter(Boolean).join(" · ")}`;
-      const failed = k.segs.flatMap((s) => s.state === "error" ? [`segment ${s.label}: ${s.text || "failed"}`] : []).join("\n");
+      const failed = k.segs.flatMap((s) => s.state === "error" ? [`segment ${s.label}${s.source ? ` (from ${s.source})` : ""}: ${s.text || "failed, no reason given"}`] : []).join("\n")
+        + (n.error ? "\nmore details (URLs, the full error) in the browser console" : "");
       if (errors.textContent !== failed) errors.textContent = failed;
       const c = fitCanvas(canvas, width, 10);
       c.clearRect(0, 0, width, 10);

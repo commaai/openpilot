@@ -8,6 +8,7 @@ import {icon} from "/icons.js";
 import {status} from "/status.js";
 import {CAMERA_NAMES, SOURCES, routeCameraFiles, routeCameras} from "/data/sources.js";
 import {FPS, SEGMENT_FRAMES, cameraTime, frameAt} from "/data/video/frames.js";
+import {HTTP_HINTS} from "/data/errors.js";
 import {frameRenderer} from "/data/video/gl.js";
 import {liveVideo} from "/panes/live.js";
 import {userMode} from "/pages/connect/mode.js";
@@ -33,6 +34,13 @@ const NO_AUDIO = "Enable audio recording through the \"Record and Upload Microph
 const MUTED = "ycpe_muted";
 // connect's words for a video that isn't there (user mode)
 const NOT_UPLOADED = "This video segment has not uploaded yet or has been deleted.", UNABLE = "Unable to load video";
+
+// why hls.js gave up on a fragment, for the status panel: the HTTP answer, else its own detail ("fragLoadTimeOut")
+function hlsReason(data) {
+  const code = data.response?.code, detail = data.details?.replace(/([A-Z])/g, " $1").toLowerCase();
+  const why = code ? `HTTP ${code}${HTTP_HINTS[code] ? ` · ${HTTP_HINTS[code]}` : ""}` : code === 0 ? "network error (offline, blocked, or the connection dropped)" : data.error?.message;
+  return [why, detail].filter(Boolean).join(" · ") || "failed";
+}
 
 // the qcamera's sound (the device's microphone, when it records it): muted until unmuted, as connect starts, and the
 // choice is kept. Chrome won't start sound before the page's first click or key, so until then it plays muted
@@ -230,7 +238,7 @@ function qcamera(ctx, pane, {wait, absent}) {
       for (let i = 0; i < r.length; i++) have += Math.max(0, Math.min(b, r.end(i)) - Math.max(a, r.start(i)));
       seconds += have;
       lanes.seg(n, files && !files[n] ? "missing" : have >= 0.98 * (b - a) ? "ready" : failed?.n === n ? "error" : loading.has(n) ? "loading" : "idle",
-        {source: files?.[n]?.source});
+        {source: files?.[n]?.source, text: failed?.n === n ? failed.text : null});
     }
     lanes.bytes({memory: seconds * QCAMERA_BYTES_PER_S});
   };
@@ -282,7 +290,8 @@ function qcamera(ctx, pane, {wait, absent}) {
       const {retryCount, retryConfig} = data.errorAction || {}, missing = data.response?.code === 404;
       if (!data.fatal && !(data.frag && retryConfig && retryCount >= retryConfig.maxNumRetry) && !(userMode() && missing)) return;  // hls.js retries
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) return hls.recoverMediaError();
-      failed = {n: data.frag?.sn ?? Math.floor(video.currentTime / SEGMENT), t: ctx.clock.t, missing};
+      failed = {n: data.frag?.sn ?? Math.floor(video.currentTime / SEGMENT), t: ctx.clock.t, missing, text: hlsReason(data)};
+      console.warn(`qcamera: segment ${failed.n} failed: ${failed.text}`, {url: data.frag?.url ?? data.url, source: files?.[failed.n]?.source, hls: data});
       loading.clear();
       update();
       ctx.perf.invalidate(pane);
@@ -396,7 +405,7 @@ function fullres(ctx, pane, camera, screen, {say, wait, absent, fail}) {
       software = data.backend !== "hardware";
       badge();
     } else if (data.seg !== undefined) {
-      lanes.seg(data.seg, data.state, data);
+      lanes.seg(data.seg, data.state, {...data, source: from[data.seg]});
     } else if (data.buffering !== undefined) {
       buffering(data.buffering);
     } else if (data.memory !== undefined) {
