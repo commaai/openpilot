@@ -66,7 +66,7 @@ _ADMONITION = re.compile(r"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$", re.I)
 
 
 def page_route(path: str) -> str:
-  path = path.removesuffix(".md")
+  path = path.removesuffix(".md").lower()
   return posixpath.dirname(path) or "." if posixpath.basename(path) == "index" else path
 
 
@@ -509,14 +509,15 @@ def build() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page_html)
     if rel_path.name != "index.md":
-      write_redirect(SITE_DIR / rel_path.with_suffix(".html"), f"{rel_path.stem}/")
+      write_redirect(SITE_DIR / rel_path.with_suffix(".html"), f"{rel_path.stem.lower()}/")
 
-  # GitHub Pages is case-sensitive, so redirect lowercase urls to the real page
+  # routes are lowercase, GitHub Pages is case-sensitive, so redirect the old uppercase urls
   for rel_path, _ in pages:
     route = page_route(rel_path.as_posix())
-    out = SITE_DIR / route.lower() / "index.html"
-    if route != route.lower() and not out.exists():
-      write_redirect(out, posixpath.relpath(route, route.lower()) + "/")
+    old = rel_path.with_suffix("").as_posix()
+    out = SITE_DIR / old / "index.html"
+    if rel_path.name != "index.md" and old != route and not out.exists():
+      write_redirect(out, posixpath.relpath(route, old) + "/")
 
   print(f"docs: built {len(pages)} pages into {SITE_DIR}")
 
