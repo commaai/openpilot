@@ -432,11 +432,7 @@ def page_title(source: str) -> str:
   return "openpilot docs"
 
 
-def write_html_redirect(rel: Path) -> None:
-  if rel.name == "index.md":
-    return
-  target = f"{rel.stem}/"
-  out = SITE_DIR / rel.with_suffix(".html")
+def write_redirect(out: Path, target: str) -> None:
   out.parent.mkdir(parents=True, exist_ok=True)
   out.write_text(
     "\n".join(
@@ -512,7 +508,15 @@ def build() -> None:
     out = SITE_DIR / ("" if route == "." else route) / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page_html)
-    write_html_redirect(rel_path)
+    if rel_path.name != "index.md":
+      write_redirect(SITE_DIR / rel_path.with_suffix(".html"), f"{rel_path.stem}/")
+
+  # GitHub Pages is case-sensitive, so redirect lowercase urls to the real page
+  for rel_path, _ in pages:
+    route = page_route(rel_path.as_posix())
+    out = SITE_DIR / route.lower() / "index.html"
+    if route != route.lower() and not out.exists():
+      write_redirect(out, posixpath.relpath(route, route.lower()) + "/")
 
   print(f"docs: built {len(pages)} pages into {SITE_DIR}")
 
