@@ -158,6 +158,8 @@ class HudRenderer(Widget):
     if (set_speed != self.set_speed and engaged) or (engaged and not self._engaged):
       self._set_speed_changed_time = rl.get_time()
       self._show_personality = False
+    if self._engaged and not engaged:
+      self._set_speed_changed_time = 0
     if engaged != self._engaged:
       self._chestnut_fade_time = rl.get_time() if engaged else 0
     self._engaged = engaged
