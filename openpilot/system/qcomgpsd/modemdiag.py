@@ -1,7 +1,8 @@
+import glob
 import select
 from struct import pack, unpack_from, calcsize
 
-from openpilot.common.serial import Serial
+from openpilot.common.serial import Serial, SerialException
 
 
 def _gen_crc16_reflected_table(poly: int) -> list[int]:
@@ -28,15 +29,16 @@ def crc16_x25(data: bytes) -> int:
 
 class ModemDiag:
   def __init__(self):
-    self.serial = self.open_serial()
     self.pend = b''
 
   def open_serial(self):
-    serial = Serial("/dev/ttyUSB0", baudrate=115200, rtscts=True, dsrdtr=True, timeout=0, exclusive=True)
-    serial.flush()
-    serial.reset_input_buffer()
-    serial.reset_output_buffer()
-    return serial
+    if hasattr(self, "serial"):
+      self.serial.close()
+    # DIAG is the modem's first port, not always ttyUSB0 after a modem reset
+    self.serial = Serial(min(glob.glob("/dev/ttyUSB*")), baudrate=115200, rtscts=True, dsrdtr=True, timeout=0, exclusive=True)
+    self.serial.flush()
+    self.serial.reset_input_buffer()
+    self.serial.reset_output_buffer()
 
   ESCAPE_CHAR = b'\x7d'
   TRAILER_CHAR = b'\x7e'
@@ -63,6 +65,8 @@ class ModemDiag:
     while self.TRAILER_CHAR not in raw_payload[-1]:
       select.select([self.serial.fd], [], [])
       raw = self.serial.read(0x10000)
+      if not raw:
+        raise SerialException("modem disconnected")
       raw_payload.append(raw)
     raw_payload = b''.join(raw_payload)
     raw_payload, self.pend = raw_payload.split(self.TRAILER_CHAR, 1)

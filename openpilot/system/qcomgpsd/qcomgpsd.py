@@ -16,7 +16,7 @@ from openpilot.common.gpio import gpio_init, gpio_set
 from openpilot.common.utils import retry
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.common.hardware.comma.pins import GPIO
-from openpilot.common.serial import Serial
+from openpilot.common.serial import Serial, SerialException
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.qcomgpsd.modemdiag import ModemDiag, DIAG_LOG_F, setup_logs, send_recv
 from openpilot.system.qcomgpsd.structs import (dict_unpacker, position_report, relist,
@@ -112,6 +112,10 @@ def gps_enabled() -> bool:
 
 @retry(attempts=5, delay=1.0)
 def setup_quectel(diag: ModemDiag):
+  # every try opens the port again, the modem may have reset
+  wait_for_modem()
+  diag.open_serial()
+
   # enable OEMDRE in the NV
   # TODO: it has to reboot for this to take effect
   DIAG_NV_READ_F = 38
@@ -220,7 +224,12 @@ def main() -> NoReturn:
   pm = messaging.PubMaster(['qcomGnss', 'gpsLocation'])
 
   while 1:
-    opcode, payload = diag.recv()
+    try:
+      opcode, payload = diag.recv()
+    except SerialException:
+      cloudlog.warning("modem reset, setting up GPS again")
+      setup_quectel(diag)
+      continue
     if opcode != DIAG_LOG_F:
       cloudlog.error(f"Unhandled opcode: {opcode}")
       continue
