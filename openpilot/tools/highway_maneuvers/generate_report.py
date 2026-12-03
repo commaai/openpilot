@@ -22,13 +22,16 @@ from openpilot.tools.longitudinal_maneuvers.generate_report import format_car_pa
 PERIODIC_RE = re.compile(r"^(?P<kind>sine|triangle|square): \+-(?P<amplitude>[\d.]+)m/s\^2, (?P<period>[\d.]+)s period")
 NOISE_RE = re.compile(r"^noise: ")
 
-# (label, message type, value getter)
+# (label, message type, value getter, is a held command). commands hold each value until the next message, so they're
+# resampled by holding; measurements are continuous and interpolated
 SIGNALS = [
-  ('actuators.accel', 'carControl', lambda m: m.actuators.accel),
-  ('actuatorsOutput.accel', 'carOutput', lambda m: m.actuatorsOutput.accel),
-  ('aEgo', 'carState', lambda m: m.aEgo),
-  ('deviceMotion.x', 'deviceMotion', lambda m: m.accelerationDevice.x),
+  ('actuators.accel', 'carControl', lambda m: m.actuators.accel, True),
+  ('actuatorsOutput.accel', 'carOutput', lambda m: m.actuatorsOutput.accel, True),
+  ('aEgo', 'carState', lambda m: m.aEgo, False),
+  ('deviceMotion.x', 'deviceMotion', lambda m: m.accelerationDevice.x, False),
 ]
+SMOOTH_TIME = 0.2  # s, aEgo is smoothed this much before differentiating it or finding square wave overshoot
+MIN_NOISE_LAG_CORR = 0.3  # below this correlation the best lag is chance, so it isn't reported
 SUMMARY_SIGNALS = ('actuatorsOutput.accel', 'aEgo', 'deviceMotion.x')
 MAX_NOISE_LAG = 1.5  # s, cross-correlation search window
 # bands of periods (s) for noise rms, matching highway_maneuversd.ATARGET_NOISE_BANDS
@@ -59,6 +62,18 @@ class Run:
 def held(t_src, y_src, t):
   """Sample and hold: the car keeps each 20 Hz plan value until the next one arrives, so don't interpolate between them"""
   return y_src[np.clip(np.searchsorted(t_src, t, side='right') - 1, 0, len(y_src) - 1)]
+
+
+def resample(t, y, grid, is_held):
+  return held(t, y, grid) if is_held else np.interp(grid, t, y)
+
+
+def smooth(t, y, width=SMOOTH_TIME):
+  """Centered moving average over width seconds"""
+  if len(t) < 3:
+    return y
+  n = max(int(round(width / float(np.median(np.diff(t))))), 1)
+  return np.convolve(y, np.ones(n) / n, mode='same')
 
 
 def time_grid(t_start, t_end):
@@ -101,11 +116,11 @@ def periodic_metrics(run, period, kind):
   ref_amp, ref_phase, _, _ = fit_sine(grid, held(t_plan, a_target, grid), w)
 
   metrics = {'kind': kind, 'period': 2 * np.pi / w, 'signals': {}}
-  for label, which, getter in SIGNALS:
-    t, y = window(*run.series(which, getter), t_start, t_end)
-    if len(t) < 20:
+  for label, which, getter, is_held in SIGNALS:
+    t, y = run.series(which, getter)
+    if len(window(t, y, t_start, t_end)[0]) < 20:
       continue
-    amp, phase, offset, _ = fit_sine(t, y, w)
+    amp, phase, offset, _ = fit_sine(grid, resample(t, y, grid, is_held), w)
     lag_rad = (ref_phase - phase + np.pi / 2) % (2 * np.pi) - np.pi / 2  # lags up to 3/4 of a period read as lags
     metrics['signals'][label] = {'gain': amp / ref_amp, 'lag': lag_rad / w, 'phase_deg': math.degrees(lag_rad), 'offset': offset}
 
@@ -131,6 +146,7 @@ def square_edges(run, t_plan, a_target, period, t_start, t_end):
   if half < MIN_EDGE_HALF_PERIOD - 0.05:  # frame timing jitter stretches the measured period slightly
     return {'rise_time': float('nan'), 'overshoot': float('nan'), 'edges': 0}
   t, a_ego = run.series('carState', lambda m: m.aEgo)
+  a_ego = smooth(t, a_ego)  # so sensor noise doesn't read as overshoot
   steps = np.flatnonzero(np.abs(np.diff(a_target)) > 1e-3)
   for i in steps:
     t_edge = t_plan[i + 1]
@@ -183,24 +199,27 @@ def noise_metrics(run):
   x = x - x.mean()
   metrics = {'target_std': float(x.std()), 'target_band_rms': band_rms(to_plan_rate(x), 0.05), 'signals': {}}
 
-  for label, which, getter in SIGNALS:
+  for label, which, getter, is_held in SIGNALS:
     t, y = run.series(which, getter)
     if len(t) < 20:
       continue
-    yi = held(t, y, grid)  # the 100 Hz commands are held too, interpolating would smear every 20 Hz step
+    yi = resample(t, y, grid, is_held)  # interpolating a held command would smear every 20 Hz step
     yi = yi - yi.mean()
-    sig = {'std': float(yi.std()), 'band_rms': band_rms(to_plan_rate(yi), 0.05)}
+    # interpolating halfway between samples averages away part of a measurement's noise, so take its std from the samples
+    std = yi.std() if is_held else window(t, y, grid[0], grid[-1])[1].std()
+    sig = {'std': float(std), 'band_rms': band_rms(to_plan_rate(yi), 0.05)}
     if metrics['target_std'] > 1e-4:
       lags = np.arange(int(MAX_NOISE_LAG / dt) + 1)
       corr = [np.corrcoef(x[:len(x) - k], yi[k:])[0, 1] for k in lags]
       k = int(np.nanargmax(corr))
       xs, ys = x[:len(x) - k], yi[k:]
-      sig.update({'lag': k * dt, 'corr': float(corr[k]), 'gain': float(np.dot(xs, ys) / np.dot(xs, xs)), 'std_ratio': sig['std'] / metrics['target_std']})
+      sig.update({'lag': k * dt if corr[k] >= MIN_NOISE_LAG_CORR else None, 'corr': float(corr[k]),
+                  'gain': float(np.dot(xs, ys) / np.dot(xs, xs)), 'std_ratio': sig['std'] / metrics['target_std']})
     metrics['signals'][label] = sig
 
   t, a_ego = window(*run.series('carState', lambda m: m.aEgo), 1.0, t_end)
   if len(t) > 2:
-    metrics['jerk_rms'] = float(np.sqrt(np.mean(np.gradient(a_ego, t) ** 2)))
+    metrics['jerk_rms'] = float(np.sqrt(np.mean(np.gradient(smooth(t, a_ego), t) ** 2)))
   t, v = window(*run.series('carState', lambda m: m.vEgo), 1.0, t_end)
   metrics['speed_std'] = float(v.std()) if len(v) else float('nan')
   return metrics
