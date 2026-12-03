@@ -32,9 +32,9 @@ class ModemDiag:
     self.pend = b''
 
   def open_serial(self):
-    # no input flush, it can cut one of the frames the modem queued while the port was closed
-    serial = Serial("/dev/ttyUSB0", baudrate=115200, rtscts=True, dsrdtr=True, timeout=0, exclusive=True, flush_input=False)
+    serial = Serial("/dev/ttyUSB0", baudrate=115200, rtscts=True, dsrdtr=True, timeout=0, exclusive=True)
     serial.flush()
+    serial.reset_input_buffer()
     serial.reset_output_buffer()
     return serial
 
@@ -82,6 +82,9 @@ LOG_CONFIG_SET_MASK_OP = 3
 LOG_CONFIG_SUCCESS_S = 0
 
 def send_recv(diag, packet_type, packet_payload):
+  # drop anything left over, like the reply to an earlier request that failed, so replies don't fall one behind
+  diag.serial.reset_input_buffer()
+  diag.pend = b''
   diag.send(packet_type, packet_payload)
   while 1:
     opcode, payload = diag.recv()

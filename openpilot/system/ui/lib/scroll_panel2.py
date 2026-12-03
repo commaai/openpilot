@@ -11,10 +11,11 @@ from collections import deque
 MIN_VELOCITY = 10  # px/s, changes from auto scroll to steady state
 MIN_VELOCITY_FOR_CLICKING = 2 * 60  # px/s, accepts clicks while auto scrolling below this velocity
 MIN_DRAG_PIXELS = 12
-AUTO_SCROLL_TC_SNAP = 0.025
 AUTO_SCROLL_TC = 0.18
 BOUNCE_RETURN_RATE = 10.0
-SNAP_RATE = 6.3  # matches previous Scroller snapping. exp rate of approach to snap target, 1/s
+SNAP_FLING_VELOCITY = 300  # px/s, a faster release goes to the next snap point in that direction
+SNAP_TIME = 0.25  # s, plus SNAP_TIME_PER_WIDTH per viewport width of travel
+SNAP_TIME_PER_WIDTH = 0.2
 REJECT_DECELERATION_FACTOR = 3
 MAX_SPEED = 10000.0  # px/s
 FLING_VELOCITY_SAMPLES = 6  # ~50ms of touch on mici
@@ -54,6 +55,9 @@ class GuiScrollPanel2:
     self._velocity_buffer: deque[float] = deque(maxlen=12 if COMMA_HARDWARE else 6)
     self._position_buffer: deque[tuple[float, float]] = deque(maxlen=FLING_VELOCITY_SAMPLES)  # (t, pos)
     self._enabled: bool | Callable[[], bool] = True
+    self._snap_target: float | None = None  # set by snap_to, else picked on release
+    self._snap: tuple[float, float, float, float] | None = None  # (target, start offset from target, start velocity, duration)
+    self._snap_t = 0.0
 
   def set_enabled(self, enabled: bool | Callable[[], bool]) -> None:
     self._enabled = enabled
@@ -62,7 +66,8 @@ class GuiScrollPanel2:
   def enabled(self) -> bool:
     return self._enabled() if callable(self._enabled) else self._enabled
 
-  def update(self, bounds: rl.Rectangle, content_size: float, snap_target: float | None = None) -> float:
+  def update(self, bounds: rl.Rectangle, content_size: float, snap_target: float | None = None,
+             snap_points: list[float] | None = None) -> float:
     if DEBUG:
       print('Old state:', self._state)
 
@@ -74,7 +79,13 @@ class GuiScrollPanel2:
         self._handle_mouse_event(mouse_event, bounds, bounds_size, content_size)
         self._previous_mouse_event = mouse_event
 
-    self._update_state(bounds_size, content_size, snap_target)
+    if snap_target is not None and snap_target != self._snap_target and self._state not in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL):
+      self.snap_to(snap_target)  # a target the caller holds
+    if snap_points or self._snap_target is not None:
+      self._update_snap(bounds_size, content_size, snap_points or [])
+    else:
+      self._snap = None
+      self._update_state(bounds_size, content_size)
 
     if DEBUG:
       print('Velocity:', self._velocity)
@@ -87,7 +98,54 @@ class GuiScrollPanel2:
     """Returns (max_offset, min_offset) for the given bounds and content size."""
     return 0.0, min(0.0, bounds_size - content_size)
 
-  def _update_state(self, bounds_size: float, content_size: float, snap_target: float | None) -> None:
+  def snap_to(self, target: float) -> None:
+    self._snap_target, self._snap = target, None
+    self._state = ScrollState.AUTO_SCROLL
+
+  def _update_snap(self, bounds_size: float, content_size: float, snap_points: list[float]) -> None:
+    if self._state in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL):
+      self._snap = self._snap_target = None
+      return
+
+    if self._snap is None:
+      # a fling goes to the next snap point it's heading to, else the closest
+      offset, v0 = self.get_offset(), self._velocity
+      if self._snap_target is not None:
+        snap_points = [self._snap_target]
+      elif abs(v0) > SNAP_FLING_VELOCITY:
+        snap_points = [p for p in snap_points if (p - offset) * v0 > 0] or snap_points
+      max_offset, min_offset = self._get_offset_bounds(bounds_size, content_size)
+      target = max(min_offset, min(max_offset, min(snap_points, key=lambda p: abs(p - offset))))
+      x0 = offset - target
+      duration = SNAP_TIME + SNAP_TIME_PER_WIDTH * abs(x0) / bounds_size
+      if abs(x0) < 0.5 and abs(v0) < MIN_VELOCITY:
+        self.set_offset(target)
+        self._snap_target = None
+        self._state = ScrollState.STEADY
+        return
+      if x0 * v0 < 0:
+        # heading there: brake from the release velocity, without overshooting
+        duration = max(min(duration, 2 * abs(x0) / abs(v0)), 0.1)
+        v0 = math.copysign(min(abs(v0), 2 * abs(x0) / duration), v0)
+      else:
+        v0 = 0.0
+      self._snap, self._snap_t = (target, x0, v0, duration), 0.0
+
+    # quartic ease from the release velocity to rest, with zero end velocity and acceleration
+    target, x0, v0, duration = self._snap
+    self._snap_t += rl.get_frame_time()
+    s = min(self._snap_t / duration, 1.0)
+    p, q = -(x0 + v0 * duration), -v0 * duration
+    a2, a3, a4 = 6 * p - 3 * q, -8 * p + 5 * q, 3 * p - 2 * q
+    self.set_offset(target + x0 + v0 * duration * s + a2 * s**2 + a3 * s**3 + a4 * s**4)
+    self._velocity = (v0 * duration + 2 * a2 * s + 3 * a3 * s**2 + 4 * a4 * s**3) / duration
+    self._state = ScrollState.AUTO_SCROLL
+    if s == 1.0:
+      self._snap = self._snap_target = None
+      self._velocity = 0.0
+      self._state = ScrollState.STEADY
+
+  def _update_state(self, bounds_size: float, content_size: float) -> None:
     """Runs per render frame, independent of mouse events. Updates auto-scrolling state and velocity."""
     max_offset, min_offset = self._get_offset_bounds(bounds_size, content_size)
 
@@ -98,9 +156,8 @@ class GuiScrollPanel2:
 
     elif self._state == ScrollState.AUTO_SCROLL:
       # simple exponential return if out of bounds
-      # out of bounds is handled by snapping, so skip if set
       out_of_bounds = self.get_offset() > max_offset or self.get_offset() < min_offset
-      if out_of_bounds and snap_target is None:
+      if out_of_bounds:
         target = max_offset if self.get_offset() > max_offset else min_offset
 
         dt = rl.get_frame_time() or 1e-6
@@ -123,22 +180,8 @@ class GuiScrollPanel2:
       # Update the offset based on the current velocity
       dt = rl.get_frame_time()
       self.set_offset(self.get_offset() + self._velocity * dt)  # Adjust the offset based on velocity
-      # fast decay in snap mode so velocity yields to the snap pull instead of fighting it
-      auto_scroll_tc = AUTO_SCROLL_TC_SNAP if snap_target is not None else AUTO_SCROLL_TC
-      alpha = 1 - (dt / (auto_scroll_tc + dt))
+      alpha = 1 - (dt / (AUTO_SCROLL_TC + dt))
       self._velocity *= alpha
-
-    # Ease toward snap target when not in user control. Composes with velocity coast above:
-    # high velocity dominates initially, snap dominates as velocity decays.
-    if snap_target is not None and self._state not in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL):
-      snap_target = max(min_offset, min(max_offset, snap_target))
-      dist = snap_target - self.get_offset()
-      if abs(dist) < 1:  # finished snap
-        self.set_offset(snap_target)
-      else:
-        dt = rl.get_frame_time() or 1e-6
-        factor = 1.0 - math.exp(-SNAP_RATE * dt)
-        self.set_offset(self.get_offset() + dist * factor)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent, bounds: rl.Rectangle, bounds_size: float,
                           content_size: float) -> None:
