@@ -87,12 +87,18 @@ def frame_stretch(t_plan):
 
 
 def periodic_metrics(run, period, kind):
-  """Fundamental gain/lag of each signal vs aTarget over all but the first cycle, plus tracking error, speed drift and square edges"""
+  """Fundamental gain/lag of each signal vs aTarget, plus tracking error, speed drift and square edges.
+
+  A run is a half amplitude half cycle, full amplitude cycles, then a half amplitude half cycle. The metrics use the
+  full amplitude cycles after the first, so the car has settled into the oscillation"""
   t_plan, a_target = window(*run.target(), 0., run.t_end)
-  t_start, t_end = period, run.t_end
-  if t_end - t_start < 0.9 * period or len(t_plan) < 20:
+  if len(t_plan) < 20:
     return None
-  w = 2 * np.pi / (period * frame_stretch(t_plan))
+  period = period * frame_stretch(t_plan)
+  t_start, t_end = 1.5 * period, run.t_end - 0.5 * period
+  if t_end - t_start < 0.9 * period:
+    return None
+  w = 2 * np.pi / period
   grid = time_grid(t_start, t_end)
   ref_amp, ref_phase, _, _ = fit_sine(grid, held(t_plan, a_target, grid), w)
 
@@ -116,12 +122,12 @@ def periodic_metrics(run, period, kind):
   metrics['speed_drift'] = float(v[-1] - v[0]) if len(v) else float('nan')
 
   if kind == 'square':
-    metrics['edges'] = square_edges(run, t_plan, a_target, metrics['period'])
+    metrics['edges'] = square_edges(run, t_plan, a_target, period, period, t_end)
   return metrics
 
 
-def square_edges(run, t_plan, a_target, period):
-  """aEgo 10-90% rise time and overshoot for every edge after the first half cycle"""
+def square_edges(run, t_plan, a_target, period, t_start, t_end):
+  """aEgo 10-90% rise time and overshoot for every full amplitude edge whose half cycle fits in [t_start, t_end]"""
   half = period / 2
   rise, overshoot = [], []
   if half < MIN_EDGE_HALF_PERIOD - 0.05:  # frame timing jitter stretches the measured period slightly
@@ -130,7 +136,7 @@ def square_edges(run, t_plan, a_target, period):
   steps = np.flatnonzero(np.abs(np.diff(a_target)) > 1e-3)
   for i in steps:
     t_edge = t_plan[i + 1]
-    if t_edge < half - 1e-3 or t_edge + half > run.t_end + 1e-3:
+    if t_edge < t_start - 1e-3 or t_edge + half > t_end + 1e-3:
       continue
     before = a_ego[(t > t_edge - 0.25 * half) & (t <= t_edge)]
     tw, after = window(t, a_ego, t_edge, t_edge + half)

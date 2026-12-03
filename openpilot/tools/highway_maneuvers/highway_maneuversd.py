@@ -23,7 +23,7 @@ SETUP_ACCEL_MAX = 1.0  # m/s^2
 SETUP_JERK = 1.0  # m/s^3, setup accel ramps instead of stepping
 MESSAGE_TIME = 1.0  # s, how long 'Complete' and abort messages show
 
-MIN_DURATION = 16.  # s, periodic runs are at least this long and at least 2 cycles
+MIN_DURATION = 16.  # s, periodic runs are at least this long, with at least 2 full amplitude cycles
 NOISE_DURATION = 20.  # s
 
 # for scale, carState.aEgo noise above 1 Hz at highway speed has std 0.09 and |p99| 0.31 m/s^2 (29 segments).
@@ -47,25 +47,32 @@ def _times(duration: float) -> np.ndarray:
   return np.arange(int(round(duration / DT_MDL)) + 1) * DT_MDL
 
 
-def _cycles(period: float) -> int:
-  return max(2, int(np.ceil(MIN_DURATION / period - 1e-6)))
+def full_cycles(period: float) -> int:
+  return max(2, int(np.ceil(MIN_DURATION / period - 1 - 1e-6)))
+
+
+def _periodic_profile(wave, amplitude: float, period: float) -> np.ndarray:
+  """A half amplitude half cycle, full amplitude cycles, then a half amplitude half cycle. The lead-in lifts speed by
+  half the swing and the tail takes it back, so speed swings evenly around the start speed and the run ends where it
+  started, with accel at 0 at both ends. wave maps phase (cycles) to [-1, 1] with wave(x + 0.5) = -wave(x)"""
+  cycles = full_cycles(period)
+  t = _times(period * (cycles + 1))
+  envelope = np.where((t < period / 2 - 1e-6) | (t > period * (cycles + 0.5) - 1e-6), 0.5, 1.)
+  a = amplitude * envelope * wave(t / period)
+  a[-1] = 0.  # last breakpoint ends the run
+  return a
 
 
 def sine_profile(amplitude: float, period: float) -> np.ndarray:
-  t = _times(period * _cycles(period))
-  return amplitude * np.sin(2 * np.pi * t / period)
+  return _periodic_profile(lambda x: np.sin(2 * np.pi * x), amplitude, period)
 
 
 def triangle_profile(amplitude: float, period: float) -> np.ndarray:
-  t = _times(period * _cycles(period))
-  return amplitude * 2 / np.pi * np.arcsin(np.sin(2 * np.pi * t / period))
+  return _periodic_profile(lambda x: 2 / np.pi * np.arcsin(np.sin(2 * np.pi * x)), amplitude, period)
 
 
 def square_profile(amplitude: float, period: float) -> np.ndarray:
-  t = _times(period * _cycles(period))
-  a = np.where((t % period) < period / 2 - 1e-6, amplitude, -amplitude)
-  a[-1] = 0.  # last breakpoint ends the run
-  return a
+  return _periodic_profile(lambda x: np.where((x % 1.) < 0.5 - 1e-6, 1., -1.), amplitude, period)
 
 
 def noise_profile(peak: float, bandwidth: float | None, seed: int) -> np.ndarray:
@@ -151,15 +158,20 @@ class HighwayManeuver(_Maneuver):
     return max(self.actions[0].time_bp[-1] - self._action_frames * DT_MDL, 0.)
 
 
+def speed_change(accel: np.ndarray) -> np.ndarray:
+  """Speed relative to the start of a profile, as the plan holds each value for a frame"""
+  return np.concatenate([[0.], np.cumsum(accel[:-1] * DT_MDL)])
+
+
 def _maneuver(kind: str, description: str, accel: np.ndarray) -> HighwayManeuver:
-  # center the speed swing on TARGET_SPEED
-  v = np.concatenate([[0.], np.cumsum((accel[1:] + accel[:-1]) / 2 * DT_MDL)])
+  # every run starts and ends at TARGET_SPEED, and stays within MAX_SPEED_DEV of it
+  v = speed_change(accel)
   assert np.abs(accel).max() <= MAX_ACCEL + 1e-6, description
-  assert (v.max() - v.min()) / 2 <= MAX_SPEED_DEV + 1e-6, description
+  assert np.abs(v).max() <= MAX_SPEED_DEV + 0.01, description
+  assert abs(v[-1]) < 0.05, description
   t = _times(DT_MDL * (len(accel) - 1))
   # one dense Action per run: every Action adds a frame at its end, which would stretch the period
-  return HighwayManeuver(description, [Action(accel.tolist(), t.tolist())],
-                         initial_speed=float(TARGET_SPEED - (v.max() + v.min()) / 2), kind=kind)
+  return HighwayManeuver(description, [Action(accel.tolist(), t.tolist())], initial_speed=TARGET_SPEED, kind=kind)
 
 
 # generate_report.py parses these descriptions
@@ -182,9 +194,9 @@ def measured_noise(seed: int) -> HighwayManeuver:
 MANEUVERS = [
   # small and large sines at short, medium and long periods. the speed limit caps the period: a sine swings
   # +-A*T/2pi, a triangle +-A*T/8 and a square +-A*T/4, so +-1 m/s^2 waves stop at 6, 8 and 4 s
-  *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 10.), (0.5, 5.), (0.5, 12.), (1.0, 2.), (1.0, 6.))],
+  *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 8.), (0.5, 5.), (0.5, 10.), (1.0, 2.), (1.0, 6.))],
   *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (1.0, 8.))],
-  *[periodic('square', a, p) for a, p in ((0.25, 12.), (0.5, 8.), (1.0, 4.))],
+  *[periodic('square', a, p) for a, p in ((0.25, 10.), (0.5, 8.), (1.0, 4.))],
   # baseline with no injected noise, then noise shaped like the real plan's, then white noise under and at
   # 1.5x the reasonable 0.15 m/s^2 peak
   noise(0., None, 0),

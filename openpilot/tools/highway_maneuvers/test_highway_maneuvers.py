@@ -119,6 +119,10 @@ class TestHighwayManeuvers(unittest.TestCase):
       a = np.array(m.actions[0].accel_bp)
       assert len(m.actions) == 1
       assert np.abs(a).max() <= hm.MAX_ACCEL + 1e-6
+      # every run starts and ends at the target speed, at 0 accel unless it's a square wave's first edge
+      v = hm.speed_change(a)
+      assert m.initial_speed == hm.TARGET_SPEED and abs(v[-1]) < 0.05 and np.abs(v).max() <= hm.MAX_SPEED_DEV + 0.01
+      assert a[-1] == 0. and (a[0] == 0. or m.kind == 'square')
       assert gr.PERIODIC_RE.match(m.description) or gr.NOISE_RE.match(m.description)
 
   def test_measured_noise_spectrum(self):
@@ -151,7 +155,8 @@ class TestHighwayManeuvers(unittest.TestCase):
       if text1 == 'Maneuvers Finished':
         break
     assert completes == [m.description for m in hm.MANEUVERS]
-    assert max(abs(np.array(speeds) - hm.TARGET_SPEED)) < hm.MAX_SPEED_DEV + 1.0
+    # the plant's lag adds a little to the profile's own swing
+    assert max(abs(np.array(speeds) - hm.TARGET_SPEED)) < hm.MAX_SPEED_DEV + 0.2
 
     # every run starts after READY_TIME of exactly 0 accel, and setup accel ramps instead of stepping
     hold = int(hm.READY_TIME / DT_MDL)

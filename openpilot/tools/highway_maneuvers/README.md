@@ -3,11 +3,11 @@
 > [!WARNING]
 > openpilot does **not** brake for traffic in this mode. It follows the test profile at 65 mph regardless of what is ahead, so you are responsible for keeping a safe gap. Profiles also brake at up to 1 m/s² with no reason visible to drivers behind you. Use an empty stretch of highway with no close traffic ahead or behind, and press the brake or cancel the moment you need to.
 
-Test your vehicle's longitudinal response at highway speed. Every maneuver is centered on 65 mph. No maneuver commands more than ±1 m/s² or swings speed more than ±1 m/s (±2.2 mph), which limits the longest period at each amplitude. The suite runs:
+Test your vehicle's longitudinal response at highway speed. Every maneuver starts and ends at 65 mph. No maneuver commands more than ±1 m/s² or swings speed more than ±1 m/s (±2.2 mph), which limits the longest period at each amplitude. Each wave runs a half cycle at half amplitude first and last. That lifts speed to the top of the swing and brings it back, so the full amplitude cycles in between swing evenly around 65 mph, and accel is 0 at both ends. The report only measures the full amplitude cycles. The suite runs:
 
-* **Sine waves:** ±0.25 m/s² at 2 and 10 s periods, ±0.5 m/s² at 5 and 12 s, and ±1 m/s² at 2 and 6 s
+* **Sine waves:** ±0.25 m/s² at 2 and 8 s periods, ±0.5 m/s² at 5 and 10 s, and ±1 m/s² at 2 and 6 s
 * **Triangle waves:** ±0.5 m/s² at 4 s and ±1 m/s² at 8 s
-* **Square waves:** ±0.25 m/s² at 12 s, ±0.5 m/s² at 8 s and ±1 m/s² at 4 s
+* **Square waves:** ±0.25 m/s² at 10 s, ±0.5 m/s² at 8 s and ±1 m/s² at 4 s
 * **Random noise:**
   * A baseline with no injected noise, to show the sensor noise floor.
   * 40 s of noise shaped like real `aTarget` noise: the rms of each band of periods matches the unfiltered plan on Toyota hybrids (0.062 m/s² rms in total, almost all of it in 4–20 s periods).
@@ -15,7 +15,7 @@ Test your vehicle's longitudinal response at highway speed. Every maneuver is ce
   * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The white noise runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
   * The noise uses fixed seeds, so every car sees the same sequence.
 
-Each run lasts 16 to 24 seconds (40 for the real-spectrum noise). The whole suite takes about 6.5 minutes and 7 miles of highway (62–67 mph), not counting pauses.
+Each run lasts 16 to 30 seconds (40 for the real-spectrum noise). The whole suite takes about 6.5 minutes and 7 miles of highway (62–67 mph), not counting pauses.
 
 ## Instructions
 
@@ -29,7 +29,7 @@ Each run lasts 16 to 24 seconds (40 for the real-spectrum noise). The whole suit
    The highway daemon won't start if `LongitudinalManeuverMode` or `LateralManeuverMode` is also set.
 
 3. Turn your vehicle back on and get onto the highway. You will see the "Longitudinal Maneuver Mode" alert.
-4. Engage openpilot. Between maneuvers, openpilot eases the car to the next maneuver's start speed (about 63 to 65 mph). Then it commands exactly 0 accel for 3 seconds, so every maneuver starts from a settled car. The alert shows the maneuver and how long it has left.
+4. Engage openpilot. Before each maneuver, openpilot brings the car to 65 mph (easing toward it if it isn't there already). Then it commands exactly 0 accel for 3 seconds, so every maneuver starts from a settled car. The alert shows the maneuver and how long it has left.
 5. **Pausing and resuming:** press the brake or cancel, or press the gas, at any time. The current run is aborted. While disengaged, only the "Longitudinal Maneuver Mode" banner shows. Engage again whenever you're ready: openpilot sets up speed again and the same maneuver starts over from the beginning. Completed maneuvers are not repeated, so you can split the suite across exits, lanes or days of driving as long as openpilot stays on. A restart begins the suite again.
 6. When the testing is complete, you'll see an alert that says "Maneuvers Finished". Turn off the vehicle and turn off Highway Maneuver Mode, or clear the parameter: `rm /data/params/d/HighwayManeuverMode`.
 7. Visit https://connect.comma.ai and locate the route(s). Ensure "All logs" show as "uploaded".
