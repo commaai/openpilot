@@ -360,9 +360,10 @@ class GreyBigButton(BigButton):
 
   LABEL_HORIZONTAL_PADDING = 30
 
-  def __init__(self, *args, **kwargs):
+  def __init__(self, *args, underline: str | None = None, **kwargs):
     super().__init__(*args, **kwargs)
     self.set_touch_valid_callback(lambda: False)
+    self._sub_label.set_underline(underline)
 
     self._rect.width = 476
 
