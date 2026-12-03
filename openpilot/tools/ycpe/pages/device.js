@@ -23,6 +23,7 @@ import {p2pChip} from "../provenance.js";
 
 const DAY = 86400000, HOUR = 3600000, LIMIT = 50;
 const READY_MS = 600;  // the longest a device page waits for its map, stats and drives before it's shown
+const NARROW = "(max-width: 760px)";  // a phone's device page: pages.css's phone breakpoint
 const DEVICE_MS = 5000;  // the longest a page of drives waits on the device's own list
 const BATTERY_HEDGE_MS = 2500;  // the device's own answer for the car's battery, before athena is asked too
 
@@ -615,17 +616,21 @@ const snapshot = (jpeg, interior) => jpeg ? h("img", {src: `data:image/jpeg;base
 // (panes/device.js) beside a route. onSelect(key) is told of each tab shown; a key that names none is the first
 export const DEVICE_TABS = {drives: "Drives", uploads: "Uploads", users: "Users", logs: "Logs", settings: "Settings"};
 
-export function deviceTabs(device, onSelect = () => {}) {
+export function deviceTabs(device, onSelect = () => {}, extra = {}) {
   const dongleId = device.dongle_id, user = userMode();
   // the account lost the device (unpaired, or access removed)
   const forget = () => deviceLeft(dongleId);
-  const sections = {
+  const base = {
     drives: () => user ? drivesSection(device) : driveList(device),
     uploads: () => deviceUploads(device),
     users: () => usersSection(device, forget),
     logs: () => h("div", {}, logsSection(dongleId, "boot"), logsSection(dongleId, "crash")),
     settings: () => settingsSection(device, () => go("/")),
   };
+  // the page's own tabs ({key: [label, build]}) go after the drives
+  const labels = {...DEVICE_TABS, ...Object.fromEntries(Object.entries(extra).map(([k, [label]]) => [k, label]))};
+  const [drives, ...rest] = Object.entries(base);
+  const sections = Object.fromEntries([drives, ...Object.entries(extra).map(([k, [, build]]) => [k, build]), ...rest]);
   const built = {};
   const id = `device-tabpanel-${++tabsMade}`;
   const body = h("div", {class: "tab-body", role: "tabpanel", id});
@@ -647,7 +652,7 @@ export function deviceTabs(device, onSelect = () => {}) {
     onSelect(key);
   };
   bar.append(...Object.keys(sections).map((key) => h("button", {class: "tab", role: "tab", id: `${id}-${key}`,
-    "aria-controls": id, "data-tab": key, onclick: () => select(key)}, DEVICE_TABS[key])));
+    "aria-controls": id, "data-tab": key, onclick: () => select(key)}, labels[key])));
   return {bar, body, select, first};
 }
 let tabsMade = 0;
@@ -687,18 +692,24 @@ export async function devicePage(dongleId) {
   const device = await deviceRecord(dongleId);
   const user = userMode();
   const keep = {tab: null, scroll: 0};
+  const online = isOnline(device), map = deviceMap(device, api.deviceLocation(dongleId).catch(() => null), user ? {connect: true, drawPin: drawPinCar} : undefined);
+  const snapshots = h("div", {class: "snapshot", hidden: true});
+  // on a phone the map is a tab of its own (after the drives) rather than beside the device's details, which it crowded
+  const narrow = matchMedia(NARROW), head = h("div", {class: "device-head"}), mapTab = h("div", {class: "device-map-tab"});
   // the open tab rides in the URL's ?tab=
   const {bar, body, select, first} = deviceTabs(device, (key) => {
+    if (key === "map" && !narrow.matches) return select(first);  // a wide screen has it beside the details
+    if (!user) (key === "map" ? mapTab : head).append(map);
     keep.tab = key;
     const url = new URL(location.href);
     if (key === first) url.searchParams.delete("tab"); else url.searchParams.set("tab", key);
     history.replaceState(history.state, "", url);
-  });
-  select(new URLSearchParams(location.search).get("tab"));
+  }, user ? {} : {map: ["Map", () => mapTab]});
 
-  const online = isOnline(device), map = deviceMap(device, api.deviceLocation(dongleId).catch(() => null), user ? {connect: true, drawPin: drawPinCar} : undefined);
-  const snapshots = h("div", {class: "snapshot", hidden: true});
-  if (user) return keepPage(dongleId, keep, select, map, h("div", {class: "cn-dash"}, map, deviceInfo(device, snapshots), snapshots, body));
+  if (user) {
+    select(new URLSearchParams(location.search).get("tab"));
+    return keepPage(dongleId, keep, select, map, h("div", {class: "cn-dash"}, map, deviceInfo(device, snapshots), snapshots, body));
+  }
   const actions = h("span", {class: "device-actions"}, battery(device), snapshotButton(device, snapshots), p2pChip(device));
   // what can be done with it, between what it is and its tabs: stream it live, cut clips (once it says it can)
   const live = `/${dongleId}/live`;
@@ -713,26 +724,29 @@ export async function devicePage(dongleId) {
     b.append("Clips");
     buttons.append(b);
   });
-  const el = h("div", {class: "page device-page"},
-    h("div", {class: "device-head"},
-      h("div", {class: "device-info"},
-        h("h2", {}, onlineMark(device), deviceName(device)),
-        actions,
-        h("div", {class: "kv"},
-          h("span", {class: "mono"}, dongleId),
-          device.device_type && h("span", {}, fmt.deviceType(device.device_type)),
-          device.openpilot_version && h("span", {}, `openpilot ${device.openpilot_version}`),
-          onlineMark(device, "seen")),
-        stats(dongleId),
-        buttons),
-      map),
-    snapshots, bar, body);
-  return keepPage(dongleId, keep, select, map, el);
+  head.append(
+    h("div", {class: "device-info"},
+      h("h2", {}, onlineMark(device), deviceName(device)),
+      actions,
+      h("div", {class: "kv"},
+        h("span", {class: "mono"}, dongleId),
+        device.device_type && h("span", {}, fmt.deviceType(device.device_type)),
+        device.openpilot_version && h("span", {}, `openpilot ${device.openpilot_version}`),
+        onlineMark(device, "seen")),
+      stats(dongleId),
+      buttons),
+    map);
+  select(new URLSearchParams(location.search).get("tab"));
+  // widened past a phone's with the map's tab open: back to the drives, the map beside the details
+  const widened = () => { if (!narrow.matches && keep.tab === "map") select(first); };
+  narrow.addEventListener("change", widened);
+  const el = h("div", {class: "page device-page"}, head, snapshots, bar, body);
+  return keepPage(dongleId, keep, select, map, el, () => narrow.removeEventListener("change", widened));
 }
 
-async function keepPage(dongleId, keep, select, map, el) {
+async function keepPage(dongleId, keep, select, map, el, dispose = () => {}) {
   drop(dongleId);
-  kept.set(dongleId, Object.assign(keep, {el, select, user: userMode(), until: Date.now() + KEEP, dispose: map.dispose}));
+  kept.set(dongleId, Object.assign(keep, {el, select, user: userMode(), until: Date.now() + KEEP, dispose: () => { dispose(); map.dispose(); }}));
   const ready = [map.ready, el.querySelector(".stats, .cn-stats")?.ready, el.querySelector(".tab-body")?.firstChild?.ready];
   await Promise.race([Promise.allSettled(ready), sleep(READY_MS)]);
   await new Promise(requestAnimationFrame);  // in the frame after the one its drives were built in, not sharing it
