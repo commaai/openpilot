@@ -10,8 +10,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.tools.longitudinal_maneuvers.maneuversd import Action, Maneuver as _Maneuver
 
 TARGET_SPEED = 65. * CV.MPH_TO_MS  # every maneuver is centered on this speed
-MAX_ACCEL = 2.0  # m/s^2, no profile commands more than this
-MAX_SPEED_DEV = 2.0  # m/s, no profile swings speed more than this either side of TARGET_SPEED
+MAX_ACCEL = 1.0  # m/s^2, no profile commands more than this
+MAX_SPEED_DEV = 1.0  # m/s, no profile swings speed more than this either side of TARGET_SPEED
 
 READY_SPEED_DEV = 0.5  # m/s, speed must be this close to the maneuver's start speed
 READY_TIME = 3.0  # s, for this long before a run starts
@@ -160,10 +160,11 @@ def measured_noise(seed: int) -> HighwayManeuver:
 
 
 MANEUVERS = [
-  # small and large sines at short, medium and long periods: largest swing is +-1.9 m/s at 2 m/s^2, 6s
-  *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 10.), (0.5, 5.), (1.0, 5.), (2.0, 2.), (2.0, 6.))],
-  *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (2.0, 8.))],
-  *[periodic('square', a, p) for a, p in ((0.5, 12.), (1.0, 4.), (2.0, 4.))],
+  # small and large sines at short, medium and long periods. the speed limit caps the period: a sine swings
+  # +-A*T/2pi, a triangle +-A*T/8 and a square +-A*T/4, so +-1 m/s^2 waves stop at 6, 8 and 4 s
+  *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 10.), (0.5, 5.), (0.5, 12.), (1.0, 2.), (1.0, 6.))],
+  *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (1.0, 8.))],
+  *[periodic('square', a, p) for a, p in ((0.25, 12.), (0.5, 8.), (1.0, 4.))],
   # baseline with no injected noise, then noise shaped like the real plan's, then white noise under and at
   # 1.5x the reasonable 0.15 m/s^2 peak
   noise(0., None, 0),
