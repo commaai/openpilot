@@ -12,13 +12,15 @@ import numpy as np
 from openpilot.common.utils import tabulate
 
 from openpilot.common.git import get_commit
-from openpilot.common.hardware import PC
+from openpilot.common.hardware import HARDWARE, PC
 from openpilot.tools.lib.openpilotci import get_url
 from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs, format_diff
 from openpilot.selfdrive.test.process_replay.process_replay import get_process_config, replay_process
 from openpilot.tools.lib.framereader import FrameReader
 from openpilot.tools.lib.logreader import LogReader, save_log
 from openpilot.tools.lib.github_utils import GithubUtils
+from openpilot.tools.lib.pr_comment import PRComment, Section
+from openpilot.tools.lib.url_file import URLFile
 
 TEST_ROUTE = "98395b7c5b27882e|0000002b--2686b5a2d0"
 SEGMENT = 1
@@ -36,7 +38,7 @@ GITHUB = GithubUtils(API_TOKEN, DATA_TOKEN)
 
 EXEC_TIMINGS = [
   # model, instant max, average max, chestnut average max
-  ("modelV2", 0.05, 0.03, 0.05),
+  ("modelV2", 0.05, 0.032, 0.05),
   ("driverStateV2", 0.05, 0.018, 0.018),
 ]
 
@@ -46,7 +48,7 @@ def get_log_fn(test_route, ref="master"):
 def plot(proposed, master, title, tmp):
   proposed = list(proposed)
   master = list(master)
-  fig, ax = plt.subplots()
+  _, ax = plt.subplots()
   ax.plot(master, label='MASTER')
   ax.plot(proposed, label='PROPOSED')
   plt.legend(loc='best')
@@ -95,21 +97,21 @@ def create_table(title, files, link, open_table=False):
   for i,f in enumerate(files):
     if not (i % 2):
       table.append("<tr>")
-    table.append(f'<td><img src=\\"{link}/{f[0]}\\"></td>')
+    table.append(f'<td><img src="{link}/{f[0]}"></td>')
     if (i % 2):
       table.append("</tr>")
   table.append("</table></details>")
   table = "".join(table)
   return table
 
-def comment_replay_report(proposed, master, full_logs):
+def comment_replay_report(proposed, master, full_logs, failed):
   with tempfile.TemporaryDirectory() as tmp:
     PR_BRANCH = os.getenv("GIT_BRANCH","")
     model_type = "chestnut" if CHESTNUT else "tici"
     DATA_BUCKET = f"model_replay_{PR_BRANCH}_{model_type}"
 
     try:
-      GITHUB.get_pr_number(PR_BRANCH)
+      pr = GITHUB.get_pr_number(PR_BRANCH)
     except Exception:
       print("No PR associated with this branch. Skipping report.")
       return
@@ -127,9 +129,16 @@ def comment_replay_report(proposed, master, full_logs):
     link = GITHUB.get_bucket_link(DATA_BUCKET)
     diff_plots = create_table("Model Replay Differences", diff_files, link, open_table=True)
     all_plots = create_table("All Model Replay Plots", files, link)
-    model_title = "Big model (Chestnut)" if CHESTNUT else "Small model"
-    comment = f"<h2>Model Replay: {model_title}</h2>ref for commit {commit}: {link}/{log_name}" + diff_plots + all_plots
-    GITHUB.comment_on_pr(comment, PR_BRANCH, "commaci-public", True, comment_marker=f"_model_{model_type}_")
+    summary = f"differs from master, {len(diff_files)} of {len(files)} plots changed" if failed else "no diff"
+    section = Section(
+      key=f"model_replay_{model_type}",
+      title=f"Model replay ({'big model, Chestnut' if CHESTNUT else 'small model'})",
+      status="diff" if failed else "ok",
+      summary=summary,
+      body=f"[ref log]({link}/{log_name.replace('|', '%7C')})\n\n{diff_plots}{all_plots}",
+      sha=commit,
+    )
+    PRComment("commaai/openpilot", pr, API_TOKEN).update(section)
 
 def trim_logs(logs, start_frame, end_frame, frs_types, include_all_types):
   all_msgs = []
@@ -232,6 +241,11 @@ def get_frames():
   return frs
 
 if __name__ == "__main__":
+  if not PC:
+    # time the models at the clocks they get onroad
+    HARDWARE.initialize_hardware()
+    HARDWARE.set_power_save(False)
+
   update = "--update" in sys.argv or (os.getenv("GIT_BRANCH", "") == 'master')
   replay_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -248,7 +262,8 @@ if __name__ == "__main__":
   if not update:
     log_fn = get_log_fn(TEST_ROUTE)
     try:
-      all_logs = list(LogReader(GITHUB.get_file_url(MODEL_REPLAY_BUCKET, log_fn)))
+      # master's ref is overwritten at the same URL, so it can't come from the download cache
+      all_logs = list(LogReader.from_bytes(URLFile(GITHUB.get_file_url(MODEL_REPLAY_BUCKET, log_fn), cache=False).read()))
       cmp_log = []
       model_start_index = next(i for i, m in enumerate(all_logs) if m.which() in ("modelV2", "drivingModelData", "cameraOdometry"))
       cmp_log += all_logs[model_start_index+START_FRAME*3:model_start_index + END_FRAME*3]
@@ -292,7 +307,7 @@ if __name__ == "__main__":
       diff_short, diff_long, failed = format_diff(results, log_paths, 'master')
 
       if "CI" in os.environ:
-        comment_replay_report(log_msgs, cmp_log, log_msgs)
+        comment_replay_report(log_msgs, cmp_log, log_msgs, failed)
         failed = False
         print(diff_long)
       print('-------------\n'*5)

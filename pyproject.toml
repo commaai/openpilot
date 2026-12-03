@@ -122,15 +122,19 @@ lint.select = [
   "B904", "B905",
   "PLC0207",
   "TRY203", "TRY400", "TRY401", # try/excepts
-  "RUF006", "RUF008", "RUF009", "RUF061", "RUF064", "RUF100", "RUF102", "RUF103", "RUF104",
+  "RUF",
   "TID251",
-  "PLE", "PLR1704",
+  "PLE", "PLW", "PLR1704", "PLR1722",
+  "PGH", "T10", "EXE", "LOG",
+  "S113",  # requests without a timeout can hang forever
 ]
 lint.ignore = [
   "E741",
   "E402",
   "B027",
   "UP007",  # this doesn't play nice with raylib atm
+  "RUF001", "RUF005", "RUF010", "RUF012", "RUF015", "RUF046",
+  "PLW0108", "PLW0603", "PLW1510", "PLW1641", "PLW2901",
 ]
 line-length = 160
 lint.flake8-implicit-str-concat.allow-multiline = false
@@ -149,9 +153,14 @@ lint.flake8-implicit-str-concat.allow-multiline = false
 [tool.ruff.format]
 quote-style = "preserve"
 
-[tool.ty.rules]
-unresolved-import = "ignore"  # Cython-compiled modules (.pyx)
-unresolved-attribute = "ignore"  # many from capnp and Cython modules
+[tool.ty.analysis]
+# pycapnp is a Cython extension without stubs
+replace-imports-with-any = ["capnp", "capnp.**"]
+# optional dependencies: the sim, the webcam, and UP-only tools
+allowed-unresolved-imports = ["metadrive.**", "panda3d.**", "av", "cv2", "evdev", "ultimate_provisioning"]
+
+[tool.ty.environment]
+extra-paths = ["opendbc_repo", "rednose_repo", "teleoprtc_repo", "tinygrad_repo"]
 
 [tool.uv]
 python-preference = "only-managed"
