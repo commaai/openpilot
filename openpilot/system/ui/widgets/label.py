@@ -571,7 +571,7 @@ class UnifiedLabel(Widget):
 
       self._render_line(line, size, current_y)
       if self._underline and not self._needs_scroll and not self._emoji:
-        self._draw_underline(line, current_y)
+        self._draw_underline(self._underline, line, current_y)
 
       # Draw 2nd instance for scrolling
       if self._needs_scroll and self._scroll_state != ScrollState.STARTING:
@@ -635,14 +635,14 @@ class UnifiedLabel(Widget):
     else:
       self._render_line_normal(line, line_x, current_y)
 
-  def _draw_underline(self, line: str, current_y: float):
+  def _draw_underline(self, phrase: str, line: str, current_y: float):
     text = self.text
-    start = text.find(self._underline)
+    start = text.find(phrase)
     line_start = text.find(line, self._underline_from)
     if start < 0 or line_start < 0:  # elided lines aren't in the text
       return
     self._underline_from = line_start + len(line)
-    a, b = max(start, line_start), min(start + len(self._underline), line_start + len(line))
+    a, b = max(start, line_start), min(start + len(phrase), line_start + len(line))
     if a >= b:
       return
     seg = line[a - line_start:b - line_start].strip()

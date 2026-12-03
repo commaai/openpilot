@@ -248,7 +248,8 @@ class TrainingGuideAttentionNotice(Scroller):
     self._scroller.add_widgets([
       GreyBigButton("welcome to openpilot", "scroll to continue",
                     gui_app.texture("icons_mici/setup/green_info.png", 64, 64)),
-      GreyBigButton("", "openpilot is a driver assistance system. It steers, and on supported cars, controls speed."),
+      GreyBigButton("", "openpilot is a driver assistance system."),
+      GreyBigButton("", "It can assist with steering, accelerating, and braking."),
       GreyBigButton("", "It works with an attentive driver, not without one. You must be ready to take over at all times."),
       GreyBigButton("", "openpilot is not a self-driving car. You are fully responsible for driving the car.",
                     underline="not a self-driving car"),
@@ -321,7 +322,7 @@ class TrainingGuide(NavWidget):
     def next_step(i: int) -> Callable[[], None]:
       return lambda: gui_app.push_widget(self._steps[i]) if i < len(self._steps) else completed_callback()
 
-    steps = [TrainingGuideAttentionNotice, TrainingGuideEngage, TrainingGuideMaxSpeed, TrainingGuideLaneChange]
+    steps: list[Callable[..., Widget]] = [TrainingGuideAttentionNotice, TrainingGuideEngage, TrainingGuideMaxSpeed, TrainingGuideLaneChange]
     if not skip_dm:
       steps += [TrainingGuidePreDMTutorial, TrainingGuideDMTutorial, TrainingGuideRecordFront]
     self._steps: list[Widget] = [step(continue_callback=next_step(i + 1)) for i, step in enumerate(steps)]
