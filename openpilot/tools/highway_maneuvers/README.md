@@ -5,7 +5,7 @@
 
 Test your vehicle's longitudinal response at highway speed. Every maneuver starts and ends at 65 mph. Waves run whole cycles from their natural start, so sines and triangles start and end at 0 accel, and speed swings up from 65 mph and back. No maneuver commands more than ±1 m/s² or takes speed more than 2 m/s (4.5 mph) from 65 mph, which limits the longest period at each amplitude. The suite runs:
 
-* **Sine waves:** ±0.25 m/s² at 2 and 8 s periods, ±0.5 m/s² at 5 and 10 s, and ±1 m/s² at 2 and 6 s
+* **Sine waves:** ±0.1 and ±0.25 m/s² at 2 and 8 s periods, ±0.5 m/s² at 5 and 10 s, and ±1 m/s² at 2 and 6 s
 * **Triangle waves:** ±0.5 m/s² at 4 s and ±1 m/s² at 8 s
 * **Square waves:** ±0.25 m/s² at 10 s, ±0.5 m/s² at 8 s and ±1 m/s² at 4 s
 * **Random noise:**
@@ -15,7 +15,7 @@ Test your vehicle's longitudinal response at highway speed. Every maneuver start
   * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The white noise runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
   * The noise uses fixed seeds, so every car sees the same sequence.
 
-Each run lasts 16 to 20 seconds (40 for the real-spectrum noise). The whole suite takes about 6 minutes and 7 miles of highway (64–70 mph), not counting pauses.
+Each run lasts 16 to 20 seconds (40 for the real-spectrum noise). The whole suite takes about 6.5 minutes and 7 miles of highway (64–70 mph), not counting pauses.
 
 ## Instructions
 
@@ -42,6 +42,14 @@ Each run lasts 16 to 20 seconds (40 for the real-spectrum noise). The whole suit
 ## Report
 
 Only runs that completed count toward the summary. Aborted runs are listed, collapsed and marked, next to their repeat. Every run has a plot of the accel signals, speed, engagement and pedals.
+
+On Toyotas the report also decodes the powertrain from the raw CAN in the logs, since the highway runs are mostly about how hard the car shifts or revs to follow the target:
+
+* **Engine rpm** for every Toyota, plotted for each run, with its swing and fastest rise and fall in rpm/s.
+* **Gear** on non-hybrids: the transmission's commanded gear and turbine rpm. Each run lists its downshifts, upshifts and the gears it used, and the plot shows the gear over time.
+* **Engine on/off** on hybrids: the share of the run with the engine running and how many times it started. The rpm figures only count while the engine runs, leaving out the flare at each start and the spin-down at each stop.
+
+The summary tables add these per maneuver.
 
 * **Sine, triangle and square waves:**
   * Each signal is fitted at the wave's fundamental frequency over all but the first cycle, against `longitudinalPlan.aTarget`. The signals are `carOutput.actuatorsOutput.accel`, `carState.aEgo` and `deviceMotion`.

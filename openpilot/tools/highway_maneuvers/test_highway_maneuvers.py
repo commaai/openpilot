@@ -10,6 +10,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL, DT_MDL
 from openpilot.tools.highway_maneuvers import highway_maneuversd as hm
 from openpilot.tools.highway_maneuvers import generate_report as gr
+from openpilot.tools.highway_maneuvers import powertrain
 
 DELAY = 0.2  # s, plant: pure delay, then first order lag
 TAU = 0.3  # s
@@ -30,7 +31,25 @@ class Plant:
     self.v += self.a * dt
 
 
-def drive(maneuvers, disturbances=None, time_scale=1., max_time=3600.):
+def toyota_can(t, rpm, running=True, gear=None, turbine=0.):
+  """A can event with ENGINE_RPM, and ECT1F03 when a gear is given"""
+  from opendbc.can import CANPacker
+  frames = [CANPacker('toyota_nodsu_pt_generated').make_can_msg('ENGINE_RPM', 0, {'RPM': rpm, 'ENGINE_RUNNING': int(running)})]
+  if gear is not None:
+    frames.append(CANPacker(powertrain.TOYOTA_TRANSMISSION_DBC).make_can_msg('ECT1F03', 0, {'NT': turbine, 'SFTOUT': gear - 1}))
+  e = log.Event.new_message(logMonoTime=int(t * 1e9) + 1_000_000_000)
+  e.init('can', len(frames))
+  for i, (addr, dat, bus) in enumerate(frames):
+    e.can[i].address, e.can[i].dat, e.can[i].src = addr, dat, bus
+  return e
+
+
+def toyota_cp(hybrid=False):
+  from opendbc.car.structs import CarParams
+  return CarParams.new_message(brand='toyota', carFingerprint='TOYOTA_RAV4_TSS2_2022' if hybrid else 'TOYOTA_RAV4_TSS2_2023')
+
+
+def drive(maneuvers, disturbances=None, time_scale=1., max_time=3600., toyota_gears=False):
   """Run the maneuver runner against the plant, logging car signals at 100 Hz and the plan at 20 Hz.
 
   disturbances: {(description, run_index): (seconds_into_run, 'disengage' | 'gas', duration)}
@@ -76,6 +95,11 @@ def drive(maneuvers, disturbances=None, time_scale=1., max_time=3600.):
     e.alertDebug.alertText1, e.alertDebug.alertText2 = text1, text2
     ev('longitudinalPlan', t + 1e-6).longitudinalPlan.aTarget = accel
     ev('deviceMotion', t + 2e-6).deviceMotion.accelerationDevice.x = plant.a
+    if toyota_gears:
+      # an 8 speed at 65 mph: kicks down to 7th past 0.4 m/s^2, 6th past 0.8
+      gear = 8 - int(plant.a > 0.4) - int(plant.a > 0.8)
+      turbine = plant.v * {8: 58.4, 7: 70.2, 6: 86.9}[gear]
+      msgs.append(toyota_can(t + 4e-6, turbine + 30 * max(plant.a, 0), gear=gear, turbine=turbine))
 
     cmd = accel if long_active else 0.
     for i in range(CTRL_PER_MDL):
@@ -102,12 +126,15 @@ def expected(period):
   return 1 / math.sqrt(1 + (w * TAU) ** 2), DELAY + math.atan(w * TAU) / w
 
 
-def make_report(msgs):
+def make_report(msgs, CP=None, html=None):
   from opendbc.car.structs import CarParams
+  CP = CP if CP is not None else CarParams.new_message()
   with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gr, '__file__', str(Path(tmp) / 'generate_report.py')):
-    output_fn, results = gr.report('TEST', 'test/route', None, CarParams.new_message(), log.InitData.new_message(),
+    output_fn, results = gr.report('TEST', 'test/route', None, CP, log.InitData.new_message(),
                                    gr.split_maneuvers(msgs), open_browser=False)
     assert output_fn.exists()
+    if html is not None:
+      html.append(output_fn.read_text())
   return results
 
 
@@ -209,6 +236,44 @@ class TestHighwayManeuvers(unittest.TestCase):
     profile = gr.band_rms(np.array(maneuvers[6].actions[0].accel_bp), DT_MDL)
     for want, target, out in zip(profile, r['target_band_rms'], r['signals']['actuatorsOutput.accel']['band_rms'], strict=True):
       assert abs(target - want) < 0.2 * want and abs(out - target) < 0.05 * target + 1e-4, (want, target, out)
+
+  def test_toyota_gears_and_rpm(self):
+    t = np.arange(0, 10, 0.02)
+    gears = np.where((t > 3) & (t < 6), 6, 7)
+    msgs = [toyota_can(ti, 1800 + 300 * (g == 6), gear=int(g), turbine=1700.) for ti, g in zip(t, gears, strict=True)]
+    pt = powertrain.decode(msgs, toyota_cp(), 1_000_000_000)
+    assert pt.has_gear and not pt.has_engine_stops
+    np.testing.assert_array_equal(pt.gear, gears)
+    m = powertrain.metrics(pt, 0., 10.)
+    assert (m['downshifts'], m['upshifts'], m['gears']) == (1, 1, [6, 7])
+    assert abs(m['rpm_peak_to_peak'] - 300) < 1
+
+    # a brand that isn't decoded
+    from opendbc.car.structs import CarParams
+    assert powertrain.decode(msgs, CarParams.new_message(brand='honda'), 0) is None
+
+  def test_hybrid_engine_starts_not_counted(self):
+    t = np.arange(0, 10, 0.02)
+    running = (t > 2) & (t < 8)
+    # engine flares 0 -> 1200 rpm at its start, then revs up slowly at 100 rpm/s
+    rpm = np.where(running, 1200 + 100 * np.clip(t - 4, 0, None), 0.)
+    msgs = [toyota_can(ti, r, running=bool(on)) for ti, r, on in zip(t, rpm, running, strict=True)]
+    pt = powertrain.decode(msgs, toyota_cp(hybrid=True), 1_000_000_000)
+    assert pt.has_engine_stops and not pt.has_gear
+    m = powertrain.metrics(pt, 0., 10.)
+    assert m['engine_starts'] == 1 and abs(m['engine_on'] - 0.6) < 0.02
+    assert m['rpm_max_rise'] < 150, m  # the 0 -> 1200 flare and the stop are left out
+    assert m['rpm_max_fall'] < 50, m
+
+  def test_report_with_toyota_powertrain(self):
+    maneuvers = [hm.periodic('sine', 1.0, 6.), hm.noise(0.225, None, 2)]
+    msgs, _ = drive(maneuvers, toyota_gears=True)
+    html: list[str] = []
+    results = make_report(msgs, toyota_cp(), html)
+    r = results[maneuvers[0].description][0]['powertrain']
+    # each cycle peaks past 0.8 m/s^2: 7th then 6th on the way up, back to 8th on the way down
+    assert r['gears'] == [6, 7, 8] and r['downshifts'] >= 6 and r['downshifts'] == r['upshifts'], r
+    assert 'downshifts' in html[0] and 'gears used' in html[0] and 'engine rpm peak to peak' in html[0]
 
   def test_late_model_frames(self):
     # 3% slow model frames stretch the profile in wall time: the report follows the real period

@@ -16,6 +16,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.utils import tabulate
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.highway_maneuvers import powertrain
 from openpilot.tools.longitudinal_maneuvers.generate_report import format_car_params
 
 # matches highway_maneuversd descriptions
@@ -47,6 +48,11 @@ class Run:
     self.t0 = next(m.logMonoTime for m in msgs if m.which() == 'longitudinalPlan')
     complete = [m.logMonoTime for m in msgs if m.which() == 'alertDebug' and m.alertDebug.alertText1 == 'Complete']
     self.t_end = ((complete[0] if complete else msgs[-1].logMonoTime) - self.t0) / 1e9
+    self.powertrain: powertrain.Powertrain | None = None  # engine rpm and gear from CAN, where the car is supported
+
+  def powertrain_metrics(self):
+    """Over the whole run: shifts often come on the first cycle"""
+    return powertrain.metrics(self.powertrain, 0., self.t_end) if self.powertrain is not None else {}
 
   def series(self, which, getter):
     data = [(m.logMonoTime, getter(getattr(m, which))) for m in self.msgs if m.which() == which]
@@ -136,6 +142,7 @@ def periodic_metrics(run, period, kind):
 
   if kind == 'square':
     metrics['edges'] = square_edges(run, t_plan, a_target, period, period / 2, t_end)
+  metrics['powertrain'] = run.powertrain_metrics()
   return metrics
 
 
@@ -222,6 +229,7 @@ def noise_metrics(run):
     metrics['jerk_rms'] = float(np.sqrt(np.mean(np.gradient(smooth(t, a_ego), t) ** 2)))
   t, v = window(*run.series('carState', lambda m: m.vEgo), 1.0, t_end)
   metrics['speed_std'] = float(v.std()) if len(v) else float('nan')
+  metrics['powertrain'] = run.powertrain_metrics()
   return metrics
 
 
@@ -257,6 +265,8 @@ def run_html(metrics, noise):
   html += tabulate(rows, headers=headers, tablefmt='html', numalign='left') + '\n'
   if noise:
     html += band_html
+  if metrics.get('powertrain'):
+    html += f'<h3 style="font-weight: normal">Powertrain: {powertrain.describe(metrics["powertrain"])}</h3>\n'
   return html
 
 
@@ -270,10 +280,16 @@ def plot_run(run, CP):
   _, long_active = run.series('carControl', lambda m: m.longActive)
   _, gas = run.series('carState', lambda m: m.gasPressed)
   _, brake = run.series('carState', lambda m: m.brakePressed)
+  pt = run.powertrain
+  show_rpm = pt is not None and len(pt.engine_rpm) > 0
+  # gear on cars with a stepped transmission, else whether the engine runs on hybrids
+  show_gear = pt is not None and pt.has_gear
+  show_engine_on = pt is not None and not show_gear and pt.has_engine_stops
+  ratios = [5, 3, 1, 1] + ([3] if show_rpm else []) + ([2] if show_gear or show_engine_on else [])
 
   plt.rcParams['font.size'] = 40
-  fig = plt.figure(figsize=(30, 26))
-  ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
+  fig = plt.figure(figsize=(30, 26 + 6 * (len(ratios) - 4)))
+  ax = fig.subplots(len(ratios), 1, sharex=True, gridspec_kw={'height_ratios': ratios})
   ax[0].grid(linewidth=4)
   ax[0].plot(t_cc, cc, label='carControl.actuators.accel', linewidth=6)
   ax[0].plot(t_co, co, label='carOutput.actuatorsOutput.accel', linewidth=6)
@@ -290,6 +306,27 @@ def plot_run(run, CP):
   ax[3].plot(t_cs, gas, label='gasPressed', linewidth=6)
   ax[3].plot(t_cs, brake, label='brakePressed', linewidth=6)
   for i in (2, 3):
+    ax[i].set_yticks([0, 1], minor=False)
+    ax[i].set_ylim(-1, 2)
+    ax[i].legend()
+  i = 4
+  if show_rpm:
+    ax[i].grid(linewidth=4)
+    ax[i].plot(pt.t_engine, pt.engine_rpm, 'r', label='engine rpm', linewidth=6)
+    if len(pt.turbine_rpm):
+      ax[i].plot(pt.t_transmission, pt.turbine_rpm, color='tab:purple', label='turbine rpm', linewidth=6)
+    ax[i].set_ylabel('rpm')
+    ax[i].legend()
+    i += 1
+  if show_gear:
+    ax[i].grid(linewidth=4)
+    ax[i].step(pt.t_transmission, pt.gear, where='post', color='k', label='gear', linewidth=6)
+    ax[i].set_yticks(range(int(pt.gear.min()), int(pt.gear.max()) + 1))
+    ax[i].set_ylim(pt.gear.min() - 0.5, pt.gear.max() + 0.5)
+    ax[i].set_ylabel('gear')
+    ax[i].legend()
+  elif show_engine_on:
+    ax[i].step(pt.t_engine, pt.engine_running, where='post', color='k', label='engine running', linewidth=6)
     ax[i].set_yticks([0, 1], minor=False)
     ax[i].set_ylim(-1, 2)
     ax[i].legend()
@@ -316,6 +353,29 @@ def mean_of(results, *path):
   return float(np.mean(vals)) if vals else None
 
 
+POWERTRAIN_COLUMNS = (
+  # (header, metric, digits, scale)
+  ('engine rpm peak to peak', 'rpm_peak_to_peak', 0, 1.),
+  ('max rpm rise (rpm/s)', 'rpm_max_rise', 0, 1.),
+  ('downshifts', 'downshifts', 1, 1.),
+  ('upshifts', 'upshifts', 1, 1.),
+  ('engine on (%)', 'engine_on', 0, 100.),
+)
+
+
+def powertrain_columns(rows_results):
+  """Headers and a function giving each row's cells, for the powertrain metrics any of these results have"""
+  present = [c for c in POWERTRAIN_COLUMNS if any(c[1] in r.get('powertrain', {}) for rs in rows_results for r in rs)]
+  has_gears = any('gears' in r.get('powertrain', {}) for rs in rows_results for r in rs)
+
+  def cells(rs):
+    row = [fmt(mean_of(rs, 'powertrain', key), digits, scale) for _, key, digits, scale in present]
+    if has_gears:
+      row.append(', '.join(str(g) for g in sorted({g for r in rs for g in r.get('powertrain', {}).get('gears', [])})))
+    return row
+  return [c[0] for c in present] + (['gears used'] if has_gears else []), cells
+
+
 def summary_tables(maneuvers, results):
   html = ["<h2>Summary</h2>\n",
           "<p>Only completed runs count. Periodic runs are fitted at their fundamental over all but the first cycle: gain is signal / aTarget " +
@@ -329,6 +389,8 @@ def summary_tables(maneuvers, results):
     for label in SUMMARY_SIGNALS:
       cols += [f'{label} gain', f'{label} lag (ms)']
     cols += ['aEgo offset', 'aEgo RMS error', 'RMS error, lag removed', 'speed drift (m/s)', 'rise time (s)', 'overshoot (%)']
+    pt_cols, pt_cells = powertrain_columns([results[d] for d, _ in periodic])
+    cols += pt_cols
     table = []
     for d, runs in periodic:
       rs = results[d]
@@ -338,7 +400,7 @@ def summary_tables(maneuvers, results):
       row += [fmt(mean_of(rs, 'signals', 'aEgo', 'offset')), fmt(mean_of(rs, 'rms_error')),
               fmt(mean_of(rs, 'rms_error_no_lag')), fmt(mean_of(rs, 'speed_drift')),
               fmt(mean_of(rs, 'edges', 'rise_time')), fmt(mean_of(rs, 'edges', 'overshoot'), 0, 100)]
-      table.append(row)
+      table.append(row + pt_cells(rs))
     html.append("<h3>Sine, triangle and square waves</h3>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
 
   noise = [(d, runs) for d, runs in maneuvers if NOISE_RE.match(d)]
@@ -347,6 +409,8 @@ def summary_tables(maneuvers, results):
     for label in SUMMARY_SIGNALS:
       cols += [f'{label} std', f'{label} gain', f'{label} corr', f'{label} lag (ms)']
     cols += ['aEgo jerk RMS (m/s^3)', 'vEgo std (m/s)']
+    pt_cols, pt_cells = powertrain_columns([results[d] for d, _ in noise])
+    cols += pt_cols
     table = []
     for d, runs in noise:
       rs = results[d]
@@ -355,7 +419,7 @@ def summary_tables(maneuvers, results):
         row += [fmt(mean_of(rs, 'signals', label, 'std'), 3), fmt(mean_of(rs, 'signals', label, 'gain')),
                 fmt(mean_of(rs, 'signals', label, 'corr')), fmt(mean_of(rs, 'signals', label, 'lag'), 0, 1000)]
       row += [fmt(mean_of(rs, 'jerk_rms')), fmt(mean_of(rs, 'speed_std'))]
-      table.append(row)
+      table.append(row + pt_cells(rs))
     html.append("<h3>Random noise</h3>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
   return html
 
@@ -390,6 +454,7 @@ def report(platform, route, _description, CP, ID, maneuvers, open_browser=True):
     for i, msgs in enumerate(runs):
       completed = run_completed(msgs)
       run = Run(msgs)
+      run.powertrain = powertrain.decode(msgs, CP, run.t0)
       _, long_active = run.series('carControl', lambda m: m.longActive)
       valid = completed and bool(np.all(long_active))
       title = f'Run #{i + 1}' + ('' if valid else ' <span style="color: red">(aborted, repeated later)</span>' if not completed

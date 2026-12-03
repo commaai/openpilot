@@ -191,7 +191,7 @@ def measured_noise(seed: int) -> HighwayManeuver:
 MANEUVERS = [
   # small and large sines at short, medium and long periods. the speed limit caps the period: from phase 0 a sine
   # swings speed by up to A*T/pi, a triangle A*T/4 and a square A*T/2, so +-1 m/s^2 waves stop at 6, 8 and 4 s
-  *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 8.), (0.5, 5.), (0.5, 10.), (1.0, 2.), (1.0, 6.))],
+  *[periodic('sine', a, p) for a, p in ((0.1, 2.), (0.1, 8.), (0.25, 2.), (0.25, 8.), (0.5, 5.), (0.5, 10.), (1.0, 2.), (1.0, 6.))],
   *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (1.0, 8.))],
   *[periodic('square', a, p) for a, p in ((0.25, 10.), (0.5, 8.), (1.0, 4.))],
   # baseline with no injected noise, then noise shaped like the real plan's, then white noise under and at
