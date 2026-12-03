@@ -320,7 +320,7 @@ class LongitudinalMpc:
       # smoothly fall back to the more pessimistic radar trajectory when radar requires hard braking
       x_obs_radar = radar_xv[0, 0] + get_stopped_equivalence_factor(radar_xv[0, 1], brake=max(-ACCEL_MIN, -a_lead))
       d_hi, d_lo = (STOP_DISTANCE + get_stopped_equivalence_factor(v_ego, brake=a) for a in LEAD_FALLBACK_RANGE)
-      w = np.interp(x_obs_radar, [d_lo, d_hi], [1.0, 0.0])
+      w = np.interp(x_obs_radar, [d_lo, d_hi + 0.5], [1.0, 0.0])
 
       x_obs_fused_comfort = lead_xv[:, 0] + get_stopped_equivalence_factor(lead_xv[:, 1])
       x_obs_radar_comfort = radar_xv[:, 0] + get_stopped_equivalence_factor(radar_xv[:, 1])
