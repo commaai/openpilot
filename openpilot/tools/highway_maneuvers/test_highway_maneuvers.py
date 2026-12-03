@@ -121,6 +121,14 @@ class TestHighwayManeuvers(unittest.TestCase):
       assert np.abs(a).max() <= hm.MAX_ACCEL + 1e-6
       assert gr.PERIODIC_RE.match(m.description) or gr.NOISE_RE.match(m.description)
 
+  def test_measured_noise_spectrum(self):
+    m = next(m for m in hm.MANEUVERS if 'measured aTarget spectrum' in m.description)
+    measured = gr.band_rms(np.array(m.actions[0].accel_bp), DT_MDL)
+    for (lo, hi, rms), got in zip(hm.ATARGET_NOISE_BANDS, measured, strict=True):
+      # a 40 s band estimate spreads by ~10-15%
+      assert abs(got - rms) < 0.2 * rms, (lo, hi, got, rms)
+    assert [(lo, hi) for lo, hi, _ in hm.ATARGET_NOISE_BANDS] == list(gr.NOISE_BANDS)
+
   def test_full_suite_sequencing(self):
     # every maneuver completes exactly once without driver input, and speed stays near the target
     runner = hm.ManeuverRunner(hm.MANEUVERS)
@@ -140,7 +148,7 @@ class TestHighwayManeuvers(unittest.TestCase):
 
   def test_abort_resume_and_report(self):
     maneuvers = [hm.periodic('sine', 1.0, 5.), hm.periodic('square', 1.0, 4.), hm.periodic('triangle', 1.0, 8.),
-                 hm.noise(0., None, 0), hm.noise(0.225, None, 2), hm.noise(0.15, 1., 10)]
+                 hm.noise(0., None, 0), hm.noise(0.225, None, 2), hm.noise(0.15, 1., 10), hm.measured_noise(20)]
     disturbances = {(maneuvers[0].description, 0): (6.0, 'disengage', 2.0),
                     (maneuvers[4].description, 0): (3.0, 'gas', 1.0)}
     msgs, runs_started = drive(maneuvers, disturbances)
@@ -169,13 +177,19 @@ class TestHighwayManeuvers(unittest.TestCase):
         assert abs(r['edges']['rise_time'] - 2.197 * TAU) < 0.05, r['edges']
         assert r['edges']['overshoot'] < 0.01
 
-    for m in maneuvers[4:]:
+    for m in maneuvers[4:6]:
       r = results[m.description][0]
       out, a_ego = r['signals']['actuatorsOutput.accel'], r['signals']['aEgo']
       # the 100 Hz output holds each 20 Hz target: a perfect pass-through reads exactly that
       assert out['corr'] > 0.99 and abs(out['gain'] - 1) < 0.02 and out['lag'] < 0.015, out
       assert a_ego['lag'] >= DELAY - 0.02 and a_ego['corr'] > 0.5, a_ego
     assert results[maneuvers[3].description][0]['target_std'] == 0.
+
+    # the report measures the injected spectrum back, and the output passes it through
+    r = results[maneuvers[6].description][0]
+    profile = gr.band_rms(np.array(maneuvers[6].actions[0].accel_bp), DT_MDL)
+    for want, target, out in zip(profile, r['target_band_rms'], r['signals']['actuatorsOutput.accel']['band_rms'], strict=True):
+      assert abs(target - want) < 0.2 * want and abs(out - target) < 0.05 * target + 1e-4, (want, target, out)
 
   def test_late_model_frames(self):
     # 3% slow model frames stretch the profile in wall time: the report follows the real period

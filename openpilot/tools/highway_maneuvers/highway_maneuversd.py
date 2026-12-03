@@ -26,6 +26,18 @@ NOISE_DURATION = 20.  # s
 # the noise runs peak at half of that range: 0.15 m/s^2 is the reasonable level, and they stay at or under 1.5x of it
 NOISE_STD_PER_MAX = 1 / 2.5  # gaussian std as a fraction of the clipped peak
 
+# measured longitudinalPlan.aTarget noise on Toyota hybrids with the unfiltered plan: rms (m/s^2) in bands of
+# periods (s). almost all of it is slow, unlike white noise. generate_report.py measures runs in the same bands
+ATARGET_NOISE_BANDS = (
+  (4., 20., 0.057),
+  (2., 4., 0.019),
+  (1., 2., 0.010),
+  (0.5, 1., 0.007),
+  (0.25, 0.5, 0.0036),
+  (0., 0.25, 0.0038),
+)
+SPECTRUM_NOISE_DURATION = 40.  # s, long enough for a few cycles of the 4-20 s band
+
 
 def _times(duration: float) -> np.ndarray:
   return np.arange(int(round(duration / DT_MDL)) + 1) * DT_MDL
@@ -66,6 +78,31 @@ def noise_profile(peak: float, bandwidth: float | None, seed: int) -> np.ndarray
   x = np.clip(x - x.mean(), -peak, peak)
   x[0] = x[-1] = 0.  # start and end without a step
   return x
+
+
+def band_mask(freqs: np.ndarray, min_period: float, max_period: float) -> np.ndarray:
+  return (freqs >= 1 / max_period) & (freqs < (1 / min_period if min_period > 0 else np.inf))
+
+
+def spectrum_noise_profile(bands, duration: float, seed: int) -> np.ndarray:
+  """Noise with the given rms in each band of periods: random phases with a fixed seed, flat within each band"""
+  n = len(_times(duration))
+  freqs = np.fft.rfftfreq(n, DT_MDL)
+  rng = np.random.default_rng(seed)
+  x = np.zeros(n)
+  for min_period, max_period, rms in bands:
+    spectrum = np.zeros(len(freqs), dtype=complex)
+    mask = band_mask(freqs, min_period, max_period)
+    spectrum[mask] = np.exp(2j * np.pi * rng.random(mask.sum()))
+    band = np.fft.irfft(spectrum, n)
+    x += band / band.std() * rms
+  # ease in and out over 1 s so the run starts and ends at 0, then restore the total rms
+  total = np.sqrt(sum(rms ** 2 for *_, rms in bands))
+  ramp = int(1. / DT_MDL)
+  taper = np.ones(n)
+  taper[:ramp] = taper[-ramp:][::-1] = 0.5 - 0.5 * np.cos(np.pi * np.arange(ramp) / ramp)
+  x = (x - x.mean()) * taper
+  return x / x.std() * total
 
 
 @dataclass
@@ -113,7 +150,13 @@ def periodic(kind: str, amplitude: float, period: float) -> HighwayManeuver:
 
 def noise(peak: float, bandwidth: float | None, seed: int) -> HighwayManeuver:
   band = 'white' if bandwidth is None else f'{bandwidth:g}Hz band'
-  return _maneuver('noise', f"noise: {peak:g}m/s^2 peak, {band}", noise_profile(peak, bandwidth, seed))
+  profile = noise_profile(peak, bandwidth, seed)
+  return _maneuver('noise', f"noise: {peak:g}m/s^2 peak ({profile.std():.2g} rms), {band}", profile)
+
+
+def measured_noise(seed: int) -> HighwayManeuver:
+  profile = spectrum_noise_profile(ATARGET_NOISE_BANDS, SPECTRUM_NOISE_DURATION, seed)
+  return _maneuver('noise', f"noise: {profile.std():.2g}m/s^2 rms, measured aTarget spectrum", profile)
 
 
 MANEUVERS = [
@@ -121,11 +164,12 @@ MANEUVERS = [
   *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 10.), (0.5, 5.), (1.0, 5.), (2.0, 2.), (2.0, 6.))],
   *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (2.0, 8.))],
   *[periodic('square', a, p) for a, p in ((0.5, 12.), (1.0, 4.), (2.0, 4.))],
-  # baseline with no injected noise, then white noise under and at 1.5x the reasonable 0.15 m/s^2, and band-limited noise
+  # baseline with no injected noise, then noise shaped like the real plan's, then white noise under and at
+  # 1.5x the reasonable 0.15 m/s^2 peak
   noise(0., None, 0),
+  measured_noise(20),
   noise(0.1, None, 1),
   noise(0.225, None, 2),
-  noise(0.15, 1., 10),
 ]
 
 

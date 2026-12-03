@@ -10,12 +10,12 @@ Test your vehicle's longitudinal response at highway speed. Every maneuver is ce
 * **Square waves:** ±0.5 m/s² at 12 s, ±1 m/s² at 4 s and ±2 m/s² at 4 s
 * **Random noise:**
   * A baseline with no injected noise, to show the sensor noise floor.
-  * White noise peaking at 0.1 and 0.225 m/s².
-  * 1 Hz band-limited noise peaking at 0.15 m/s².
-  * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
+  * 40 s of noise shaped like real `aTarget` noise: the rms of each band of periods matches the unfiltered plan on Toyota hybrids (0.062 m/s² rms in total, almost all of it in 4–20 s periods).
+  * White noise peaking at 0.1 and 0.225 m/s² (0.039 and 0.089 rms). This is much faster noise than the real plan has.
+  * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The white noise runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
   * The noise uses fixed seeds, so every car sees the same sequence.
 
-Each run lasts 16 to 24 seconds. The whole suite takes about 6 minutes and 7 miles of highway (60–70 mph), not counting pauses.
+Each run lasts 16 to 24 seconds (40 for the real-spectrum noise). The whole suite takes about 6 minutes and 7 miles of highway (60–70 mph), not counting pauses.
 
 ## Instructions
 
@@ -51,5 +51,6 @@ Only runs that completed count toward the summary. Aborted runs are listed, coll
   * Square waves with half periods of at least 2 s also report the 10–90% rise time and overshoot of `aEgo` at each edge.
 * **Noise:**
   * Each signal is compared to the injected noise at the best lag (within 1.5 s): **gain**, **correlation** and **lag**, plus its std.
+  * Each signal's rms in bands of periods (4–20 s, 2–4 s, 1–2 s, 0.5–1 s, 0.25–0.5 s and under 0.25 s), so you can see which frequencies the car passes through, filters or adds.
   * The ride is summarized by the `aEgo` jerk RMS and the speed std.
   * Compare against the baseline run to separate the car's response from sensor noise.

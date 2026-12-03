@@ -20,7 +20,7 @@ from openpilot.tools.longitudinal_maneuvers.generate_report import format_car_pa
 
 # matches highway_maneuversd descriptions
 PERIODIC_RE = re.compile(r"^(?P<kind>sine|triangle|square): \+-(?P<amplitude>[\d.]+)m/s\^2, (?P<period>[\d.]+)s period")
-NOISE_RE = re.compile(r"^noise: (?P<peak>[\d.]+)m/s\^2 peak")
+NOISE_RE = re.compile(r"^noise: ")
 
 # (label, message type, value getter)
 SIGNALS = [
@@ -31,6 +31,8 @@ SIGNALS = [
 ]
 SUMMARY_SIGNALS = ('actuatorsOutput.accel', 'aEgo', 'deviceMotion.x')
 MAX_NOISE_LAG = 1.5  # s, cross-correlation search window
+# bands of periods (s) for noise rms, matching highway_maneuversd.ATARGET_NOISE_BANDS
+NOISE_BANDS = ((4., 20.), (2., 4.), (1., 2.), (0.5, 1.), (0.25, 0.5), (0., 0.25))
 MIN_EDGE_HALF_PERIOD = 2.0  # s, shorter square halves don't settle, so rise time and overshoot aren't measured
 
 
@@ -148,6 +150,25 @@ def square_edges(run, t_plan, a_target, period):
           'overshoot': float(np.mean(overshoot)) if overshoot else float('nan'), 'edges': len(overshoot)}
 
 
+def band_rms(x, dt):
+  """rms of x in each of NOISE_BANDS, from its Hann windowed spectrum (a plain window leaks the strong slow band into its neighbors)"""
+  x = np.asarray(x, dtype=float) - np.mean(x)
+  w = np.hanning(len(x))
+  power = np.abs(np.fft.rfft(x * w)) ** 2 * 2 / (len(x) ** 2 * np.mean(w ** 2))
+  freqs = np.fft.rfftfreq(len(x), dt)
+  return [float(np.sqrt(power[(freqs >= 1 / hi) & (freqs < (1 / lo if lo > 0 else np.inf))].sum())) for lo, hi in NOISE_BANDS]
+
+
+def to_plan_rate(y):
+  """10 ms grid -> 50 ms (the plan's rate) by block means, so faster content doesn't alias into the bands"""
+  n = len(y) // 5 * 5
+  return np.asarray(y[:n]).reshape(-1, 5).mean(axis=1)
+
+
+def band_label(lo, hi):
+  return f'under {hi:g} s' if lo == 0 else f'{lo:g}-{hi:g} s'
+
+
 def noise_metrics(run):
   """How much of the injected noise each signal follows (cross-correlation lag, gain and r^2), plus ride roughness"""
   t_plan, a_target = run.target()
@@ -156,7 +177,7 @@ def noise_metrics(run):
   grid = time_grid(1.0, t_end)  # skip the first second
   x = held(t_plan, a_target, grid)
   x = x - x.mean()
-  metrics = {'target_std': float(x.std()), 'signals': {}}
+  metrics = {'target_std': float(x.std()), 'target_band_rms': band_rms(to_plan_rate(x), 0.05), 'signals': {}}
 
   for label, which, getter in SIGNALS:
     t, y = run.series(which, getter)
@@ -164,7 +185,7 @@ def noise_metrics(run):
       continue
     yi = held(t, y, grid)  # the 100 Hz commands are held too, interpolating would smear every 20 Hz step
     yi = yi - yi.mean()
-    sig = {'std': float(yi.std())}
+    sig = {'std': float(yi.std()), 'band_rms': band_rms(to_plan_rate(yi), 0.05)}
     if metrics['target_std'] > 1e-4:
       lags = np.arange(int(MAX_NOISE_LAG / dt) + 1)
       corr = [np.corrcoef(x[:len(x) - k], yi[k:])[0, 1] for k in lags]
@@ -196,6 +217,10 @@ def run_html(metrics, noise):
     rows = [[label, f"{s['std']:.3f}", fmt(s.get('std_ratio')), fmt(s.get('gain')), fmt(s.get('corr')), fmt(s.get('lag'), 0, 1000)]
             for label, s in metrics['signals'].items()]
     headers = ['signal', 'std (m/s^2)', 'std / aTarget std', 'gain', 'correlation', 'lag (ms)']
+    band_rows = [['longitudinalPlan.aTarget'] + [f'{r:.4f}' for r in metrics['target_band_rms']]]
+    band_rows += [[label] + [f'{r:.4f}' for r in s['band_rms']] for label, s in metrics['signals'].items()]
+    band_html = '<h3 style="font-weight: normal">rms by band of periods (m/s^2)</h3>\n' + \
+                tabulate(band_rows, headers=['signal'] + [band_label(*b) for b in NOISE_BANDS], tablefmt='html', numalign='left') + '\n'
   else:
     html = f'<h3 style="font-weight: normal">aEgo RMS error {metrics["rms_error"]:.2f} m/s^2 ' + \
            f'({metrics.get("rms_error_no_lag", float("nan")):.2f} with the lag removed), speed drift {metrics["speed_drift"]:+.2f} m/s'
@@ -207,6 +232,8 @@ def run_html(metrics, noise):
     rows = [[label, f"{s['gain']:.2f}", fmt(s['lag'], 0, 1000), fmt(s['phase_deg'], 0), f"{s['offset']:+.2f}"] for label, s in metrics['signals'].items()]
     headers = ['signal vs aTarget (fundamental)', 'gain', 'lag (ms)', 'phase (deg)', 'offset (m/s^2)']
   html += tabulate(rows, headers=headers, tablefmt='html', numalign='left') + '\n'
+  if noise:
+    html += band_html
   return html
 
 
