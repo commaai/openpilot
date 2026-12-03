@@ -271,7 +271,7 @@ class TrainingGuideEngage(NavScroller):
                     gui_app.texture("icons_mici/offroad_alerts/green_wheel.png", 64, 64)),
       GreyBigButton("", "While engaged, you can override the accelerator and steering at any time."),
       GreyBigButton("", "Disengage at any time by pressing the brake or your car's cancel button."),
-      GreyBigButton("", "See your car owner's manual for info and limits that may apply."),
+      GreyBigButton("", "See your car's manual for info and limits that may apply."),
       GreyBigButton("read more about openpilot limitations", "swipe for QR code",
                     gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 56, flip_x=True)),
       QR("https://docs.comma.ai/limitations"),
