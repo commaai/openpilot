@@ -222,7 +222,11 @@ body:has(.cn-landing) #app > .cn-header { display: none; }
 
 /* phones: the device and log tables down to what identifies a row, and tap targets of at least 32px */
 @media (max-width: 760px) {
-  .page { padding: 8px 12px 24px; }
+  /* never wider than the phone: what doesn't fit wraps, and what still doesn't is cut rather than scrolling the page sideways */
+  .page { padding: 8px 12px 24px; overflow-x: clip; }
+  #main { overflow-x: hidden; }
+  .inline-form { flex-wrap: wrap; }
+  .inline-form .field { width: min(260px, 100%); }
   .device-info h2 { font-size: 16px; }
   .device-head > .device-map { display: none; }
   .page-tabs .tab[data-tab="map"] { display: revert; }
