@@ -30,7 +30,6 @@ class Provider(str):
 
 class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
-  ONROAD_FETCH_INTERVAL = 60.0
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
 
@@ -148,15 +147,13 @@ class PrimeState:
   def _worker_thread(self) -> None:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
-    last_fetch = 0.0
+    frame = 0
     while self._running:
-      # devices without OBD power are only on while driving, so check for pairing onroad too
-      should_fetch = not ui_state.started or not self.is_paired()
-      interval = self.ONROAD_FETCH_INTERVAL if ui_state.started else self.FETCH_INTERVAL
-      if device._awake and should_fetch and time.monotonic() - last_fetch >= interval:
-        last_fetch = time.monotonic()
+      # without OBD power, the device is only on while driving, so check for pairing once a minute onroad
+      if device._awake and (not ui_state.started or (not self.is_paired() and frame % 12 == 0)):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
+      frame += 1
 
       for _ in range(int(self.FETCH_INTERVAL / self.SLEEP_INTERVAL)):
         if not self._running:
