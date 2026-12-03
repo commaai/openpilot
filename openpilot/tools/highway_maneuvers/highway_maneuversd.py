@@ -13,10 +13,14 @@ TARGET_SPEED = 65. * CV.MPH_TO_MS  # every maneuver is centered on this speed
 MAX_ACCEL = 1.0  # m/s^2, no profile commands more than this
 MAX_SPEED_DEV = 1.0  # m/s, no profile swings speed more than this either side of TARGET_SPEED
 
-READY_SPEED_DEV = 0.5  # m/s, speed must be this close to the maneuver's start speed
-READY_TIME = 3.0  # s, for this long before a run starts
-SETUP_GAIN = 0.5  # 1/s, accel per m/s of speed error while setting up
+# between maneuvers: approach the next start speed, then command exactly 0 accel for READY_TIME so every run starts
+# from a settled car. speed must stay within READY_SPEED_DEV of the start speed while holding, or the approach resumes
+SETTLE_SPEED_DEV = 0.1  # m/s, start holding 0 accel this close to the start speed
+READY_SPEED_DEV = 0.5  # m/s
+READY_TIME = 3.0  # s
+SETUP_GAIN = 0.5  # 1/s, accel per m/s of speed error while approaching
 SETUP_ACCEL_MAX = 1.0  # m/s^2
+SETUP_JERK = 1.0  # m/s^3, setup accel ramps instead of stepping
 MESSAGE_TIME = 1.0  # s, how long 'Complete' and abort messages show
 
 MIN_DURATION = 16.  # s, periodic runs are at least this long and at least 2 cycles
@@ -108,23 +112,39 @@ def spectrum_noise_profile(bands, duration: float, seed: int) -> np.ndarray:
 @dataclass
 class HighwayManeuver(_Maneuver):
   kind: str = ''
+  _holding: bool = False  # at the start speed, commanding 0 accel
+  _setup_accel: float = 0.
 
   def get_accel(self, v_ego: float, long_active: bool, /) -> float:  # type: ignore[override]
     self._run_completed = False
-    ready = abs(v_ego - self.initial_speed) < READY_SPEED_DEV and long_active
-    self._ready_cnt = (self._ready_cnt + 1) if ready else 0
+    if self._active:
+      return self._step()
 
+    speed_error = self.initial_speed - v_ego
+    if not long_active:
+      self._holding = False
+      self._setup_accel = 0.
+    elif self._holding:
+      self._holding = abs(speed_error) < READY_SPEED_DEV
+    else:
+      self._holding = abs(speed_error) < SETTLE_SPEED_DEV
+
+    target = 0. if self._holding else float(np.clip(SETUP_GAIN * speed_error, -SETUP_ACCEL_MAX, SETUP_ACCEL_MAX))
+    step = SETUP_JERK * DT_MDL
+    self._setup_accel = float(np.clip(target, self._setup_accel - step, self._setup_accel + step))
+
+    # the ready time only counts once the command has reached 0
+    self._ready_cnt = (self._ready_cnt + 1) if self._holding and self._setup_accel == 0. else 0
     if self._ready_cnt > (READY_TIME / DT_MDL):
       self._active = True
-
-    if not self._active:
-      return float(np.clip(SETUP_GAIN * (self.initial_speed - v_ego), -SETUP_ACCEL_MAX, SETUP_ACCEL_MAX))
-
-    return self._step()
+      return self._step()
+    return self._setup_accel
 
   def reset(self):
     super().reset()
     self._ready_cnt = 0
+    self._holding = False
+    self._setup_accel = 0.
 
   @property
   def remaining(self) -> float:

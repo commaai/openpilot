@@ -133,18 +133,32 @@ class TestHighwayManeuvers(unittest.TestCase):
     # every maneuver completes exactly once without driver input, and speed stays near the target
     runner = hm.ManeuverRunner(hm.MANEUVERS)
     plant = Plant(hm.TARGET_SPEED)
-    completes, speeds = [], []
+    completes, speeds, accels, starts, setup = [], [], [], [], []
+    active_prev = False
     for _ in range(int(3600 / DT_MDL)):
       accel, text1, text2 = runner.update(plant.v, True, False, False)
       for _ in range(CTRL_PER_MDL):
         plant.step(accel)
+      active = text1.startswith('Active')
+      if active and not active_prev:
+        starts.append(len(accels))
+      setup.append(not active and text1 != 'Complete')
+      active_prev = active
       speeds.append(plant.v)
+      accels.append(accel)
       if text1 == 'Complete' and (not completes or completes[-1] != text2):
         completes.append(text2)
       if text1 == 'Maneuvers Finished':
         break
     assert completes == [m.description for m in hm.MANEUVERS]
     assert max(abs(np.array(speeds) - hm.TARGET_SPEED)) < hm.MAX_SPEED_DEV + 1.0
+
+    # every run starts after READY_TIME of exactly 0 accel, and setup accel ramps instead of stepping
+    hold = int(hm.READY_TIME / DT_MDL)
+    for start in starts:
+      assert all(a == 0. for a in accels[start - hold:start]), start
+    setup_steps = [abs(b - a) for a, b, is_setup in zip(accels, accels[1:], setup[1:], strict=False) if is_setup]
+    assert max(setup_steps) <= hm.SETUP_JERK * DT_MDL + 1e-9
 
   def test_abort_resume_and_report(self):
     maneuvers = [hm.periodic('sine', 1.0, 5.), hm.periodic('square', 1.0, 4.), hm.periodic('triangle', 1.0, 8.),
