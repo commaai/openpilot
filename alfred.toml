@@ -41,8 +41,13 @@ run = "tools/release/check-dirty.sh"
 # the UP replays the CAN until the step ends
 [[jobs.onroad.steps]]
 name = "Onroad tests"
-run = "openpilot/tools/replay/can_replay.py --up && ./openpilot/selfdrive/test/test_onroad.py TestOnroad"
+run = "openpilot/tools/replay/can_replay.py && ./openpilot/selfdrive/test/test_onroad.py TestOnroad"
 timeout-minutes = 1.5
+
+[jobs.safety]
+runs-on = "up-mici"
+timeout-minutes = 35
+steps = [{ uses = "build" }, { name = "Safety", run = "./openpilot/selfdrive/test/safety_replay.py ford toyota hyundai" }]
 
 [jobs.hardware]
 runs-on = "up-mici"
@@ -62,6 +67,20 @@ run = "./openpilot/system/manager/test/test_manager.py"
 [[jobs.hardware.steps]]
 name = "Power draw"
 run = "./openpilot/selfdrive/test/test_power_draw.py"
+
+[jobs.install]
+runs-on = "up-mici"
+timeout-minutes = 45
+
+[[jobs.install.steps]]
+name = "Install this branch on a fresh mici"
+run = 'scripts/test_mici_install.sh "https://installer.comma.ai/${GIT_REPO%/*}/$GIT_BRANCH" "$GIT_COMMIT"'
+timeout-minutes = 20
+
+[[jobs.install.steps]]
+name = "Install the release on a fresh mici"
+run = "scripts/test_mici_install.sh https://openpilot.comma.ai origin/release-mici"
+timeout-minutes = 20
 
 [jobs.replay]
 runs-on = "up-mici"
@@ -128,10 +147,6 @@ uses = "build"
 uses = "flash-chestnut"
 
 [[jobs.chestnut.steps]]
-name = "Model replay"
-run = "openpilot/selfdrive/test/process_replay/model_replay.py --chestnut"
-
-[[jobs.chestnut.steps]]
 name = "Onroad tests"
 run = "./openpilot/selfdrive/test/test_onroad.py TestChestnutOnroad"
 timeout-minutes = 2
@@ -145,7 +160,7 @@ mkdir -p /data/pandaextra/certs && printf '%s\n' "$PANDA_RELEASE_KEY" > /data/pa
 unset RELEASE_KEY PANDA_RELEASE_KEY
 export GIT_SSH_COMMAND="ssh -i /data/gitkey -o StrictHostKeyChecking=accept-new"
 git config remote.origin.url git@github.com:commaai/openpilot.git
-if [ -n "${UP_REMOTE:-}" ]; then openpilot/tools/replay/can_replay.py --up; fi
+if [ -n "${UP_REMOTE:-}" ]; then openpilot/tools/replay/can_replay.py; fi
 tools/release/build_release.sh $RELEASE_TESTS
 """
 

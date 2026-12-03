@@ -55,6 +55,7 @@ class ClientRedirectHandler(BaseHTTPRequestHandler):
       return
 
     query_parsed = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+    assert isinstance(self.server, ClientRedirectServer)
     with self.server.result_lock:
       if not self.server.query_params and ('code' in query_parsed or 'error' in query_parsed):
         self.server.query_params = query_parsed
@@ -159,7 +160,7 @@ if __name__ == '__main__':
   if args.method == 'jwt':
     if args.jwt is None:
       print("method JWT selected, but no JWT was provided")
-      exit(1)
+      sys.exit(1)
 
     set_token(args.jwt)
   else:
@@ -174,4 +175,4 @@ if __name__ == '__main__':
     pprint.pprint(me)
   except UnauthorizedError:
     print("Got invalid JWT")
-    exit(1)
+    sys.exit(1)
