@@ -67,6 +67,13 @@ class DeveloperLayout(Widget):
       callback=self._on_long_maneuver_mode,
     )
 
+    self._highway_maneuver_toggle = toggle_item(
+      lambda: tr("Highway Maneuver Mode"),
+      description="",
+      initial_state=self._params.get_bool("HighwayManeuverMode"),
+      callback=self._on_highway_maneuver_mode,
+    )
+
     self._lat_maneuver_toggle = toggle_item(
       lambda: tr("Lateral Maneuver Mode"),
       description="",
@@ -96,6 +103,7 @@ class DeveloperLayout(Widget):
       self._ssh_keys,
       self._joystick_toggle,
       self._long_maneuver_toggle,
+      self._highway_maneuver_toggle,
       self._lat_maneuver_toggle,
       self._alpha_long_toggle,
       self._ui_debug_toggle,
@@ -117,7 +125,7 @@ class DeveloperLayout(Widget):
 
     # Hide non-release toggles on release builds
     # TODO: we can do an onroad cycle, but alpha long toggle requires a deinit function to re-enable radar and not fault
-    for item in (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle):
+    for item in (self._joystick_toggle, self._long_maneuver_toggle, self._highway_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle):
       item.set_visible(not self._is_release)
 
     # CP gating
@@ -131,9 +139,11 @@ class DeveloperLayout(Widget):
 
       long_man_enabled = ui_state.has_longitudinal_control and ui_state.is_offroad()
       self._long_maneuver_toggle.action_item.set_enabled(long_man_enabled)
+      self._highway_maneuver_toggle.action_item.set_enabled(long_man_enabled)
       self._lat_maneuver_toggle.action_item.set_enabled(ui_state.is_offroad())
     else:
       self._long_maneuver_toggle.action_item.set_enabled(False)
+      self._highway_maneuver_toggle.action_item.set_enabled(False)
       self._lat_maneuver_toggle.action_item.set_enabled(False)
       self._alpha_long_toggle.set_visible(False)
 
@@ -144,6 +154,7 @@ class DeveloperLayout(Widget):
       ("SshEnabled", self._ssh_toggle),
       ("JoystickDebugMode", self._joystick_toggle),
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
+      ("HighwayManeuverMode", self._highway_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
@@ -161,26 +172,26 @@ class DeveloperLayout(Widget):
   def _on_enable_ssh(self, state: bool):
     self._params.put_bool("SshEnabled", state, block=True)
 
+  def _set_debug_mode(self, key: str, state: bool):
+    # joystick and the maneuver modes all take over controls, only one can be on
+    for other, item in (("JoystickDebugMode", self._joystick_toggle), ("LongitudinalManeuverMode", self._long_maneuver_toggle),
+                        ("HighwayManeuverMode", self._highway_maneuver_toggle), ("LateralManeuverMode", self._lat_maneuver_toggle)):
+      if other != key:
+        self._params.put_bool(other, False, block=True)
+        item.action_item.set_state(False)
+    self._params.put_bool(key, state, block=True)
+
   def _on_joystick_debug_mode(self, state: bool):
-    self._params.put_bool("JoystickDebugMode", state, block=True)
-    self._params.put_bool("LongitudinalManeuverMode", False, block=True)
-    self._long_maneuver_toggle.action_item.set_state(False)
-    self._params.put_bool("LateralManeuverMode", False, block=True)
-    self._lat_maneuver_toggle.action_item.set_state(False)
+    self._set_debug_mode("JoystickDebugMode", state)
 
   def _on_long_maneuver_mode(self, state: bool):
-    self._params.put_bool("LongitudinalManeuverMode", state, block=True)
-    self._params.put_bool("JoystickDebugMode", False, block=True)
-    self._joystick_toggle.action_item.set_state(False)
-    self._params.put_bool("LateralManeuverMode", False, block=True)
-    self._lat_maneuver_toggle.action_item.set_state(False)
+    self._set_debug_mode("LongitudinalManeuverMode", state)
+
+  def _on_highway_maneuver_mode(self, state: bool):
+    self._set_debug_mode("HighwayManeuverMode", state)
 
   def _on_lat_maneuver_mode(self, state: bool):
-    self._params.put_bool("LateralManeuverMode", state, block=True)
-    self._params.put_bool("JoystickDebugMode", False, block=True)
-    self._joystick_toggle.action_item.set_state(False)
-    self._params.put_bool("LongitudinalManeuverMode", False, block=True)
-    self._long_maneuver_toggle.action_item.set_state(False)
+    self._set_debug_mode("LateralManeuverMode", state)
 
   def _on_alpha_long_enabled(self, state: bool):
     if state:

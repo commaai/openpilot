@@ -1,0 +1,55 @@
+# Highway Maneuvers Testing Tool
+
+> [!WARNING]
+> openpilot does **not** brake for traffic in this mode. It follows the test profile at 65 mph regardless of what is ahead, so you are responsible for keeping a safe gap. Profiles also brake at up to 2 m/s² with no reason visible to drivers behind you. Use an empty stretch of highway with no close traffic ahead or behind, and press the brake or cancel the moment you need to.
+
+Test your vehicle's longitudinal response at highway speed. Every maneuver is centered on 65 mph. No maneuver commands more than ±2 m/s² or swings speed more than ±2 m/s (±4.5 mph). The suite runs:
+
+* **Sine waves:** ±0.25 m/s² at 2 and 10 s periods, ±0.5 and ±1 m/s² at 5 s, and ±2 m/s² at 2 and 6 s
+* **Triangle waves:** ±0.5 m/s² at 4 s and ±2 m/s² at 8 s
+* **Square waves:** ±0.5 m/s² at 12 s, ±1 m/s² at 4 s and ±2 m/s² at 4 s
+* **Random noise:**
+  * A baseline with no injected noise, to show the sensor noise floor.
+  * White noise peaking at 0.1 and 0.225 m/s².
+  * 1 Hz band-limited noise peaking at 0.15 m/s².
+  * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
+  * The noise uses fixed seeds, so every car sees the same sequence.
+
+Each run lasts 16 to 24 seconds. The whole suite takes about 6 minutes and 7 miles of highway (60–70 mph), not counting pauses.
+
+## Instructions
+
+1. Check out a development branch such as `master` on your comma device. openpilot longitudinal control must be enabled.
+2. While offroad, enable "Highway Maneuver Mode" in Settings > Developer on the device. It sits next to "Longitudinal Maneuver Mode" and turns the other maneuver modes off. Alternatively, set the parameter manually with the vehicle off:
+
+   ```sh
+   echo -n 1 > /data/params/d/HighwayManeuverMode
+   ```
+
+   The highway daemon won't start if `LongitudinalManeuverMode` or `LateralManeuverMode` is also set.
+
+3. Turn your vehicle back on and get onto the highway. You will see the "Longitudinal Maneuver Mode" alert.
+4. Engage openpilot. openpilot brings the car to each maneuver's start speed (about 60 to 65 mph) and holds it for 3 seconds, then the maneuver runs. The alert shows the maneuver and how long it has left.
+5. **Pausing and resuming:** press the brake or cancel, or press the gas, at any time. The current run is aborted. While disengaged, only the "Longitudinal Maneuver Mode" banner shows. Engage again whenever you're ready: openpilot sets up speed again and the same maneuver starts over from the beginning. Completed maneuvers are not repeated, so you can split the suite across exits, lanes or days of driving as long as openpilot stays on. A restart begins the suite again.
+6. When the testing is complete, you'll see an alert that says "Maneuvers Finished". Turn off the vehicle and turn off Highway Maneuver Mode, or clear the parameter: `rm /data/params/d/HighwayManeuverMode`.
+7. Visit https://connect.comma.ai and locate the route(s). Ensure "All logs" show as "uploaded".
+8. Gather the route ID and then run the report generator. The file will be exported to `highway_reports` in this directory:
+
+   ```sh
+   python openpilot/tools/highway_maneuvers/generate_report.py 57048cfce01d9625/0000010e--5b26bc3be7 'new pcm compensation'
+   ```
+
+## Report
+
+Only runs that completed count toward the summary. Aborted runs are listed, collapsed and marked, next to their repeat. Every run has a plot of the accel signals, speed, engagement and pedals.
+
+* **Sine, triangle and square waves:**
+  * Each signal is fitted at the wave's fundamental frequency over all but the first cycle, against `longitudinalPlan.aTarget`. The signals are `carOutput.actuatorsOutput.accel`, `carState.aEgo` and `deviceMotion`.
+  * **Gain** is the response amplitude divided by the target amplitude. **Lag** is how far the response trails the target.
+  * **Offset** and **speed drift** show a car that can't produce the full positive half at highway speed. That is a result, not an invalid run.
+  * The RMS tracking error is shown both as-is and with the lag removed. The second shows shape errors on their own.
+  * Square waves with half periods of at least 2 s also report the 10–90% rise time and overshoot of `aEgo` at each edge.
+* **Noise:**
+  * Each signal is compared to the injected noise at the best lag (within 1.5 s): **gain**, **correlation** and **lag**, plus its std.
+  * The ride is summarized by the `aEgo` jerk RMS and the speed std.
+  * Compare against the baseline run to separate the car's response from sensor noise.

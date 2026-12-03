@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+import argparse
+import base64
+import io
+import math
+import os
+import re
+import webbrowser
+from collections import defaultdict
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+from openpilot.common.hardware.hw import Paths
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.utils import tabulate
+from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.longitudinal_maneuvers.generate_report import format_car_params
+
+# matches highway_maneuversd descriptions
+PERIODIC_RE = re.compile(r"^(?P<kind>sine|triangle|square): \+-(?P<amplitude>[\d.]+)m/s\^2, (?P<period>[\d.]+)s period")
+NOISE_RE = re.compile(r"^noise: (?P<peak>[\d.]+)m/s\^2 peak")
+
+# (label, message type, value getter)
+SIGNALS = [
+  ('actuators.accel', 'carControl', lambda m: m.actuators.accel),
+  ('actuatorsOutput.accel', 'carOutput', lambda m: m.actuatorsOutput.accel),
+  ('aEgo', 'carState', lambda m: m.aEgo),
+  ('deviceMotion.x', 'deviceMotion', lambda m: m.accelerationDevice.x),
+]
+SUMMARY_SIGNALS = ('actuatorsOutput.accel', 'aEgo', 'deviceMotion.x')
+MAX_NOISE_LAG = 1.5  # s, cross-correlation search window
+MIN_EDGE_HALF_PERIOD = 2.0  # s, shorter square halves don't settle, so rise time and overshoot aren't measured
+
+
+class Run:
+  """One run's signals on a shared time base: seconds since its first longitudinalPlan. t_end is where the profile
+  ended ('Complete' shows), so the 0 accel held while it shows stays out of the metrics"""
+  def __init__(self, msgs):
+    self.msgs = msgs
+    self.t0 = next(m.logMonoTime for m in msgs if m.which() == 'longitudinalPlan')
+    complete = [m.logMonoTime for m in msgs if m.which() == 'alertDebug' and m.alertDebug.alertText1 == 'Complete']
+    self.t_end = ((complete[0] if complete else msgs[-1].logMonoTime) - self.t0) / 1e9
+
+  def series(self, which, getter):
+    data = [(m.logMonoTime, getter(getattr(m, which))) for m in self.msgs if m.which() == which]
+    if not data:
+      return np.array([]), np.array([])
+    t, y = zip(*data, strict=True)
+    return (np.array(t, dtype=np.int64) - self.t0) / 1e9, np.array(y, dtype=float)
+
+  def target(self):
+    return self.series('longitudinalPlan', lambda m: m.aTarget)
+
+
+def held(t_src, y_src, t):
+  """Sample and hold: the car keeps each 20 Hz plan value until the next one arrives, so don't interpolate between them"""
+  return y_src[np.clip(np.searchsorted(t_src, t, side='right') - 1, 0, len(y_src) - 1)]
+
+
+def time_grid(t_start, t_end):
+  """10 ms grid, offset half a step so it never lands exactly on a 20 Hz plan update"""
+  return np.arange(t_start + 0.005, t_end, 0.01)
+
+
+def window(t, y, t_start, t_end):
+  mask = (t >= t_start) & (t <= t_end)
+  return t[mask], y[mask]
+
+
+def fit_sine(t, y, w):
+  """Least squares y = a*sin(wt) + b*cos(wt) + c. Returns (amplitude, phase, offset, residual rms)"""
+  A = np.column_stack([np.sin(w * t), np.cos(w * t), np.ones_like(t)])
+  coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+  a, b, c = coef
+  return float(np.hypot(a, b)), float(np.arctan2(b, a)), float(c), float(np.sqrt(np.mean((A @ coef - y) ** 2)))
+
+
+def frame_stretch(t_plan):
+  """The profile advances DT_MDL per plan message, so late or dropped model frames stretch it in time"""
+  if len(t_plan) < 2:
+    return 1.
+  return float((t_plan[-1] - t_plan[0]) / ((len(t_plan) - 1) * DT_MDL))
+
+
+def periodic_metrics(run, period, kind):
+  """Fundamental gain/lag of each signal vs aTarget over all but the first cycle, plus tracking error, speed drift and square edges"""
+  t_plan, a_target = window(*run.target(), 0., run.t_end)
+  t_start, t_end = period, run.t_end
+  if t_end - t_start < 0.9 * period or len(t_plan) < 20:
+    return None
+  w = 2 * np.pi / (period * frame_stretch(t_plan))
+  grid = time_grid(t_start, t_end)
+  ref_amp, ref_phase, _, _ = fit_sine(grid, held(t_plan, a_target, grid), w)
+
+  metrics = {'kind': kind, 'period': 2 * np.pi / w, 'signals': {}}
+  for label, which, getter in SIGNALS:
+    t, y = window(*run.series(which, getter), t_start, t_end)
+    if len(t) < 20:
+      continue
+    amp, phase, offset, _ = fit_sine(t, y, w)
+    lag_rad = (ref_phase - phase + np.pi / 2) % (2 * np.pi) - np.pi / 2  # lags up to 3/4 of a period read as lags
+    metrics['signals'][label] = {'gain': amp / ref_amp, 'lag': lag_rad / w, 'phase_deg': math.degrees(lag_rad), 'offset': offset}
+
+  t, a_ego = window(*run.series('carState', lambda m: m.aEgo), t_start, t_end)
+  metrics['rms_error'] = float(np.sqrt(np.mean((a_ego - held(t_plan, a_target, t)) ** 2)))
+  if 'aEgo' in metrics['signals']:
+    # shape error once the delay is taken out
+    lag = metrics['signals']['aEgo']['lag']
+    metrics['rms_error_no_lag'] = float(np.sqrt(np.mean((a_ego - held(t_plan, a_target, t - lag)) ** 2)))
+
+  t, v = run.series('carState', lambda m: m.vEgo)
+  metrics['speed_drift'] = float(v[-1] - v[0]) if len(v) else float('nan')
+
+  if kind == 'square':
+    metrics['edges'] = square_edges(run, t_plan, a_target, metrics['period'])
+  return metrics
+
+
+def square_edges(run, t_plan, a_target, period):
+  """aEgo 10-90% rise time and overshoot for every edge after the first half cycle"""
+  half = period / 2
+  rise, overshoot = [], []
+  if half < MIN_EDGE_HALF_PERIOD - 0.05:  # frame timing jitter stretches the measured period slightly
+    return {'rise_time': float('nan'), 'overshoot': float('nan'), 'edges': 0}
+  t, a_ego = run.series('carState', lambda m: m.aEgo)
+  steps = np.flatnonzero(np.abs(np.diff(a_target)) > 1e-3)
+  for i in steps:
+    t_edge = t_plan[i + 1]
+    if t_edge < half - 1e-3 or t_edge + half > run.t_end + 1e-3:
+      continue
+    before = a_ego[(t > t_edge - 0.25 * half) & (t <= t_edge)]
+    tw, after = window(t, a_ego, t_edge, t_edge + half)
+    settled = after[tw > t_edge + 0.75 * half]
+    if len(before) == 0 or len(settled) == 0:
+      continue
+    start, end = before.mean(), settled.mean()
+    step = end - start
+    if abs(step) < 0.1 * abs(a_target[i + 1] - a_target[i]):
+      continue  # car didn't respond to this edge
+    progress = (after - start) / step
+    i10, i90 = np.argmax(progress >= 0.1), np.argmax(progress >= 0.9)
+    if progress[i90] >= 0.9:
+      rise.append(tw[i90] - tw[i10])
+    overshoot.append(max(progress.max() - 1., 0.))
+  return {'rise_time': float(np.mean(rise)) if rise else float('nan'),
+          'overshoot': float(np.mean(overshoot)) if overshoot else float('nan'), 'edges': len(overshoot)}
+
+
+def noise_metrics(run):
+  """How much of the injected noise each signal follows (cross-correlation lag, gain and r^2), plus ride roughness"""
+  t_plan, a_target = run.target()
+  t_end = run.t_end
+  dt = 0.01
+  grid = time_grid(1.0, t_end)  # skip the first second
+  x = held(t_plan, a_target, grid)
+  x = x - x.mean()
+  metrics = {'target_std': float(x.std()), 'signals': {}}
+
+  for label, which, getter in SIGNALS:
+    t, y = run.series(which, getter)
+    if len(t) < 20:
+      continue
+    yi = held(t, y, grid)  # the 100 Hz commands are held too, interpolating would smear every 20 Hz step
+    yi = yi - yi.mean()
+    sig = {'std': float(yi.std())}
+    if metrics['target_std'] > 1e-4:
+      lags = np.arange(int(MAX_NOISE_LAG / dt) + 1)
+      corr = [np.corrcoef(x[:len(x) - k], yi[k:])[0, 1] for k in lags]
+      k = int(np.nanargmax(corr))
+      xs, ys = x[:len(x) - k], yi[k:]
+      sig.update({'lag': k * dt, 'corr': float(corr[k]), 'gain': float(np.dot(xs, ys) / np.dot(xs, xs)), 'std_ratio': sig['std'] / metrics['target_std']})
+    metrics['signals'][label] = sig
+
+  t, a_ego = window(*run.series('carState', lambda m: m.aEgo), 1.0, t_end)
+  if len(t) > 2:
+    metrics['jerk_rms'] = float(np.sqrt(np.mean(np.gradient(a_ego, t) ** 2)))
+  t, v = window(*run.series('carState', lambda m: m.vEgo), 1.0, t_end)
+  metrics['speed_std'] = float(v.std()) if len(v) else float('nan')
+  return metrics
+
+
+
+def fmt(x, digits=2, scale=1.):
+  if x is None or (isinstance(x, float) and math.isnan(x)):
+    return ''
+  return round(float(x) * scale, digits) if digits else int(round(float(x) * scale))
+
+
+def run_html(metrics, noise):
+  if noise:
+    jerk = metrics.get("jerk_rms", float("nan"))
+    html = f'<h3 style="font-weight: normal">aTarget std {metrics["target_std"]:.3f} m/s^2, aEgo jerk RMS {jerk:.2f} m/s^3, ' + \
+           f'vEgo std {metrics["speed_std"]:.2f} m/s</h3>\n'
+    rows = [[label, f"{s['std']:.3f}", fmt(s.get('std_ratio')), fmt(s.get('gain')), fmt(s.get('corr')), fmt(s.get('lag'), 0, 1000)]
+            for label, s in metrics['signals'].items()]
+    headers = ['signal', 'std (m/s^2)', 'std / aTarget std', 'gain', 'correlation', 'lag (ms)']
+  else:
+    html = f'<h3 style="font-weight: normal">aEgo RMS error {metrics["rms_error"]:.2f} m/s^2 ' + \
+           f'({metrics.get("rms_error_no_lag", float("nan")):.2f} with the lag removed), speed drift {metrics["speed_drift"]:+.2f} m/s'
+    if 'edges' in metrics:
+      e = metrics['edges']
+      if e['edges']:
+        html += f', aEgo rise time (10-90%) {e["rise_time"]:.2f}s, overshoot {e["overshoot"] * 100:.0f}% over {e["edges"]} edges'
+    html += '</h3>\n'
+    rows = [[label, f"{s['gain']:.2f}", fmt(s['lag'], 0, 1000), fmt(s['phase_deg'], 0), f"{s['offset']:+.2f}"] for label, s in metrics['signals'].items()]
+    headers = ['signal vs aTarget (fundamental)', 'gain', 'lag (ms)', 'phase (deg)', 'offset (m/s^2)']
+  html += tabulate(rows, headers=headers, tablefmt='html', numalign='left') + '\n'
+  return html
+
+
+def plot_run(run, CP):
+  t_cc, cc = run.series('carControl', lambda m: m.actuators.accel)
+  t_co, co = run.series('carOutput', lambda m: m.actuatorsOutput.accel)
+  t_lp, lp = run.target()
+  t_cs, a_ego = run.series('carState', lambda m: m.aEgo)
+  t_dm, dm = run.series('deviceMotion', lambda m: m.accelerationDevice.x)
+  _, v_ego = run.series('carState', lambda m: m.vEgo)
+  _, long_active = run.series('carControl', lambda m: m.longActive)
+  _, gas = run.series('carState', lambda m: m.gasPressed)
+  _, brake = run.series('carState', lambda m: m.brakePressed)
+
+  plt.rcParams['font.size'] = 40
+  fig = plt.figure(figsize=(30, 26))
+  ax = fig.subplots(4, 1, sharex=True, gridspec_kw={'height_ratios': [5, 3, 1, 1]})
+  ax[0].grid(linewidth=4)
+  ax[0].plot(t_cc, cc, label='carControl.actuators.accel', linewidth=6)
+  ax[0].plot(t_co, co, label='carOutput.actuatorsOutput.accel', linewidth=6)
+  ax[0].plot(t_lp, lp, label='longitudinalPlan.aTarget', linewidth=6)
+  ax[0].plot(t_cs, a_ego, label='carState.aEgo', linewidth=6)
+  ax[0].plot(t_dm, dm, label='deviceMotion.accelerationDevice.x', linewidth=6)
+  ax[0].set_ylabel('Acceleration (m/s^2)')
+  ax[0].legend(prop={'size': 30})
+  ax[1].grid(linewidth=4)
+  ax[1].plot(t_cs, v_ego, 'g', label='vEgo', linewidth=6)
+  ax[1].set_ylabel('Velocity (m/s)')
+  ax[1].legend()
+  ax[2].plot(t_cc, long_active, label='longActive', linewidth=6)
+  ax[3].plot(t_cs, gas, label='gasPressed', linewidth=6)
+  ax[3].plot(t_cs, brake, label='brakePressed', linewidth=6)
+  for i in (2, 3):
+    ax[i].set_yticks([0, 1], minor=False)
+    ax[i].set_ylim(-1, 2)
+    ax[i].legend()
+  ax[-1].set_xlabel('Time (s)')
+  fig.tight_layout()
+  buffer = io.BytesIO()
+  fig.savefig(buffer, format='webp')
+  plt.close(fig)
+  return f"<img src='data:image/webp;base64,{base64.b64encode(buffer.getvalue()).decode()}' style='width:100%; max-width:800px;'>\n"
+
+
+def mean_of(results, *path):
+  """Mean of results[i][path[0]][path[1]]..., skipping results without it"""
+  vals = []
+  for r in results:
+    try:
+      v = r
+      for key in path:
+        v = v[key]
+    except KeyError:
+      continue
+    if v is not None and not (isinstance(v, float) and math.isnan(v)):
+      vals.append(v)
+  return float(np.mean(vals)) if vals else None
+
+
+def summary_tables(maneuvers, results):
+  html = ["<h2>Summary</h2>\n",
+          "<p>Only completed runs count. Periodic runs are fitted at their fundamental over all but the first cycle: gain is signal / aTarget " +
+          "amplitude, lag is how far the signal trails aTarget, a negative offset or speed drift means the car couldn't produce the positive half. " +
+          "Noise runs compare each signal to the injected noise: gain and correlation at the best lag, and the noise baseline run shows the " +
+          "sensor noise floor with nothing injected.</p>\n"]
+
+  periodic = [(d, runs) for d, runs in maneuvers if PERIODIC_RE.match(d)]
+  if periodic:
+    cols = ['maneuver', 'runs']
+    for label in SUMMARY_SIGNALS:
+      cols += [f'{label} gain', f'{label} lag (ms)']
+    cols += ['aEgo offset', 'aEgo RMS error', 'RMS error, lag removed', 'speed drift (m/s)', 'rise time (s)', 'overshoot (%)']
+    table = []
+    for d, runs in periodic:
+      rs = results[d]
+      row = [d, f'{len(rs)}/{len(runs)}']
+      for label in SUMMARY_SIGNALS:
+        row += [fmt(mean_of(rs, 'signals', label, 'gain')), fmt(mean_of(rs, 'signals', label, 'lag'), 0, 1000)]
+      row += [fmt(mean_of(rs, 'signals', 'aEgo', 'offset')), fmt(mean_of(rs, 'rms_error')),
+              fmt(mean_of(rs, 'rms_error_no_lag')), fmt(mean_of(rs, 'speed_drift')),
+              fmt(mean_of(rs, 'edges', 'rise_time')), fmt(mean_of(rs, 'edges', 'overshoot'), 0, 100)]
+      table.append(row)
+    html.append("<h3>Sine, triangle and square waves</h3>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
+
+  noise = [(d, runs) for d, runs in maneuvers if NOISE_RE.match(d)]
+  if noise:
+    cols = ['maneuver', 'runs', 'aTarget std']
+    for label in SUMMARY_SIGNALS:
+      cols += [f'{label} std', f'{label} gain', f'{label} corr', f'{label} lag (ms)']
+    cols += ['aEgo jerk RMS (m/s^3)', 'vEgo std (m/s)']
+    table = []
+    for d, runs in noise:
+      rs = results[d]
+      row = [d, f'{len(rs)}/{len(runs)}', fmt(mean_of(rs, 'target_std'), 3)]
+      for label in SUMMARY_SIGNALS:
+        row += [fmt(mean_of(rs, 'signals', label, 'std'), 3), fmt(mean_of(rs, 'signals', label, 'gain')),
+                fmt(mean_of(rs, 'signals', label, 'corr')), fmt(mean_of(rs, 'signals', label, 'lag'), 0, 1000)]
+      row += [fmt(mean_of(rs, 'jerk_rms')), fmt(mean_of(rs, 'speed_std'))]
+      table.append(row)
+    html.append("<h3>Random noise</h3>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
+  return html
+
+
+def run_completed(msgs):
+  return any(m.alertDebug.alertText1 == 'Complete' for m in msgs if m.which() == 'alertDebug')
+
+
+def report(platform, route, _description, CP, ID, maneuvers, open_browser=True):
+  output_path = Path(__file__).resolve().parent / "highway_reports"
+  output_fn = output_path / f"{platform}_{route.replace('/', '_')}.html"
+  output_path.mkdir(exist_ok=True)
+  results = defaultdict(list)
+
+  builder = [
+    "<style>summary { cursor: pointer; }\n td, th { padding: 8px; } </style>\n",
+    "<h1>Highway maneuver report</h1>\n",
+    f"<h3>{platform}</h3>\n",
+    f"<h3>{route}</h3>\n",
+    f"<h3>{ID.gitCommit}, {ID.gitBranch}, {ID.gitRemote}</h3>\n",
+  ]
+  if _description is not None:
+    builder.append(f"<h3>Description: {_description}</h3>\n")
+  builder.append(f"<details><summary><h3 style='display: inline-block;'>CarParams</h3></summary><pre>{format_car_params(CP)}</pre></details>\n")
+  builder.append('{ summary }')
+
+  for description, runs in maneuvers:
+    print(f'plotting maneuver: {description}, runs: {len(runs)}')
+    builder.append("<div style='border-top: 1px solid #000; margin: 20px 0;'></div>\n")
+    builder.append(f"<h2>{description}</h2>\n")
+    periodic, noise = PERIODIC_RE.match(description), NOISE_RE.match(description)
+    for i, msgs in enumerate(runs):
+      completed = run_completed(msgs)
+      run = Run(msgs)
+      _, long_active = run.series('carControl', lambda m: m.longActive)
+      valid = completed and bool(np.all(long_active))
+      title = f'Run #{i + 1}' + ('' if valid else ' <span style="color: red">(aborted, repeated later)</span>' if not completed
+                                 else ' <span style="color: red">(invalid)</span>')
+      builder.append(f"<details {'open' if valid else ''}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
+
+      if periodic:
+        metrics = periodic_metrics(run, float(periodic['period']), periodic['kind'])
+      elif noise:
+        metrics = noise_metrics(run)
+      else:
+        metrics = None
+      if metrics is not None:
+        builder.append(run_html(metrics, noise is not None))
+        if valid:
+          results[description].append(metrics)
+
+      pitches = [math.degrees(m.carControl.orientationNED[1]) for m in msgs if m.which() == 'carControl' and len(m.carControl.orientationNED) == 3]
+      if pitches:
+        builder.append(f'<h3 style="font-weight: normal">Average pitch: <strong>{sum(pitches) / len(pitches):0.2f} degrees</strong></h3>')
+      builder.append(plot_run(run, CP))
+      builder.append("</details>\n")
+
+  idx = builder.index('{ summary }')
+  builder[idx:idx + 1] = summary_tables(maneuvers, results)
+
+  with open(output_fn, "w") as f:
+    f.write(''.join(builder))
+  print(f"\nOpening report: {output_fn}\n")
+  if open_browser:
+    webbrowser.open_new_tab(str(output_fn))
+  return output_fn, results
+
+
+def split_maneuvers(lr) -> list[tuple[str, list[list]]]:
+  """Group messages into runs: a run starts at the first 'Active' alert and ends after 'Complete', or where it was aborted"""
+  maneuvers: list[tuple[str, list[list]]] = []
+  index: dict[str, int] = {}
+  active_prev = False
+  for msg in lr:
+    if msg.which() == 'alertDebug':
+      text1, description = msg.alertDebug.alertText1, msg.alertDebug.alertText2
+      active = text1.startswith('Active') or text1 == 'Complete'
+      if active and not active_prev:
+        if description not in index:
+          index[description] = len(maneuvers)
+          maneuvers.append((description, []))
+        maneuvers[index[description]][1].append([])
+        current = maneuvers[index[description]][1][-1]
+      active_prev = active
+    if active_prev:
+      current.append(msg)
+  return maneuvers
+
+
+if __name__ == '__main__':
+  parser = argparse.ArgumentParser(description='Generate highway maneuver report from route')
+  parser.add_argument('route', type=str, help='Route name (e.g. 00000000--5f742174be)')
+  parser.add_argument('description', type=str, nargs='?')
+  args = parser.parse_args()
+
+  if '/' in args.route or '|' in args.route:
+    lr = LogReader(args.route, only_union_types=True)
+  else:
+    segs = [seg for seg in os.listdir(Paths.log_root()) if args.route in seg]
+    lr = LogReader([os.path.join(Paths.log_root(), seg, 'rlog.zst') for seg in segs], only_union_types=True)
+
+  CP = lr.first('carParams')
+  ID = lr.first('initData')
+  print('processing report for', CP.carFingerprint)
+  report(CP.carFingerprint, args.route, args.description, CP, ID, split_maneuvers(lr))
