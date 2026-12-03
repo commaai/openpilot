@@ -505,6 +505,14 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGHEST, VisualAlert.fcw, AudibleAlert.warningSoft, 2.),
   },
 
+  EventName.sleepWarning: {
+    ET.PERMANENT: Alert(
+      "PAY ATTENTION",
+      "Sleep Detected",
+      AlertStatus.userPrompt, AlertSize.full,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
+  },
+
   EventName.ldw: {
     ET.PERMANENT: Alert(
       "Lane Departure Detected",

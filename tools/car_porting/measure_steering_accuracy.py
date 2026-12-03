@@ -23,7 +23,6 @@ class SteeringAccuracyTool:
   def __init__(self, args):
     self.msg_cnt = 0
     self.cnt = 0
-    self.total_error = 0
 
     if args.group == "all":
       self.display_groups = self.all_groups.keys()

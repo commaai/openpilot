@@ -496,32 +496,33 @@ PlotBounds compute_plot_bounds(const Pane &pane,
   return bounds;
 }
 
-void draw_state_blocks_pane(const std::vector<PreparedCurve> &prepared_curves, UiState *state) {
-  if (prepared_curves.empty() || !state->has_shared_range || state->x_view_max <= state->x_view_min) {
+float state_block_label_width(const std::vector<PreparedCurve> &curves, float plot_width) {
+  if (curves.size() <= 1) return 0.0f;
+  float width = 0.0f;
+  for (const PreparedCurve &curve : curves) {
+    width = std::max(width, ImGui::CalcTextSize(curve.label.c_str()).x);
+  }
+  const float max_width = std::max(0.0f, plot_width * 0.35f);
+  return std::min(std::clamp(width + 14.0f, 72.0f, 160.0f), max_width);
+}
+
+void draw_state_blocks_pane(const std::vector<PreparedCurve> &prepared_curves, float label_width) {
+  if (prepared_curves.empty()) {
     return;
   }
 
   ImDrawList *draw_list = ImPlot::GetPlotDrawList();
   const ImVec2 plot_min = ImPlot::GetPlotPos();
   const ImVec2 plot_size = ImPlot::GetPlotSize();
+  const ImPlotRect view = ImPlot::GetPlotLimits();
   const int curve_count = static_cast<int>(prepared_curves.size());
-  if (plot_size.x <= 2.0f || plot_size.y <= 2.0f || curve_count <= 0) {
+  if (plot_size.x <= 2.0f || plot_size.y <= 2.0f || curve_count <= 0 || view.X.Max <= view.X.Min) {
     return;
   }
 
-  float label_width = 0.0f;
-  if (curve_count > 1) {
-    for (const PreparedCurve &curve : prepared_curves) {
-      label_width = std::max(label_width, ImGui::CalcTextSize(curve.label.c_str()).x);
-    }
-    label_width = std::clamp(label_width + 14.0f, 72.0f, std::min(160.0f, plot_size.x * 0.35f));
-  }
-
   const float row_height = plot_size.y / static_cast<float>(curve_count);
-  const float blocks_min_x = plot_min.x + label_width;
+  const float blocks_min_x = plot_min.x;
   const float blocks_max_x = plot_min.x + plot_size.x;
-  const float blocks_width = std::max(1.0f, blocks_max_x - blocks_min_x);
-  const double x_span = std::max(1.0e-9, state->x_view_max - state->x_view_min);
 
   struct HoveredBlock {
     int curve_index = -1;
@@ -542,30 +543,15 @@ void draw_state_blocks_pane(const std::vector<PreparedCurve> &prepared_curves, U
       draw_list->AddLine(ImVec2(plot_min.x, y0), ImVec2(plot_min.x + plot_size.x, y0),
                          IM_COL32(210, 214, 220, 255), 1.0f);
     }
-    if (curve_count > 1) {
-      draw_list->AddLine(ImVec2(blocks_min_x, y0), ImVec2(blocks_min_x, y1),
-                         IM_COL32(210, 214, 220, 255), 1.0f);
-      const float label_left = plot_min.x + 6.0f;
-      const float label_right = std::max(label_left + 12.0f, blocks_min_x - 6.0f);
-      ImGui::PushStyleColor(ImGuiCol_Text, color_rgb(120, 128, 138));
-      ImGui::RenderTextEllipsis(draw_list,
-                                ImVec2(label_left, y0 + 4.0f),
-                                ImVec2(label_right, y1 - 4.0f),
-                                label_right,
-                                curve.label.c_str(),
-                                nullptr,
-                                nullptr);
-      ImGui::PopStyleColor();
-    }
 
     for (const StateBlock &block : blocks) {
-      const double visible_t0 = std::max(block.t0, state->x_view_min);
-      const double visible_t1 = std::min(block.t1, state->x_view_max);
+      const double visible_t0 = std::max(block.t0, view.X.Min);
+      const double visible_t1 = std::min(block.t1, view.X.Max);
       if (visible_t1 <= visible_t0) {
         continue;
       }
-      const float x0 = blocks_min_x + static_cast<float>((visible_t0 - state->x_view_min) / x_span) * blocks_width;
-      const float x1 = blocks_min_x + static_cast<float>((visible_t1 - state->x_view_min) / x_span) * blocks_width;
+      const float x0 = ImPlot::PlotToPixels(visible_t0, 0.0).x;
+      const float x1 = ImPlot::PlotToPixels(visible_t1, 0.0).x;
       const ImU32 fill_color = state_block_color(block.value, 0.15f);
       const ImU32 line_color = state_block_color(block.value, 0.90f);
       draw_list->AddRectFilled(ImVec2(x0, y0), ImVec2(std::max(x1, x0 + 1.0f), y1), fill_color);
@@ -589,7 +575,7 @@ void draw_state_blocks_pane(const std::vector<PreparedCurve> &prepared_curves, U
       }
 
       if (plot_hovered && mouse_pos.x >= blocks_min_x && mouse_pos.x <= blocks_max_x && mouse_pos.y >= y0 && mouse_pos.y <= y1) {
-        const double hover_time = state->x_view_min + static_cast<double>((mouse_pos.x - blocks_min_x) / blocks_width) * x_span;
+        const double hover_time = ImPlot::PixelsToPlot(mouse_pos).x;
         if (hover_time >= block.t0 && hover_time <= block.t1) {
           hovered = HoveredBlock{
             .curve_index = curve_index,
@@ -597,6 +583,21 @@ void draw_state_blocks_pane(const std::vector<PreparedCurve> &prepared_curves, U
           };
         }
       }
+    }
+
+    if (label_width > 0.0f) {
+      const float label_left = plot_min.x - label_width + 6.0f;
+      const float label_right = plot_min.x - 6.0f;
+      ImGui::PushStyleColor(ImGuiCol_Text, color_rgb(120, 128, 138));
+      // Labels sit in the indent outside the plot's clip rect.
+      ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
+                                ImVec2(label_left, y0 + 4.0f),
+                                ImVec2(label_right, y1 - 4.0f),
+                                label_right,
+                                curve.label.c_str(),
+                                nullptr,
+                                nullptr);
+      ImGui::PopStyleColor();
     }
   }
 
@@ -774,7 +775,10 @@ void draw_plot(const AppSession &session, Pane *pane, UiState *state) {
     }
   }
   const int supported_count = static_cast<int>(prepared_curves.size());
-  const ImVec2 plot_size = ImGui::GetContentRegionAvail();
+  ImVec2 plot_size = ImGui::GetContentRegionAvail();
+  const float state_label_width = state_block_mode ? state_block_label_width(prepared_curves, plot_size.x) : 0.0f;
+  ImGui::Indent(state_label_width);
+  plot_size.x -= state_label_width;
   const bool has_cursor_time = state->has_tracker_time;
   const double cursor_time = state->tracker_time;
 
@@ -873,7 +877,7 @@ void draw_plot(const AppSession &session, Pane *pane, UiState *state) {
     }
 
     if (state_block_mode) {
-      draw_state_blocks_pane(prepared_curves, state);
+      draw_state_blocks_pane(prepared_curves, state_label_width);
     } else {
       for (size_t i = 0; i < prepared_curves.size(); ++i) {
         const PreparedCurve &curve = prepared_curves[i];
@@ -928,6 +932,7 @@ void draw_plot(const AppSession &session, Pane *pane, UiState *state) {
     }
     ImPlot::EndPlot();
   }
+  ImGui::Unindent(state_label_width);
   app_pop_mono_font();
   clamp_shared_range(state, session);
   if (std::abs(state->x_view_min - previous_x_min) > 1.0e-6
