@@ -11,7 +11,8 @@ from openpilot.tools.longitudinal_maneuvers.maneuversd import Action, Maneuver a
 
 TARGET_SPEED = 65. * CV.MPH_TO_MS  # every maneuver is centered on this speed
 MAX_ACCEL = 1.0  # m/s^2, no profile commands more than this
-MAX_SPEED_DEV = 1.0  # m/s, no profile swings speed more than this either side of TARGET_SPEED
+MAX_SPEED_DEV = 2.0  # m/s, no profile takes speed further than this from TARGET_SPEED. waves start at their natural
+                     # phase, so they swing one way: this is the peak to peak swing
 
 # between maneuvers: approach the next start speed, then command exactly 0 accel for READY_TIME so every run starts
 # from a settled car. speed must stay within READY_SPEED_DEV of the start speed while holding, or the approach resumes
@@ -23,7 +24,7 @@ SETUP_ACCEL_MAX = 1.0  # m/s^2
 SETUP_JERK = 1.0  # m/s^3, setup accel ramps instead of stepping
 MESSAGE_TIME = 1.0  # s, how long 'Complete' and abort messages show
 
-MIN_DURATION = 16.  # s, periodic runs are at least this long, with at least 2 full amplitude cycles
+MIN_DURATION = 16.  # s, periodic runs are at least this long and at least 2 cycles
 NOISE_DURATION = 20.  # s
 
 # for scale, carState.aEgo noise above 1 Hz at highway speed has std 0.09 and |p99| 0.31 m/s^2 (29 segments).
@@ -47,18 +48,14 @@ def _times(duration: float) -> np.ndarray:
   return np.arange(int(round(duration / DT_MDL)) + 1) * DT_MDL
 
 
-def full_cycles(period: float) -> int:
-  return max(2, int(np.ceil(MIN_DURATION / period - 1 - 1e-6)))
+def _cycles(period: float) -> int:
+  return max(2, int(np.ceil(MIN_DURATION / period - 1e-6)))
 
 
 def _periodic_profile(wave, amplitude: float, period: float) -> np.ndarray:
-  """A half amplitude half cycle, full amplitude cycles, then a half amplitude half cycle. The lead-in lifts speed by
-  half the swing and the tail takes it back, so speed swings evenly around the start speed and the run ends where it
-  started, with accel at 0 at both ends. wave maps phase (cycles) to [-1, 1] with wave(x + 0.5) = -wave(x)"""
-  cycles = full_cycles(period)
-  t = _times(period * (cycles + 1))
-  envelope = np.where((t < period / 2 - 1e-6) | (t > period * (cycles + 0.5) - 1e-6), 0.5, 1.)
-  a = amplitude * envelope * wave(t / period)
+  """Whole cycles of wave from phase 0, so the run ends at the speed it started at. wave maps phase (cycles) to [-1, 1]"""
+  t = _times(period * _cycles(period))
+  a = amplitude * wave(t / period)
   a[-1] = 0.  # last breakpoint ends the run
   return a
 
@@ -192,8 +189,8 @@ def measured_noise(seed: int) -> HighwayManeuver:
 
 
 MANEUVERS = [
-  # small and large sines at short, medium and long periods. the speed limit caps the period: a sine swings
-  # +-A*T/2pi, a triangle +-A*T/8 and a square +-A*T/4, so +-1 m/s^2 waves stop at 6, 8 and 4 s
+  # small and large sines at short, medium and long periods. the speed limit caps the period: from phase 0 a sine
+  # swings speed by up to A*T/pi, a triangle A*T/4 and a square A*T/2, so +-1 m/s^2 waves stop at 6, 8 and 4 s
   *[periodic('sine', a, p) for a, p in ((0.25, 2.), (0.25, 8.), (0.5, 5.), (0.5, 10.), (1.0, 2.), (1.0, 6.))],
   *[periodic('triangle', a, p) for a, p in ((0.5, 4.), (1.0, 8.))],
   *[periodic('square', a, p) for a, p in ((0.25, 10.), (0.5, 8.), (1.0, 4.))],

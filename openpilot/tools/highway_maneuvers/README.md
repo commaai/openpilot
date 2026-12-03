@@ -3,7 +3,7 @@
 > [!WARNING]
 > openpilot does **not** brake for traffic in this mode. It follows the test profile at 65 mph regardless of what is ahead, so you are responsible for keeping a safe gap. Profiles also brake at up to 1 m/s² with no reason visible to drivers behind you. Use an empty stretch of highway with no close traffic ahead or behind, and press the brake or cancel the moment you need to.
 
-Test your vehicle's longitudinal response at highway speed. Every maneuver starts and ends at 65 mph. No maneuver commands more than ±1 m/s² or swings speed more than ±1 m/s (±2.2 mph), which limits the longest period at each amplitude. Each wave runs a half cycle at half amplitude first and last. That lifts speed to the top of the swing and brings it back, so the full amplitude cycles in between swing evenly around 65 mph, and accel is 0 at both ends. The report only measures the full amplitude cycles. The suite runs:
+Test your vehicle's longitudinal response at highway speed. Every maneuver starts and ends at 65 mph. Waves run whole cycles from their natural start, so sines and triangles start and end at 0 accel, and speed swings up from 65 mph and back. No maneuver commands more than ±1 m/s² or takes speed more than 2 m/s (4.5 mph) from 65 mph, which limits the longest period at each amplitude. The suite runs:
 
 * **Sine waves:** ±0.25 m/s² at 2 and 8 s periods, ±0.5 m/s² at 5 and 10 s, and ±1 m/s² at 2 and 6 s
 * **Triangle waves:** ±0.5 m/s² at 4 s and ±1 m/s² at 8 s
@@ -15,7 +15,7 @@ Test your vehicle's longitudinal response at highway speed. Every maneuver start
   * For scale, `carState.aEgo` noise at highway speed is about 0.09 m/s² std and 0.3 m/s² at p99. The white noise runs treat half of that, 0.15 m/s², as a realistic peak and stay at or under 1.5x of it.
   * The noise uses fixed seeds, so every car sees the same sequence.
 
-Each run lasts 16 to 30 seconds (40 for the real-spectrum noise). The whole suite takes about 6.5 minutes and 7 miles of highway (62–67 mph), not counting pauses.
+Each run lasts 16 to 20 seconds (40 for the real-spectrum noise). The whole suite takes about 6 minutes and 7 miles of highway (64–70 mph), not counting pauses.
 
 ## Instructions
 
