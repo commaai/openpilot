@@ -5,15 +5,20 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 source "$DIR/launch_env.sh"
 
 function agnos_init {
-  # TODO: move this to agnos
-  sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
-  rm -f /data/scons_cache/config.lock
+  # set success flag for current boot slot. nothing until an AGNOS update needs it, so it runs alongside
+  sudo abctl --set_success &
+  local abctl_pid=$!
 
-  # set success flag for current boot slot
-  sudo abctl --set_success
+  # TODO: move this to agnos
+  if compgen -G "/data/etc/NetworkManager/system-connections/*.nmmeta" > /dev/null; then
+    sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
+  fi
+  rm -f /data/scons_cache/config.lock
 
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+    # an update switches slots, so this boot's slot has to be marked successful first
+    wait "$abctl_pid"
     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
     if "$AGNOS_PY" --verify "$MANIFEST"; then
