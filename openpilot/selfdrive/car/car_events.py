@@ -3,6 +3,7 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
+from opendbc.car.ford.values import FordFlags
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -90,6 +91,11 @@ class CarEvents:
       # TODO: this needs to be implemented generically in carState struct
       # if CC.eps_timer_soft_disable_alert:
       #   events.add(EventName.steerTimeLimit)
+
+    elif self.CP.brand == 'ford':
+      # TRON alpha longitudinal: the car code cancels cruise on a lost lead
+      if self.CP.openpilotLongitudinalControl and self.CP.flags & FordFlags.TRON.value and CS.longitudinalLost:
+        events.add(EventName.cruiseDisabled)
 
     return events
 
