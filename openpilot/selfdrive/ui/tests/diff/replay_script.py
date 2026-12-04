@@ -339,6 +339,7 @@ def build_mici_script(pm: PubMaster, main_layout, script: Script) -> None:
     None,  # joystick mode
     lambda: click(wait_after=FAST_CLICK),  # longitudinal maneuver mode (disabled; should do nothing)
     lambda: click(wait_after=FAST_CLICK),  # highway maneuver mode (disabled; should do nothing)
+    lambda: click(wait_after=FAST_CLICK),  # stop and go maneuver mode (disabled; should do nothing)
     lambda: click(times=2, wait_after=FAST_CLICK),  # toggle UI debug mode
   ]
 

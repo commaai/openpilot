@@ -22,6 +22,11 @@ from openpilot.tools.longitudinal_maneuvers.generate_report import format_car_pa
 # matches highway_maneuversd descriptions
 PERIODIC_RE = re.compile(r"^(?P<kind>sine|triangle|square): \+-(?P<amplitude>[\d.]+)m/s\^2, (?P<period>[\d.]+)s period")
 NOISE_RE = re.compile(r"^noise: ")
+# matches stop_go_maneuversd.description
+LAUNCH_RE = re.compile(r"^launch: hold (?P<hold>-?[\d.]+) \((?P<kind>stopped|max brake)\), go \+(?P<target>[\d.]+)m/s\^2")
+LAUNCH_GO_TIME = 3.0  # s, matches stop_go_maneuversd.GO_TIME
+LAUNCH_MOVE_V = 0.1  # m/s, the car is moving
+MAX_BRAKE_HOLD = -3.0  # m/s^2, a max brake hold must have sent at least this much braking to the car
 
 # (label, message type, value getter, is a held command). commands hold each value until the next message, so they're
 # resampled by holding; measurements are continuous and interpolated
@@ -177,6 +182,62 @@ def square_edges(run, t_plan, a_target, period, t_start, t_end):
           'overshoot': float(np.mean(overshoot)) if overshoot else float('nan'), 'edges': len(overshoot)}
 
 
+def launch_metrics(run, target, kind):
+  """Each link from the aTarget step to the car moving: controls output, output to the car, first motion. Not moving
+  within the launch is a result, kept as moved=False"""
+  go = [(m.logMonoTime - run.t0) / 1e9 for m in run.msgs if m.which() == 'alertDebug' and m.alertDebug.alertText1.startswith('Active go')]
+  if not go:
+    return None
+  t_go = go[0]
+  t_cc, ctrl = run.series('carControl', lambda m: m.actuators.accel)
+  t_co, out = run.series('carOutput', lambda m: m.actuatorsOutput.accel)
+  t_cs, v = run.series('carState', lambda m: m.vEgo)
+  _, a_ego = run.series('carState', lambda m: m.aEgo)
+  _, pcm_standstill = run.series('carState', lambda m: m.cruiseState.standstill)
+
+  def first(t, y, cond, t_max=np.inf):
+    idx = np.flatnonzero((t >= t_go) & (t <= t_go + t_max) & cond(y))
+    return float(t[idx[0]] - t_go) if len(idx) else None
+
+  hold = (t_co >= t_go - 1.) & (t_co < t_go)
+  hold_cc = (t_cc >= t_go - 1.) & (t_cc < t_go)
+  # a 0 launch never asks for positive accel: time how long the output takes to come back to about 0
+  reached = (lambda y: y > 0.) if target > 0 else (lambda y: y >= -0.05)
+  w = (t_cs >= t_go) & (t_cs <= t_go + LAUNCH_GO_TIME)
+  a_s = smooth(t_cs[w], a_ego[w])
+  jerk = np.gradient(a_s, t_cs[w]) if w.sum() > 3 else np.array([np.nan])
+  m = {
+    'target': target, 'kind': kind,
+    'hold_ctrl': float(ctrl[hold_cc].mean()) if hold_cc.any() else float('nan'),
+    'hold_output': float(out[hold].mean()) if hold.any() else float('nan'),
+    'pcm_standstill': bool(np.any(pcm_standstill[(t_cs >= t_go - 1.) & (t_cs <= t_go)] > 0.5)),
+    't_ctrl': first(t_cc, ctrl, reached), 't_output': first(t_co, out, reached),
+    't_move': first(t_cs, v, lambda y: y > LAUNCH_MOVE_V, LAUNCH_GO_TIME),
+    'v_end': float(np.interp(t_go + LAUNCH_GO_TIME, t_cs, v)), 'v_ideal': target * LAUNCH_GO_TIME,
+    'a_peak': float(a_s.max()) if len(a_s) else float('nan'), 'jerk_peak': float(np.nanmax(jerk)),
+  }
+  m['moved'] = m['t_move'] is not None
+  if kind == 'max brake' and (m['pcm_standstill'] or not m['hold_output'] < MAX_BRAKE_HOLD):
+    m['invalid'] = 'hold was not at max brake' + (' (PCM in standstill)' if m['pcm_standstill'] else '')
+  m['powertrain'] = run.powertrain_metrics()
+  return m
+
+
+def launch_html(m):
+  def ms(x):
+    return 'never' if x is None else f'+{x * 1000:.0f} ms'
+  hold = f'hold: controls {m["hold_ctrl"]:+.2f}, output to the car {m["hold_output"]:+.2f} m/s^2' + (', PCM in standstill' if m['pcm_standstill'] else '')
+  reach = 'positive' if m['target'] > 0 else 'back to 0'
+  move = f'moving at <strong>+{m["t_move"]:.2f} s</strong>' if m['moved'] else '<strong style="color: red">did not move</strong>'
+  html = f'<h3 style="font-weight: normal">{hold}</h3>\n'
+  html += f'<h3 style="font-weight: normal">after the step: controls {reach} {ms(m["t_ctrl"])}, output {reach} {ms(m["t_output"])}, {move}; ' + \
+          f'speed after {LAUNCH_GO_TIME:g} s {m["v_end"]:.2f} m/s (ideal {m["v_ideal"]:.2f}), peak aEgo {m["a_peak"]:.2f} m/s^2, ' + \
+          f'peak jerk {m["jerk_peak"]:.1f} m/s^3</h3>\n'
+  if m.get('powertrain'):
+    html += f'<h3 style="font-weight: normal">Powertrain: {powertrain.describe(m["powertrain"])}</h3>\n'
+  return html
+
+
 def band_rms(x, dt):
   """rms of x in each of NOISE_BANDS, from its Hann windowed spectrum (a plain window leaks the strong slow band into its neighbors)"""
   x = np.asarray(x, dtype=float) - np.mean(x)
@@ -278,6 +339,7 @@ def plot_run(run, CP):
   t_dm, dm = run.series('deviceMotion', lambda m: m.accelerationDevice.x)
   _, v_ego = run.series('carState', lambda m: m.vEgo)
   _, long_active = run.series('carControl', lambda m: m.longActive)
+  _, should_stop = run.series('longitudinalPlan', lambda m: m.shouldStop)
   _, gas = run.series('carState', lambda m: m.gasPressed)
   _, brake = run.series('carState', lambda m: m.brakePressed)
   pt = run.powertrain
@@ -303,6 +365,7 @@ def plot_run(run, CP):
   ax[1].set_ylabel('Velocity (m/s)')
   ax[1].legend()
   ax[2].plot(t_cc, long_active, label='longActive', linewidth=6)
+  ax[2].plot(t_lp, should_stop, label='shouldStop', linewidth=6)
   ax[3].plot(t_cs, gas, label='gasPressed', linewidth=6)
   ax[3].plot(t_cs, brake, label='brakePressed', linewidth=6)
   for i in (2, 3):
@@ -421,6 +484,25 @@ def summary_tables(maneuvers, results):
       row += [fmt(mean_of(rs, 'jerk_rms')), fmt(mean_of(rs, 'speed_std'))]
       table.append(row + pt_cells(rs))
     html.append("<h3>Random noise</h3>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
+
+  launches = [(d, runs) for d, runs in maneuvers if LAUNCH_RE.match(d)]
+  if launches:
+    cols = ['maneuver', 'valid runs', 'did not move', 'hold output (m/s^2)', 'controls reach (ms)', 'output reach (ms)',
+            'moving (s)', 'speed after 3 s', 'ideal', 'peak aEgo', 'peak jerk']
+    pt_cols, pt_cells = powertrain_columns([results[d] for d, _ in launches])
+    cols += pt_cols
+    table = []
+    for d, runs in launches:
+      rs = results[d]
+      stuck = sum(not r['moved'] for r in rs)
+      row = [d, f'{len(rs)}/{len(runs)}', f'<strong style="color: red">{stuck}</strong>' if stuck and float(LAUNCH_RE.match(d)['target']) > 0 else stuck,
+             fmt(mean_of(rs, 'hold_output')), fmt(mean_of(rs, 't_ctrl'), 0, 1000), fmt(mean_of(rs, 't_output'), 0, 1000),
+             fmt(mean_of(rs, 't_move')), fmt(mean_of(rs, 'v_end')), fmt(mean_of(rs, 'v_ideal')), fmt(mean_of(rs, 'a_peak')), fmt(mean_of(rs, 'jerk_peak'), 1)]
+      table.append(row + pt_cells(rs))
+    html.append("<h3>Stop and go launches</h3>\n<p>Controls / output reach: time from the aTarget step until the accel controls send, and " +
+                "the accel sent to the car, turns positive (or back to 0 for a 0 launch). Moving: until vEgo passes 0.1 m/s; a launch that " +
+                f"doesn't move within {LAUNCH_GO_TIME:g} s counts under 'did not move'. Max brake runs where the PCM was in standstill, or the " +
+                "car wasn't sent max braking, are invalid.</p>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
   return html
 
 
@@ -450,25 +532,29 @@ def report(platform, route, _description, CP, ID, maneuvers, open_browser=True):
     print(f'plotting maneuver: {description}, runs: {len(runs)}')
     builder.append("<div style='border-top: 1px solid #000; margin: 20px 0;'></div>\n")
     builder.append(f"<h2>{description}</h2>\n")
-    periodic, noise = PERIODIC_RE.match(description), NOISE_RE.match(description)
+    periodic, noise, launch = PERIODIC_RE.match(description), NOISE_RE.match(description), LAUNCH_RE.match(description)
     for i, msgs in enumerate(runs):
       completed = run_completed(msgs)
       run = Run(msgs)
       run.powertrain = powertrain.decode(msgs, CP, run.t0)
       _, long_active = run.series('carControl', lambda m: m.longActive)
-      valid = completed and bool(np.all(long_active))
-      title = f'Run #{i + 1}' + ('' if valid else ' <span style="color: red">(aborted, repeated later)</span>' if not completed
-                                 else ' <span style="color: red">(invalid)</span>')
-      builder.append(f"<details {'open' if valid else ''}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
 
       if periodic:
         metrics = periodic_metrics(run, float(periodic['period']), periodic['kind'])
       elif noise:
         metrics = noise_metrics(run)
+      elif launch:
+        metrics = launch_metrics(run, float(launch['target']), launch['kind'])
       else:
         metrics = None
+
+      invalid = 'disengaged' if not np.all(long_active) else (metrics or {}).get('invalid')
+      valid = completed and not invalid
+      title = f'Run #{i + 1}' + ('' if valid else ' <span style="color: red">(aborted, repeated later)</span>' if not completed
+                                 else f' <span style="color: red">(invalid: {invalid})</span>')
+      builder.append(f"<details {'open' if valid else ''}><summary><h3 style='display: inline-block;'>{title}</h3></summary>\n")
       if metrics is not None:
-        builder.append(run_html(metrics, noise is not None))
+        builder.append(launch_html(metrics) if launch else run_html(metrics, noise is not None))
         if valid:
           results[description].append(metrics)
 
@@ -494,11 +580,15 @@ def split_maneuvers(lr) -> list[tuple[str, list[list]]]:
   maneuvers: list[tuple[str, list[list]]] = []
   index: dict[str, int] = {}
   active_prev = False
+  text1_prev, description_prev = '', None
   for msg in lr:
     if msg.which() == 'alertDebug':
       text1, description = msg.alertDebug.alertText1, msg.alertDebug.alertText2
       active = text1.startswith('Active') or text1 == 'Complete'
-      if active and not active_prev:
+      # a run can follow the last one's 'Complete' directly (a stop and go launch that starts stopped)
+      new_run = active and (not active_prev or description != description_prev or (text1_prev == 'Complete' and text1.startswith('Active')))
+      text1_prev, description_prev = text1, description
+      if new_run:
         if description not in index:
           index[description] = len(maneuvers)
           maneuvers.append((description, []))

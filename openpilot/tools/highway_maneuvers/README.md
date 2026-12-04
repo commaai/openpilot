@@ -62,3 +62,18 @@ The summary tables add these per maneuver.
   * Each signal's rms in bands of periods (4–20 s, 2–4 s, 1–2 s, 0.5–1 s, 0.25–0.5 s and under 0.25 s), so you can see which frequencies the car passes through, filters or adds.
   * The ride is summarized by the `aEgo` jerk RMS and the speed std.
   * Compare against the baseline run to separate the car's response from sensor noise.
+
+# Stop and Go Maneuvers
+
+Launches from a stop, for testing how quickly and cleanly the car leaves standstill. Enable "Stop and Go Maneuver Mode" in Settings > Developer while offroad, or `echo -n 1 > /data/params/d/StopGoManeuverMode`. Use an empty parking lot or road: each launch moves the car up to about 10 m, and openpilot brakes at 1.5 m/s² to stop between launches. Nothing brakes for obstacles.
+
+Each launch holds the car stopped for 3 seconds, then steps `aTarget` straight to the launch accel and holds it for 3 seconds:
+
+* **Stopped hold** (`shouldStop`, the way openpilot normally stops, so controls send the car's stopping accel, -2.0 m/s² on Toyota), then 0.12, 0.5, 1.0 and 2.0 m/s².
+* **Max brake hold** (`aTarget` -3.5 with `shouldStop` off, Toyota's minimum accel), then 0.12, 0.5, 1.0 and 2.0 m/s². openpilot only commands max brake once the car is stopped. In normal driving a stop holds at max brake when openpilot was braking that hard as the car came to rest, since the stopping state keeps any accel below -2.
+
+0.12 m/s² is one Toyota accel frame at its 4 m/s³ rate limit, the smallest launch that clears the hold in one step.
+
+The list runs twice, about 3 minutes of driving with stops. As with the highway maneuvers, pressing the gas or brake or disengaging during a hold or launch aborts it, and it repeats once the car is stopped and engaged again.
+
+The same `generate_report.py` handles these routes. For each launch it reports every link from the `aTarget` step to the car moving: when the accel controls send turns positive, when the accel sent to the car turns positive, and when the car starts moving, plus the hold accel, speed after 3 s and the launch's peak accel and jerk. A launch that doesn't move within 3 s is counted as "did not move", not dropped. A max brake launch is invalid when the PCM was in standstill, since controls then stay in the stopping state and only send -2, or when the car wasn't sent max braking.
