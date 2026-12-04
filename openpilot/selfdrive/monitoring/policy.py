@@ -42,6 +42,7 @@ class DRIVER_MONITOR_SETTINGS:
     self._MAX_ALERT_3 = 2
     self._MAX_NO_RESPONSE = 1
     self._LOCKOUT_TIMES = [int(60 * n_min / DT_DMON) for n_min in [1, 5, 15, 30]]
+    self._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT = 15
 
     self._TIMEOUT_RECOVERY_FACTOR_MAX = 5.
     self._TIMEOUT_RECOVERY_FACTOR_MIN = 1.25
@@ -186,6 +187,7 @@ class DriverMonitoring:
     self.wheel_on_right_last = None
     self.wheel_on_right_default = rhd_saved
     self.face_detected = False
+    self.sleep_alert_1_cnt = 0
     self.alert_3_cnt = 0
     self.cnt_since_alert_3 = 0
     self.no_response_timeout = int(self.settings._NO_RESPONSE_TIMEOUT / DT_DMON)
@@ -364,6 +366,7 @@ class DriverMonitoring:
 
   def _update_events(self, driver_engaged, op_engaged, lowspeed, wrong_gear):
     self.always_on_sleep_filter.update_warning(self.active_policy == MonitoringPolicy.vision)
+    alert_level_prev = self.alert_level
     self.alert_level = AlertLevel.none
     self.driver_interacting = driver_engaged
 
@@ -374,7 +377,7 @@ class DriverMonitoring:
         Params().put("DriverLockoutCount", self.lockout_count)
       self.lockout_active = True
 
-    if self.lockout_active:
+    if self.lockout_active and self.sleep_alert_1_cnt < self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT:
       self.lockout_time_elapsed += 1
       if self.lockout_time_elapsed > self.lockout_duration:
         self.lockout_active = False
@@ -435,6 +438,10 @@ class DriverMonitoring:
         self.alert_level = AlertLevel.two
       elif self.awareness <= self.threshold_alert_1:
         self.alert_level = AlertLevel.one
+        if alert_level_prev == AlertLevel.none and self.active_policy == MonitoringPolicy.vision and \
+           certainly_distracted and self.distracted_types['sleep']:
+          self.sleep_alert_1_cnt = min(self.sleep_alert_1_cnt + 1, self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT)
+          self.lockout_active |= self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
 
   def get_state_packet(self, valid=True):
     # build driverMonitoringState packet
@@ -443,7 +450,8 @@ class DriverMonitoring:
 
     dm.lockout = self.lockout_active
     dm.lockoutCount = self.lockout_count
-    if self.lockout_active:
+    dm.lockoutUntilRestart = self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
+    if self.lockout_active and not dm.lockoutUntilRestart:
       dm.lockoutMinutesRemaining = max(1, round((self.lockout_duration - self.lockout_time_elapsed) * DT_DMON / 60.))
     dm.alert3Count = self.alert_3_cnt
     dm.noResponseCount = self.no_response_cnt

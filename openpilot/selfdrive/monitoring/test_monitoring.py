@@ -95,6 +95,9 @@ class TestMonitoring(OpenpilotTestCase):
     assert d_status.lockout_active
     assert d_status.lockout_time_elapsed > 0
     assert d_status.lockout_count >= 1
+    d_status.lockout_time_elapsed = d_status.lockout_duration
+    d_status._update_events(False, False, False, False)
+    assert not d_status.lockout_active
 
   # no face -> wheeltouch red, sustained past the no-response timeout -> unavailability response + lockout
   def test_invisible_lockout(self):
@@ -260,6 +263,51 @@ class TestMonitoring(OpenpilotTestCase):
       _, dm = self._run_seq([sleep] * 401, always_false, [engaged] * 200 + [not engaged] * 201, always_false)
       assert self.sleep_alert_frames == [400]
       assert dm.always_on_sleep_filter.frames == 201
+
+  def test_sleep_l1_lockout_until_restart(self):
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    dm = DriverMonitoring()
+    for count in range(1, 16):
+      for msg in [sleep] * 120 + [msg_ATTENTIVE] * 200:
+        dm._update_states(msg, [0, 0, 0], 30, True, False)
+        dm._update_events(False, True, False, False)
+        if dm.alert_level == 1:
+          assert dm.sleep_alert_1_cnt == count
+          assert dm.lockout_active == (count == 15)
+      assert dm.sleep_alert_1_cnt == count
+      assert dm.lockout_active == (count == 15)
+
+    dm.lockout_time_elapsed = dm.lockout_duration + 1
+    for engaged in (False, True):
+      dm._update_states(msg_ATTENTIVE, [0, 0, 0], 0, engaged, True)
+      dm._update_events(True, engaged, True, False)
+      packet = dm.get_state_packet().driverMonitoringState
+      assert packet.lockout and packet.lockoutUntilRestart
+      assert packet.lockoutMinutesRemaining == 0
+      assert dm.sleep_alert_1_cnt == 15
+
+    restarted = DriverMonitoring()
+    assert restarted.sleep_alert_1_cnt == 0
+    assert not restarted.get_state_packet().driverMonitoringState.lockoutUntilRestart
+    assert not restarted.lockout_active
+
+  def test_sleep_l1_entries_only(self):
+    sleep = make_msg(True)
+    sleep.leftDriverData.sleepProb = .9
+    phone = make_msg(True)
+    phone.leftDriverData.phoneProb = .9
+    no_face_sleep = make_msg(False)
+    no_face_sleep.leftDriverData.sleepProb = .9
+    for msg, engaged, expected in ((sleep, True, 1), (sleep, False, 0), (msg_DISTRACTED, True, 0),
+                                   (phone, True, 0), (no_face_sleep, True, 0)):
+      _, dm = self._run_seq([msg] * 240, always_false, [engaged] * 240, always_false)
+      assert dm.sleep_alert_1_cnt == expected
+      assert not dm.lockout_active
+
+    # Sleep starting during an existing L1 is not a new entry.
+    _, dm = self._run_seq([msg_DISTRACTED] * 120 + [sleep] * 40, always_false, always_true, always_false)
+    assert dm.sleep_alert_1_cnt == 0
 
   def test_sleep_resets_require_a_new_episode(self):
     sleep = make_msg(True)
