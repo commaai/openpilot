@@ -63,9 +63,10 @@ SHADOW_OFFSET, SHADOW_SIGMA, SHADOW_ALPHA = 2, 2, 0.5
 SHADOW_QUANTILES = (-1.0, 0.0, 1.0)
 SHADOW_LAYER_ALPHA = 1 - (1 - SHADOW_ALPHA) ** (1 / len(SHADOW_QUANTILES) ** 2)
 
-FACE_FRAME_SIZE = 80
+FACE_FRAME_SIZE = 120
 FACE_FRAME_BORDER = 6
-FACE_FRAME_RADIUS = 12
+FACE_FRAME_RADIUS = 18
+FACE_FRAME_LEG = 18  # straight part of each corner bracket, the middle of each side is left open
 
 
 def dm_alert() -> Alert | None:
@@ -108,6 +109,19 @@ def draw_ring(center: rl.Vector2, fraction: float, color: rl.Color):
     colors[0::2] = _pack_colors(color, a0)
     colors[1::2] = _pack_colors(color, a1)
     rl.cpu.triangles(pts, colors, rl.cpu.TRIANGLE_STRIP)
+
+
+def draw_face_frame(center: rl.Vector2, color: rl.Color):
+  """Rounded square drawn only at its corners"""
+  half, r, b, leg = FACE_FRAME_SIZE / 2, FACE_FRAME_RADIUS, FACE_FRAME_BORDER, FACE_FRAME_LEG
+  for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+    corner = rl.Vector2(center.x + sx * (half - r), center.y + sy * (half - r))
+    start = {(1, 1): 0, (-1, 1): 90, (-1, -1): 180, (1, -1): 270}[(sx, sy)]
+    rl.draw_ring(corner, r - b, r, start, start + 90, 16, color)
+    # legs run from the arc toward the middle of each side
+    edge_x, edge_y = center.x + sx * half, center.y + sy * half
+    rl.draw_rectangle_rec(rl.Rectangle(min(corner.x, corner.x - sx * leg), min(edge_y, edge_y - sy * b), leg, b), color)
+    rl.draw_rectangle_rec(rl.Rectangle(min(edge_x, edge_x - sx * b), min(corner.y, corner.y - sy * leg), b, leg), color)
 
 
 def draw_icon(texture: rl.Texture, center: rl.Vector2, alpha: float):
@@ -296,10 +310,7 @@ class BaseCabinCameraDialog(Widget):
     fbox_x = rect.x + rect.width / 2 + offset_x * 536.0 / 2160.0 * frame_scale
     fbox_y = rect.y + rect.height / 2 + offset_y * 240.0 / 1080.0 * frame_scale
 
-    inner = FACE_FRAME_SIZE - 2 * FACE_FRAME_BORDER
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(fbox_x - inner / 2, fbox_y - inner / 2, inner, inner),
-                                       (FACE_FRAME_RADIUS - FACE_FRAME_BORDER) * 2 / inner, 10, FACE_FRAME_BORDER,
-                                       rl.Color(255, 255, 255, int(255 * alpha)))
+    draw_face_frame(rl.Vector2(fbox_x, fbox_y), rl.Color(255, 255, 255, int(255 * alpha)))
 
 
 class CabinCameraDialog(NavWidget, BaseCabinCameraDialog):
