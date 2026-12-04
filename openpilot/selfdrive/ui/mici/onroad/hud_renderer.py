@@ -48,19 +48,20 @@ SHADOW_PAD = 3 * SHADOW_SIGMA
 _text_shadows: dict[tuple, np.ndarray] = {}
 
 
-def _text_shadow(font: rl.Font, text: str, pos: rl.Vector2, size: int) -> np.ndarray:
+def _text_shadow(font: rl.Font, text: str, size: int, clip: rl.Rectangle) -> np.ndarray:
   """Blurred alpha of the text at 1x, outside the text. Read back from the screen, which is then restored"""
   rl.cpu.target_raylib()
   screen = rl.cpu.screen()
   k = screen.shape[1] // gui_app.width
   text_size = measure_text_cached(font, text, size)
-  w, h = int(text_size.x) + 1, int(text_size.y) + 1
-  x, y = int(pos.x), max(int(pos.y), 0)
-  region = screen[screen.shape[0] - (y + h) * k:screen.shape[0] - y * k, x * k:(x + w) * k]
+  w, h = min(int(text_size.x) + 1, gui_app.width), min(int(text_size.y) + 1, gui_app.height)
+  region = screen[screen.shape[0] - h * k:, :w * k]
   saved = region.copy()
   region[:] = 0
-  rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, rl.WHITE)
+  rl.begin_scissor_mode(0, 0, w, h)
+  rl.draw_text_ex(font, text, rl.Vector2(0, 0), size, 0, rl.WHITE)
   rl.cpu.target_raylib()
+  rl.begin_scissor_mode(int(clip.x), int(clip.y), int(clip.width), int(clip.height))
   alpha = np.pad(region[::-1, :, 0].reshape(h, k, w, k).mean(axis=(1, 3)) / 255, SHADOW_PAD)
   region[:] = saved
 
@@ -70,10 +71,10 @@ def _text_shadow(font: rl.Font, text: str, pos: rl.Vector2, size: int) -> np.nda
   return np.ascontiguousarray(np.rint(255 * shadow), dtype=np.uint8)
 
 
-def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float) -> None:
+def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float, clip: rl.Rectangle) -> None:
   key = (font.texture.id, text, size)
   if key not in _text_shadows:
-    _text_shadows[key] = _text_shadow(font, text, pos, size)
+    _text_shadows[key] = _text_shadow(font, text, size, clip)
   shadow = _text_shadows[key]
   h, w = shadow.shape
   rl.cpu.target_raylib()
@@ -242,8 +243,8 @@ class HudRenderer(Widget):
     self._set_speed_alpha = max(alpha, personality_alpha)
 
     if personality_alpha > 1e-2:
-      _draw_text(self._font_bold, tr(self._personality), rl.Vector2(rect.x + 17, rect.y + 6), FONT_SIZES.personality, personality_alpha)
-      _draw_text(self._font_semi_bold, tr("driving personality"), rl.Vector2(rect.x + 17, rect.y + 88), FONT_SIZES.max_speed, personality_alpha)
+      _draw_text(self._font_bold, tr(self._personality), rl.Vector2(rect.x + 17, rect.y + 6), FONT_SIZES.personality, personality_alpha, rect)
+      _draw_text(self._font_semi_bold, tr("driving personality"), rl.Vector2(rect.x + 17, rect.y + 88), FONT_SIZES.max_speed, personality_alpha, rect)
     if alpha < 1e-2:
       return
 
@@ -255,8 +256,8 @@ class HudRenderer(Widget):
       set_speed *= KM_TO_MILE
 
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
-    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha)
-    _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha)
+    _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect)
+    _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
