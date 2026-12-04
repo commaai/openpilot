@@ -1,4 +1,4 @@
-Version 0.11.3 (2026-XX-XX)
+Version 0.11.3 (2026-12-03)
 ========================
 * Autospeed
   * On supported cars, openpilot will intelligently decide what speed to drive based on the scene, including:
