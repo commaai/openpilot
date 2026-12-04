@@ -33,6 +33,9 @@ def dmonitoringd_thread():
 
     valid = sm.all_checks()
     if demo_DM is not None and sm.valid['driverStateV2']:
+      if params.get_bool("DriverViewReset"):
+        params.remove("DriverViewReset")
+        demo_DM = new_demo_dm(DM)
       demo_DM.run_step(sm, demo=True)
     elif valid:
       DM.run_step(sm)
