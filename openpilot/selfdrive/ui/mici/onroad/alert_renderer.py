@@ -53,9 +53,9 @@ class AlertLayout(NamedTuple):
 
 
 class AlertRenderer(Widget):
-  def __init__(self, alert_source: Callable[[], Alert | None] = lambda: get_alert(ui_state.sm)):
+  def __init__(self, alert_source: Callable[[], Alert | None] | None = None):
     super().__init__()
-    self._alert_source = alert_source
+    self._alert_source = alert_source or (lambda: get_alert(ui_state.sm))
 
     self._alert_text1_label = UnifiedLabel(text="", font_size=ALERT_FONT_BIG, font_weight=FontWeight.DISPLAY, line_height=0.86,
                                            letter_spacing=ALERT_TITLE_LETTER_SPACING)
@@ -76,7 +76,9 @@ class AlertRenderer(Widget):
     self._last_icon_side: IconSide | None = None
 
     self._load_icons()
-    ui_state.add_offroad_transition_callback(self._offroad_transition)
+    # custom sources (driver camera preview) are recreated per dialog, so don't register a callback that keeps them alive
+    if alert_source is None:
+      ui_state.add_offroad_transition_callback(self._offroad_transition)
 
   def _offroad_transition(self):
     # Don't fade out an alert from the previous onroad session
