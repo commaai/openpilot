@@ -20,19 +20,21 @@
 Test on both comma 3X and comma four.
 
 - [ ] updates
-  - [ ] recent releases -> new release (AGNOS update and `initData.dirty == False`)
+  - [ ] previous and 2+ releases back -> new release (AGNOS update and `initData.dirty == False`)
+  - [ ] update keeps params, Wi-Fi, SSH keys, calibration, and pairing (no re-onboarding)
   - [ ] new release -> recent releases
   - [ ] `master` / `nightly-dev` -> new release (dev params cleared, panda reflashed)
   - [ ] interrupted download / flaky network recovery
 - [ ] install
-  - [ ] fresh install with `openpilot-test.comma.ai` (current and previous AGNOS, updater UI and keyboard)
+  - [ ] fresh install with `openpilot-test.comma.ai` and `installer.comma.ai` (current and previous AGNOS, updater UI and keyboard)
+  - [ ] flash with `flash.comma.ai` (`qdl.js`) and `ultimate_provisioning`
   - [ ] drive on fresh install
   - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
 - [ ] UI
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
-  - [ ] offroad settings (review training guide, terms, network, reset)
-  - [ ] onroad UI, alerts, and driver camera preview
-  - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations
+  - [ ] offroad settings (review training guide, terms, Wi-Fi join/forget, GitHub SSH keys, alert dismiss/back, reset, reboot persistence)
+  - [ ] onroad UI, alerts, personality popups, and driver camera preview
+  - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout)
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
@@ -44,11 +46,11 @@ Test on both comma 3X and comma four.
   - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
   - [ ] all managed processes stay up onroad
   - [ ] fan, auto-brightness, display sleep/wake, and IR LED
-  - [ ] ignition cycle, offroad sleep, low-voltage shutdown, thermal, memory (long drive), and idle power
-  - [ ] Wi-Fi, hotspot, eSIM, SSH, and metered uploads
+  - [ ] ignition cycles (quick back-to-back), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter`), and idle power
+  - [ ] Wi-Fi, hotspot, eSIM, SSH, metered uploads, and offline boot/drive (clock recovery)
 - [ ] drive
-  - [ ] staging route (from comma connect or a test drive): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
-  - [ ] comma connect: pairing, upload, dashcam clips, live camera
+  - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
+  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation)
   - [ ] check crashlogs, MTBF, routes, and car coverage
   - [ ] test new features and risky changes since previous release
 

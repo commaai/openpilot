@@ -140,6 +140,11 @@ class HudRenderer(Widget):
   def _update_state(self) -> None:
     """Update HUD state based on car state and controls state."""
     sm = ui_state.sm
+    personality = str(sm['selfdriveState'].personality) if ui_state.received_since_started("selfdriveState") else ''
+    if self._personality and personality != self._personality:
+      self._set_speed_changed_time = rl.get_time()
+      self._show_personality = True
+    self._personality = personality
     if not ui_state.received_since_started("carState"):
       self.is_cruise_set = False
       self.set_speed = SET_SPEED_NA
@@ -153,11 +158,8 @@ class HudRenderer(Widget):
     if (set_speed != self.set_speed and engaged) or (engaged and not self._engaged):
       self._set_speed_changed_time = rl.get_time()
       self._show_personality = False
-    personality = str(sm['selfdriveState'].personality)
-    if engaged and self._engaged and personality != self._personality:
-      self._set_speed_changed_time = rl.get_time()
-      self._show_personality = True
-    self._personality = personality
+    if self._engaged and not engaged:
+      self._set_speed_changed_time = 0
     if engaged != self._engaged:
       self._chestnut_fade_time = rl.get_time() if engaged else 0
     self._engaged = engaged
@@ -236,7 +238,7 @@ class HudRenderer(Widget):
     visible = 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and self._can_draw_top_icons
     engaged = 1 - self._status.weight(UIStatus.DISENGAGED)
     alpha = self._set_speed_alpha_filter.update(visible and not self._show_personality) * engaged
-    personality_alpha = self._personality_alpha_filter.update(visible and self._show_personality) * engaged
+    personality_alpha = self._personality_alpha_filter.update(visible and self._show_personality)
     self._set_speed_alpha = max(alpha, personality_alpha)
 
     if personality_alpha > 1e-2:
