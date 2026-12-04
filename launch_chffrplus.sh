@@ -66,6 +66,10 @@ function launch {
     fi
   fi
 
+  # write tmux scrollback to a file. Nothing below prints on the way to the manager, so it's taken alongside
+  tmux capture-pane -pq -S-1000 > /tmp/launch_log &
+  local capture_pid=$!
+
   # handle pythonpath
   ln -sfn "$(pwd)" /data/pythonpath
   export PYTHONPATH="$PWD"
@@ -85,8 +89,8 @@ function launch {
     until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &
   fi
 
-  # write tmux scrollback to a file
-  tmux capture-pane -pq -S-1000 > /tmp/launch_log
+  # the manager's bootlog reads it
+  wait "$capture_pid"
 
   # start manager
   cd openpilot/system/manager
