@@ -18,7 +18,6 @@ from typing import Any
 from pathlib import Path
 
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.common.hardware import HARDWARE
 from openpilot.common.esim.base import LPABase, LPAError, LPAProfileNotFoundError, Profile
 from openpilot.common.serial import Serial, SerialException
 
@@ -34,7 +33,6 @@ HTTP_TIMEOUT = 30
 OPEN_ISDR_RETRIES = 10
 OPEN_ISDR_RETRY_DELAY_S = 0.25
 OPEN_ISDR_RESET_ATTEMPT = 5
-MODEM_RESET_TIMEOUT_S = 60
 SEND_APDU_RETRIES = 3
 LOCK_FILE = '/dev/shm/modem.lock'
 DEBUG = os.environ.get("DEBUG") == "1"
@@ -136,7 +134,6 @@ class AtClient:
     self._baud = baud
     self._timeout = timeout
     self._serial: Serial | None = None
-    self.lock_fd = -1  # the LPA's hold on LOCK_FILE, for _reset_modem
 
   def send_raw(self, data: bytes) -> None:
     self._ensure_serial()
@@ -229,13 +226,7 @@ class AtClient:
       except Exception:
         pass
       self._serial = None
-    # AGNOS's modem service power cycles the modem when restarted. It can't stop or bring the modem back up without the lock
-    fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
-    subprocess.run(['sudo', 'systemctl', 'restart', 'modem'], capture_output=True)
-    deadline = time.monotonic() + MODEM_RESET_TIMEOUT_S
-    while HARDWARE.get_modem_state().get('state') != 'CONNECTED' and time.monotonic() < deadline:
-      time.sleep(0.5)
-    fcntl.flock(self.lock_fd, fcntl.LOCK_EX)
+    subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)
 
   def open_isdr(self) -> None:
     for attempt in range(OPEN_ISDR_RETRIES):
@@ -706,7 +697,6 @@ class LPA(LPABase):
     fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR)
     try:
       fcntl.flock(fd, fcntl.LOCK_EX)
-      self._client.lock_fd = fd
       yield
     finally:
       fcntl.flock(fd, fcntl.LOCK_UN)
