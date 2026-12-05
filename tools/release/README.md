@@ -93,6 +93,7 @@ Test on both comma 3X and comma four.
   - [ ] reset each peripheral mid-drive: its daemon sets it up again or exits
   - [ ] replug every USB accessory, coming back slower, in its bootloader, or replaced by another device, offroad and onroad: its state, icon and alerts follow without a reboot
   - [ ] every startup block and offroad alert shows its reason, stays up through retries, and clears without a reboot
+  - [ ] every failure that ends a feature mid-drive leaves an offroad alert naming it after ignition off, also when the cause recovered before the drive ended
   - [ ] device crash or power cut while engaged: no hard brake, no latched car fault
   - [ ] hundreds of cold starts with no fault or alert
   - [ ] every error in logs, `dmesg`, crash reports, and panda health explained
