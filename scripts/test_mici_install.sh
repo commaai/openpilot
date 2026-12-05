@@ -10,7 +10,10 @@ chmod +x installer
 
 sudo unshare --mount sh -ec '
   mount --bind . /data
-  exec runuser --login comma -c /data/installer
+  runuser --login comma -c /data/installer &
+  while [ ! -f /data/continue.sh ] && kill -0 "$!" 2>/dev/null; do sleep 0.1; done
+  [ -f /data/continue.sh ] && kill "$!" 2>/dev/null || true
+  wait "$!" || [ -f /data/continue.sh ]
 '
 
 test -x continue.sh
