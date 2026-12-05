@@ -64,7 +64,7 @@ Test on both comma 3X and comma four.
   - [ ] trigger every alert and event in replay, alone and together: each fires and clears with the right timing, priority, and text, derived flags match the logged ground truth, and no realtime loop lags; every detector replayed over many routes has no false positives
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
-  - [ ] comma connect in every browser: pairing, upload (each option, in any order), dashcam clips, live camera (across segment rotation)
+  - [ ] comma connect in every browser: pairing, upload (each option, in any order), dashcam clips, live camera (across segment rotation), and every remote API call and live stream feature
   - [ ] check crashlogs, MTBF, routes, and car coverage: every changed car's routes pass the new safety, every unrecognized firmware is added
   - [ ] test new features and risky changes since previous release
 
