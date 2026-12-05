@@ -2,6 +2,7 @@
 """A small Git LFS client backed by a Hugging Face bucket."""
 
 import argparse
+import atexit
 import concurrent.futures
 import contextlib
 import fcntl
@@ -14,11 +15,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 POINTER_VERSION = "https://git-lfs.github.com/spec/v1"
@@ -159,17 +164,122 @@ def parallel(function, arguments, workers=None):
     return [future.result() for future in futures]
 
 
+def hf_token():
+  if os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").upper() in TRUE_VALUES:
+    return None
+  hf_home = Path(os.environ.get("HF_HOME", Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")) / "huggingface")).expanduser()
+  token_path = Path(os.environ.get("HF_TOKEN_PATH", hf_home / "token")).expanduser()
+  token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+  if not token and token_path.is_file():
+    token = token_path.read_text().strip()
+  return token.strip() if token else None
+
+
 def hf_request(url, **kwargs):
   request = urllib.request.Request(url, **kwargs)
-  if os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").upper() not in TRUE_VALUES:
-    hf_home = Path(os.environ.get("HF_HOME", Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")) / "huggingface")).expanduser()
-    token_path = Path(os.environ.get("HF_TOKEN_PATH", hf_home / "token")).expanduser()
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if not token and token_path.is_file():
-      token = token_path.read_text().strip()
-    if token:
-      request.add_unredirected_header("Authorization", f"Bearer {token.strip()}")
+  if token := hf_token():
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
   return request
+
+
+_POOL_LOCK = threading.Lock()
+_POOL = {}
+_SSL_CONTEXT = ssl.create_default_context()
+
+
+def close_connections():
+  with _POOL_LOCK:
+    conns = [conn for bucket in _POOL.values() for conn in bucket]
+    _POOL.clear()
+  for conn in conns:
+    conn.close()
+
+
+atexit.register(close_connections)
+
+
+def _connect(key, timeout):
+  scheme, host, port = key
+  if scheme == "https":
+    return http.client.HTTPSConnection(host, port, timeout=timeout, context=_SSL_CONTEXT)
+  return http.client.HTTPConnection(host, port, timeout=timeout)
+
+
+def _borrow(key, timeout):
+  with _POOL_LOCK:
+    bucket = _POOL.get(key)
+    if bucket:
+      return bucket.pop(), True
+  return _connect(key, timeout), False
+
+
+def _release(key, conn):
+  with _POOL_LOCK:
+    _POOL.setdefault(key, []).append(conn)
+
+
+def _finish(key, conn, response):
+  if response.will_close or not response.isclosed():
+    conn.close()
+  else:
+    _release(key, conn)
+
+
+@contextlib.contextmanager
+def open_http(url, headers=None, timeout=30):
+  if urllib.request.getproxies():
+    with urllib.request.urlopen(hf_request(url, headers=headers or {}), timeout=timeout) as response:
+      yield response
+    return
+
+  token = hf_token()
+  origin = urllib.parse.urlsplit(url)[:2]
+  for _ in range(10):
+    parsed = urllib.parse.urlsplit(url)
+    assert parsed.hostname
+    key = (parsed.scheme, parsed.hostname, parsed.port)
+    target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    req_headers = dict(headers or {})
+    if token and (parsed.scheme, parsed.netloc) == origin:
+      req_headers["Authorization"] = f"Bearer {token}"
+
+    conn, reused = _borrow(key, timeout)
+    try:
+      conn.request("GET", target, headers=req_headers)
+      response = conn.getresponse()
+    except (http.client.HTTPException, OSError):
+      conn.close()
+      if not reused:
+        raise
+      conn = _connect(key, timeout)
+      try:
+        conn.request("GET", target, headers=req_headers)
+        response = conn.getresponse()
+      except BaseException:
+        conn.close()
+        raise
+
+    if response.status in (301, 302, 303, 307, 308) and (location := response.getheader("Location")):
+      try:
+        response.read()
+      finally:
+        _finish(key, conn, response)
+      url = urllib.parse.urljoin(url, location)
+      continue
+
+    if response.status >= 400:
+      try:
+        response.read()
+      finally:
+        _finish(key, conn, response)
+      raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, None)
+
+    try:
+      yield response
+    finally:
+      _finish(key, conn, response)
+    return
+  raise urllib.error.URLError(f"too many redirects for {url}")
 
 
 def object_info(objects):
@@ -190,26 +300,28 @@ def download_http(oid, size, path, span=None):
     with path.open("wb") as out:
       out.truncate(size)
     parallel(download_http, [(oid, size, path, (i * size // ranges, (i + 1) * size // ranges - 1)) for i in range(ranges)], ranges)
-    return
+    return None
 
-  request = hf_request(f"https://huggingface.co/buckets/{BUCKET}/resolve/sha256/{oid}")
-  if span is not None:
-    request.add_header("Range", f"bytes={span[0]}-{span[1]}")
+  url = f"https://huggingface.co/buckets/{BUCKET}/resolve/sha256/{oid}"
+  headers = {"Range": f"bytes={span[0]}-{span[1]}"} if span is not None else {}
   expected_size = size if span is None else span[1] - span[0] + 1
   for attempt in range(4):
     try:
-      with urllib.request.urlopen(request, timeout=30) as response, path.open("wb" if span is None else "r+b") as out:
+      digest = hashlib.sha256() if span is None else None
+      with open_http(url, headers=headers, timeout=30) as response, path.open("wb" if span is None else "r+b") as out:
         if span is not None and (response.status != 206 or response.headers.get("Content-Range") != f"bytes {span[0]}-{span[1]}/{size}"):
           raise RuntimeError(f"invalid range response for {oid}")
         out.seek(0 if span is None else span[0])
         written = 0
         while chunk := response.read(1024 * 1024):
           out.write(chunk)
+          if digest is not None:
+            digest.update(chunk)
           written += len(chunk)
       if written != expected_size:
         raise http.client.HTTPException(f"incomplete download for {oid}")
-      return
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as error:
+      return digest.hexdigest() if digest is not None else None
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ssl.SSLError, socket.gaierror) as error:
       retryable = not isinstance(error, urllib.error.HTTPError) or error.code in (408, 429) or 500 <= error.code < 600
       if not retryable or attempt == 3:
         raise
@@ -225,8 +337,8 @@ def download_one(oid, size):
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{oid}-", dir=dst.parent) as directory:
       tmp = Path(directory) / "object"
-      download_http(oid, size, tmp)
-      if tmp.stat().st_size != size or hash_file(tmp) != oid:
+      digest = download_http(oid, size, tmp)
+      if tmp.stat().st_size != size or (digest or hash_file(tmp)) != oid:
         raise RuntimeError(f"sha256 mismatch for {oid}")
       os.replace(tmp, dst)
       return dst
@@ -390,7 +502,10 @@ def pull(exclude=None):
     exclude = git("config", "--get", "lfs.fetchexclude", check=False).decode().strip()
   if exclude:
     found = {obj: kept for obj, paths in found.items() if (kept := [path for path in paths if not excluded(path, exclude)])}
-  parallel(download_one, found)
+  try:
+    parallel(download_one, found)
+  finally:
+    close_connections()
   materialized = []
   for (oid, size), paths in found.items():
     for name in paths:
