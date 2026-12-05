@@ -1,9 +1,9 @@
 import importlib.util
 from pathlib import Path
 
-Import('env', 'arch', 'common')
+Import('env', 'arch', 'common', 'release')
 
-if GetOption('extras') and arch == "comma_arm64":
+if arch == "comma_arm64" and not release:
   # build installers
   raylib_dir = Path(importlib.util.find_spec("raylib").submodule_search_locations[0]) / "install"
   raylib_env = env.Clone()
@@ -13,10 +13,9 @@ if GetOption('extras') and arch == "comma_arm64":
 
   raylib_libs = common + ["raylib_comma", "drm"]
 
-  release = "release3"
   installers = [
-    ("openpilot", release),
-    ("openpilot_test", f"{release}-staging"),
+    ("openpilot", "release3"),
+    ("openpilot_test", "release3-staging"),
     ("openpilot_nightly", "nightly"),
     ("openpilot_internal", "nightly-dev"),
   ]
