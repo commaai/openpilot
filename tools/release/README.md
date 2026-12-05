@@ -78,6 +78,7 @@ Test on both comma 3X and comma four.
   - [ ] Wi-Fi weak and roaming while engaged, hotspot, eSIM on several carriers, SSH, and metered uploads
   - [ ] offline boot and drive, clock recovers
   - [ ] every hardware variant, sensor, accessory, and USB device, signals unchanged, peripherals updated from old firmware
+  - [ ] every firmware flash failing, doing nothing, or leaving the wrong firmware, and a different device with the same USB IDs: exit code, retries and alert match what the device ended up in, and a replug retries
   - [ ] sagging and noisy 12 V supply
 - [ ] faults
   - [ ] crash and hang every process at startup and mid-drive, including installer and updater
@@ -90,6 +91,7 @@ Test on both comma 3X and comma four.
   - [ ] every network call and subprocess against a peer that connects and goes silent: times out and shows a failure
   - [ ] every state written by more than one thread or process, under stress: no lost or stale write
   - [ ] reset each peripheral mid-drive: its daemon sets it up again or exits
+  - [ ] replug every USB accessory, coming back slower, in its bootloader, or replaced by another device, offroad and onroad: its state, icon and alerts follow without a reboot
   - [ ] every startup block and offroad alert shows its reason, stays up through retries, and clears without a reboot
   - [ ] device crash or power cut while engaged: no hard brake, no latched car fault
   - [ ] hundreds of cold starts with no fault or alert
