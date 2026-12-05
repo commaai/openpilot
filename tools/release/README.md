@@ -17,100 +17,78 @@
 - [ ] post on Discord, tag `@release crew`
 
 ### Testing
-Test on both comma 3X and comma four.
+Test on both comma 3X and comma four. How to run these checks: [TESTING.md](TESTING.md).
 
 - [ ] updates
-  - [ ] previous and 2+ releases back -> new release (AGNOS update and `initData.dirty == False`)
+  - [ ] previous and 2+ releases back, `master`, and `nightly-dev` -> new release and back: AGNOS updates, panda reflashed, dev params cleared, `initData.dirty == False`
   - [ ] update keeps params, Wi-Fi, SSH keys, calibration, and pairing
-  - [ ] new release -> recent releases
-  - [ ] `master` / `nightly-dev` -> new release (dev params cleared, panda reflashed)
-  - [ ] no network, flaky network, and power cut during install and update
+  - [ ] stage an update, then change, retract, or rewind its branch, or go offline before the reboot: nothing stale installs and the UI shows the true state
+  - [ ] no network, stalled, failing, and truncated downloads, and power cut during install and update: progress moves, an error is shown, the next try recovers
 - [ ] install
-  - [ ] fresh install with `openpilot-test.comma.ai` and `installer.comma.ai` on current and previous AGNOS
-  - [ ] build from source on current and previous AGNOS
+  - [ ] fresh install with `openpilot-test.comma.ai` and `installer.comma.ai`, and build from source, on current and previous AGNOS, with branch names that need quoting: the right branch installs and drives
   - [ ] flash with `flash.comma.ai` and `ultimate_provisioning` from several hosts and cables
-  - [ ] drive on fresh install
   - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
-  - [ ] install with the download stalled, failing and truncated, and branch names with shell characters: progress moves, an error is shown, the right branch is installed
 - [ ] UI
-  - [ ] every touch target with a drag that starts outside it and with its item scrolled under a header: it doesn't fire
-  - [ ] every limit and "no data" state shown to the user matches the code on each device (mount range, signal with no service)
-  - [ ] every check below on release and dev builds
+  - [ ] every check below on release and dev builds: every guard, limit, and fix on one device also on the other
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
-  - [ ] every setting kept across reboot and onroad
+  - [ ] every setting kept across reboot and onroad, and enforced in every state of the code that uses it
   - [ ] onroad UI, alerts, personality popups, and driver camera preview
   - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and against its design
-  - [ ] every translated string read in every language for meaning, fit, and broken glyphs
-  - [ ] switch language without a reboot: every screen, list, and built-in alert redraws in the new language
+  - [ ] every translated string in every language: meaning, fit, glyphs, and a language switch redraws every screen without a reboot
   - [ ] outside text (Wi-Fi names, usernames, branch names) in every script, with emoji and odd bytes: shows right and reaches the network unchanged
-  - [ ] every alert and value in every state, longest text, out of range values, and right-hand drive
+  - [ ] every alert, value, and limit in every state, longest text, out of range, no data, and right-hand drive: matches what the code does on that device
   - [ ] every transition frame by frame, target frame rate on every screen and onroad over a full drive
-  - [ ] fuzz taps, swipes, and background events on every screen: every tap lands on the element under it, lists of every length scroll right
+  - [ ] fuzz taps, swipes, multi-finger touches, holds, drags that start outside a target, and items scrolled under a header: only the element under the finger acts, once, lists of every length scroll right
   - [ ] every screen after boot, offline, and reopened from every path: no crash, flicker, or stale content
   - [ ] Wi-Fi join, forget, and switch quickly, status matches real connectivity
-  - [ ] error, cancel, and back paths of every flow
-  - [ ] every backend failure and timeout: the screen leaves its busy state and says why
+  - [ ] error, cancel, back, backend failure, and timeout of every flow: the screen leaves its busy state and says why
   - [ ] every text field at its length limit, past it, multibyte, and invalid: rejected with a message or accepted by the backend
-  - [ ] change every shown value under an open screen: every place showing it updates
+  - [ ] change every shown value and background state (network, update, alerts) under an open screen or keyboard: every place showing it updates and typed text stays
   - [ ] interrupt every long action with screen timeout, ignition, and reboot: the result is shown and kept
   - [ ] open every setting and confirm page, engage, then confirm: blocked or applied safely
-  - [ ] every guard, limit, and fix on one device also on the other
   - [ ] bump each terms and training version on an existing install with the car on: onroad stays blocked until done
-  - [ ] raise each alert type with every screen open, stopped and moving: the alert shows
+  - [ ] start the car and raise each alert type with every screen, dialog, and preview open, stopped and moving: the onroad view and the alert show
   - [ ] every sound plays fully every time, in a quiet and loud cabin, mic doesn't clip
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
   - [ ] no submodules and no LFS files on any prebuilt branch
   - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
-  - [ ] every service and file logged at its expected rate and size with no gaps
+  - [ ] every service, file, and field logged per device at its expected rate and size, live, with no gaps, and no secret param logged
   - [ ] new routes open in every log tool, old routes still parse
-  - [ ] every logged field per device type in fleet logs is live, and no secret param is logged
 - [ ] hardware
   - [ ] [AGNOS release checklist](https://github.com/commaai/agnos-builder/blob/master/TESTING.md) passes on staging
   - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
   - [ ] all managed processes stay up onroad and exit cleanly
-  - [ ] fan follows temperature, auto-brightness, display sleep/wake, IR LED, and display test screens
+  - [ ] every temperature band and the fan, auto-brightness, display sleep/wake, IR LED, and display test screens
   - [ ] ignition cycles back-to-back and after every off time, onroad within a fixed time
-  - [ ] offroad sleep, low-voltage shutdown, and idle power
+  - [ ] offroad sleep, low-voltage shutdown, idle power, and a sagging and noisy 12 V supply
   - [ ] parked wakeups, battery drain, and next start per car brand from fleet data
-  - [ ] thermal, memory on a long drive, and full disk (`deleter` keeps the current drive)
-  - [ ] every cache at its limit keeps what the current drive needs
+  - [ ] full disk and every cache at its limit, with every folder the device creates and route counts across their whole range: the current drive is kept, the oldest goes first
   - [ ] every upload path: bytes match the file, size caps apply, uploaded once, recording options respected for older files
-  - [ ] full disk with every folder the device creates and route counts across their whole range: the oldest drive goes first
-  - [ ] Wi-Fi weak and roaming while engaged, hotspot, eSIM on several carriers, SSH, and metered uploads
-  - [ ] offline boot and drive, clock recovers
-  - [ ] every hardware variant, sensor, accessory, and USB device, signals unchanged, peripherals updated from old firmware
-  - [ ] every firmware flash failing, doing nothing, or leaving the wrong firmware, and a different device with the same USB IDs: exit code, retries and alert match what the device ended up in, and a replug retries
-  - [ ] sagging and noisy 12 V supply
+  - [ ] Wi-Fi weak and roaming while engaged, cellular roaming, hotspot, eSIM on several carriers, SSH, metered uploads, and offline boot and drive with the clock recovering
+  - [ ] every hardware variant, sensor, accessory, and USB device, also unknown ones and ones sharing an accessory's USB IDs: signals unchanged, old firmware updated, a failed or skipped flash reported and retried
 - [ ] faults
   - [ ] crash and hang every process at startup and mid-drive, including installer and updater
-  - [ ] every saved setting empty, out of range, and the wrong type: every process and screen still starts
+  - [ ] every saved setting and file empty, out of range, and the wrong type: every process and screen still starts
   - [ ] NaN from every model, transient errors, and loss and return of every sensor, bus, panda, GPU, modem, and network: alerts, falls back, recovers, on first load
   - [ ] one bad value in each process's inputs, then good data: every filter and held state recovers or alerts
-  - [ ] boot with no valid clock and no network: every block and alert from saved state is up before going onroad
+  - [ ] boot with no valid clock, a clock past every hardcoded date, and no network: every block and alert from saved state is up before going onroad, local actions still work, and every step waiting for them runs when they arrive
   - [ ] stop each process's producers mid-run: every consumer stops using the last value
   - [ ] drop, delay, and repeat every input frame: each button and edge acts exactly once
-  - [ ] every network call and subprocess against a peer that connects and goes silent: times out and shows a failure
-  - [ ] every state written by more than one thread or process, under stress: no lost or stale write
-  - [ ] reset each peripheral mid-drive: its daemon sets it up again or exits
-  - [ ] every engagement state, including pre-enabled, leaves on every disable event type with its alert
-  - [ ] interrupt every cross-process handshake and startup wait (signal, peer restart, ignition off, one stream never starting): it times out and nothing wrong is saved for the next drive
-  - [ ] every learned value (calibration, steering, lag, RHD) is kept through an unrecognized-car drive and a short drive, and saved before the drive ends
-  - [ ] every locked or forced setting has no other writer, and every setting (roaming, metered) holds in every state of the code that uses it
-  - [ ] every aiding or setup step that waits for a valid clock or network runs when that arrives later, and a rejected reply counts as failure
-  - [ ] replug every USB accessory, coming back slower, in its bootloader, or replaced by another device, offroad and onroad: its state, icon and alerts follow without a reboot
-  - [ ] every startup block and offroad alert shows its reason, stays up through retries, and clears without a reboot
-  - [ ] every failure that ends a feature mid-drive leaves an offroad alert naming it after ignition off, also when the cause recovered before the drive ended
+  - [ ] every network call, subprocess, handshake, and startup wait with a peer that goes silent, restarts, rejects, or never starts, and with a signal or ignition off: it times out, shows a failure, and saves nothing wrong for the next drive
+  - [ ] every state written by more than one thread, process, or screen, under stress: no lost or stale write, locked settings stay locked
+  - [ ] reset or replug each peripheral and USB accessory offroad and mid-drive, also coming back slower or in its bootloader: its daemon, state, icon, and alerts recover without a reboot
+  - [ ] every engagement and driver monitoring state, pre-enabled and lockouts included, through every path and reset: leaves on every disable event with its alert, lockouts last as stated
+  - [ ] every startup block, offroad alert, and feature lost mid-drive shows its reason after ignition off, also if the cause recovered, stays up through retries, and clears without a reboot
   - [ ] device crash or power cut while engaged: no hard brake, no latched car fault
   - [ ] hundreds of cold starts with no fault or alert
   - [ ] every error in logs, `dmesg`, crash reports, and panda health explained
 - [ ] endurance
   - [ ] 24 h onroad and offroad with uploads, updates, and remote features running
   - [ ] hundreds of every transition and rare event under heavy disk writes: engage, restart, ignition, screen wake, camera switches, screens
-  - [ ] memory, CPU of every process and the OS, file handles, IPC, loop time, and link errors stay flat
+  - [ ] memory, CPU of every process and the OS, file handles, IPC, loop time, link errors, and disk writes stay flat, driving and parked
 - [ ] replay
-  - [ ] developer tools (replay, cabana, jotpluggler, clip) on a real route from any directory: route slices match LogReader, overlays line up with video, a saved DBC round-trips
   - [ ] each metric within a fixed limit and no worse than previous release
   - [ ] model, DM, localization, learners, planner, and controls on every road situation, past bug reports, and a random sample
   - [ ] DM on every pose, clothing, held object, and car cabin at night
@@ -118,6 +96,7 @@ Test on both comma 3X and comma four.
   - [ ] model inputs match training, on-device outputs, run time, and memory match after every dependency bump
   - [ ] every alert, detector, and derived flag: right timing and text, matches ground truth, no false positives
   - [ ] every threshold behind a shown state or sound, with log-sized noise on it: no flicker
+  - [ ] replay, cabana, jotpluggler, and clip on a real route from any directory with every flag: route slices and decoded signals match LogReader, overlays line up with video, files round-trip
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
   - [ ] every supported car and device, each metric within a fixed limit and no worse than previous release
@@ -125,12 +104,13 @@ Test on both comma 3X and comma four.
   - [ ] speed vs set and road speed, tracking error, oscillation, jerk, and accel, actuators, gear, and rpm vs commanded and stock
   - [ ] steering at stops matches the human driver
   - [ ] learned parameters match ground truth in every driving state
-  - [ ] move the device between cars with ignition flickers: no learned value carries over
+  - [ ] move the device between cars with ignition flickers, an unrecognized-car drive, and short drives: no learned value carries over or is lost, progress saved before the drive ends
   - [ ] every gear, button, and pedal position per brand: same result as stock
   - [ ] every setting at its minimum and maximum: car does what the UI shows
   - [ ] engage at every speed and angle, right after a disengage, and behind a stopped lead: delivers what is commanded from the first frame, no car fault
   - [ ] restart every way with the car on, cause every car-side cancel: every disengagement shows why
-  - [ ] comma connect pairing from every phone and browser, every upload option in any order, every remote feature from cold, offroad and while driving
+  - [ ] comma connect pairing from every phone and browser, every upload option in any order, every remote feature and call with edge and invalid arguments from cold, offroad and while driving: right result or a clear error
+  - [ ] every alpha feature (alpha long, navigation, SecOC) on every car and route type it supports: no crash, every message allowed by safety, guidance right
   - [ ] check crashlogs, MTBF, routes, and car coverage, fault and alert rates per unit
   - [ ] every new event, param, and setting added to every list that names them
   - [ ] every changed car's routes pass the new safety, every unrecognized firmware added
