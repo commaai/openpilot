@@ -124,6 +124,7 @@ int doInstall() {
 
   // cleanup previous install attempts
   run("rm -rf " TMP_INSTALL_PATH);
+  setenv("GIT_LFS_SKIP_SMUDGE", "1", 1);
 
   // do the install
   if (util::file_exists(INSTALL_PATH) && util::file_exists(VALID_CACHE_PATH)) {
@@ -155,9 +156,9 @@ int cachedFetch(const std::string &cache) {
 int executeGitCommand(const std::string &cmd) {
   static const std::array stages = {
     // prefix, weight in percentage
-    std::pair{"Receiving objects: ", 91},
+    std::pair{"Receiving objects: ", 73},
     std::pair{"Resolving deltas: ", 2},
-    std::pair{"Updating files: ", 7},
+    std::pair{"Updating files: ", 5},
   };
 
   FILE *pipe = popen(cmd.c_str(), "r");
@@ -187,14 +188,16 @@ void cloneFinished(int exitCode) {
   LOGD("git finished with %d", exitCode);
   assert(exitCode == 0);
 
-  renderProgress(100);
-
   // ensure correct branch is checked out
   int err = chdir(TMP_INSTALL_PATH);
   assert(err == 0);
   run(("git checkout " + migrated_branch).c_str());
   run(("git reset --hard origin/" + migrated_branch).c_str());
   run("git submodule update --init");
+  if (!util::check_output("git ls-files ':(attr:filter=lfs)'").empty()) {
+    run(util::file_exists("tools/lfs.sh") ? "./tools/lfs.sh pull" : "git lfs pull");
+  }
+  renderProgress(100);
 
   // move into place
   run(("rm -f " + VALID_CACHE_PATH).c_str());
