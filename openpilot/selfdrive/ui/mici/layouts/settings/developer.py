@@ -76,6 +76,9 @@ class DeveloperLayoutMici(NavScroller):
     self._long_maneuver_toggle = BigToggle("longitudinal maneuver mode", initial_state=ui_state.params.get_bool("LongitudinalManeuverMode"),
                                            toggle_callback=self._on_long_maneuver_mode,
                                            description="Run longitudinal maneuvers for testing gas and brake control.")
+    self._highway_maneuver_toggle = BigToggle("highway maneuver mode", initial_state=ui_state.params.get_bool("HighwayManeuverMode"),
+                                              toggle_callback=self._on_highway_maneuver_mode,
+                                              description="Run 65 mph accel waves and noise for testing highway gas and brake control.")
     self._lat_maneuver_toggle = BigToggle("lateral maneuver mode", initial_state=ui_state.params.get_bool("LateralManeuverMode"),
                                           toggle_callback=self._on_lat_maneuver_mode,
                                           description="Run lateral maneuvers for testing steering control.")
@@ -95,6 +98,7 @@ class DeveloperLayoutMici(NavScroller):
       self._ssh_keys_btn,
       self._joystick_toggle,
       self._long_maneuver_toggle,
+      self._highway_maneuver_toggle,
       self._lat_maneuver_toggle,
       self._alpha_long_toggle,
       self._debug_mode_toggle,
@@ -107,14 +111,16 @@ class DeveloperLayoutMici(NavScroller):
       ("SshEnabled", self._ssh_toggle),
       ("JoystickDebugMode", self._joystick_toggle),
       ("LongitudinalManeuverMode", self._long_maneuver_toggle),
+      ("HighwayManeuverMode", self._highway_maneuver_toggle),
       ("LateralManeuverMode", self._lat_maneuver_toggle),
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
-    release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle, self._navigation_toggle)
-    engaged_blocked_toggles = (self._long_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle)
+    release_blocked_toggles = (self._joystick_toggle, self._long_maneuver_toggle, self._highway_maneuver_toggle, self._lat_maneuver_toggle,
+                               self._alpha_long_toggle, self._navigation_toggle)
+    engaged_blocked_toggles = (self._long_maneuver_toggle, self._highway_maneuver_toggle, self._lat_maneuver_toggle, self._alpha_long_toggle)
 
     # Hide non-release toggles on release builds
     for item in release_blocked_toggles:
@@ -157,9 +163,11 @@ class DeveloperLayoutMici(NavScroller):
 
       long_man_enabled = ui_state.has_longitudinal_control and ui_state.is_offroad()
       self._long_maneuver_toggle.set_enabled(long_man_enabled)
+      self._highway_maneuver_toggle.set_enabled(long_man_enabled)
       self._lat_maneuver_toggle.set_enabled(ui_state.is_offroad())
     else:
       self._long_maneuver_toggle.set_enabled(False)
+      self._highway_maneuver_toggle.set_enabled(False)
       self._lat_maneuver_toggle.set_enabled(False)
       self._alpha_long_toggle.set_visible(False)
 
@@ -167,27 +175,28 @@ class DeveloperLayoutMici(NavScroller):
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
 
+  def _set_debug_mode(self, key: str, state: bool):
+    # joystick and the maneuver modes all take over controls, only one can be on
+    for other, item in (("JoystickDebugMode", self._joystick_toggle), ("LongitudinalManeuverMode", self._long_maneuver_toggle),
+                        ("HighwayManeuverMode", self._highway_maneuver_toggle), ("LateralManeuverMode", self._lat_maneuver_toggle)):
+      if other != key:
+        ui_state.params.put_bool(other, False, block=True)
+        item.set_checked(False)
+    ui_state.params.put_bool(key, state, block=True)
+
   def _on_joystick_debug_mode(self, state: bool):
-    ui_state.params.put_bool("JoystickDebugMode", state, block=True)
-    ui_state.params.put_bool("LongitudinalManeuverMode", False, block=True)
-    self._long_maneuver_toggle.set_checked(False)
-    ui_state.params.put_bool("LateralManeuverMode", False, block=True)
-    self._lat_maneuver_toggle.set_checked(False)
+    self._set_debug_mode("JoystickDebugMode", state)
 
   def _on_long_maneuver_mode(self, state: bool):
-    ui_state.params.put_bool("LongitudinalManeuverMode", state, block=True)
-    ui_state.params.put_bool("JoystickDebugMode", False, block=True)
-    self._joystick_toggle.set_checked(False)
-    ui_state.params.put_bool("LateralManeuverMode", False, block=True)
-    self._lat_maneuver_toggle.set_checked(False)
+    self._set_debug_mode("LongitudinalManeuverMode", state)
+    restart_needed_callback()
+
+  def _on_highway_maneuver_mode(self, state: bool):
+    self._set_debug_mode("HighwayManeuverMode", state)
     restart_needed_callback()
 
   def _on_lat_maneuver_mode(self, state: bool):
-    ui_state.params.put_bool("LateralManeuverMode", state, block=True)
-    ui_state.params.put_bool("JoystickDebugMode", False, block=True)
-    self._joystick_toggle.set_checked(False)
-    ui_state.params.put_bool("LongitudinalManeuverMode", False, block=True)
-    self._long_maneuver_toggle.set_checked(False)
+    self._set_debug_mode("LateralManeuverMode", state)
     restart_needed_callback()
 
   def _on_alpha_long_enabled(self, state: bool):
