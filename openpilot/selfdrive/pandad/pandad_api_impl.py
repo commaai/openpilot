@@ -1,5 +1,5 @@
-import time
 from openpilot.cereal import log
+from openpilot.common.time_helpers import nanos_since_boot
 
 NO_TRAVERSAL_LIMIT = 2**64 - 1
 
@@ -39,7 +39,7 @@ def can_list_to_can_capnp(can_msgs, msgtype='can', valid=True):
   """
   global _cached_writer_fields
 
-  dat = log.Event.new_message(valid=valid, logMonoTime=int(time.monotonic() * 1e9))
+  dat = log.Event.new_message(valid=valid, logMonoTime=nanos_since_boot())
   can_data = dat.init(msgtype, len(can_msgs))
 
   # Cache schema fields on first call
