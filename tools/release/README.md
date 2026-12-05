@@ -34,17 +34,17 @@ Test on both comma 3X and comma four.
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
   - [ ] offroad settings (review training guide, terms, Wi-Fi join/forget/switch in quick succession, GitHub SSH keys, alert dismiss/back, reset, persistence across reboot and onroad)
   - [ ] onroad UI, alerts, personality popups, and driver camera preview
-  - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout, new strings checked by a speaker)
+  - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout, every string checked by a speaker)
   - [ ] UI against its design, not only the previous release: every alert in every engagement state and car type, every value over its full range, the longest text in every field, right-hand drive, video of every transition frame by frame, target frame rate with every camera frame shown once
-  - [ ] fuzz: random taps and swipes on every element and during every transition, background events (network, alerts, onroad) during input, every screen right after boot and after idling: no crash, flicker, or stuck state
+  - [ ] fuzz: random taps and swipes on every element and during every transition, background events (network, alerts, onroad) during input, lists of every length, every screen right after boot, after idling, and reopened by every route: every tap lands on the element under it, no crash, flicker, stale content, or stuck state
   - [ ] error, cancel, and back paths of every flow: wrong input, no network, power cut during install or update
-  - [ ] every sound plays fully at every volume in a quiet and a loud cabin, and the mic doesn't clip
+  - [ ] every sound plays every time, fully, at every volume in a quiet and a loud cabin, and the mic doesn't clip
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
   - [ ] no submodules and no LFS files
   - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
-  - [ ] log compatibility: every file of every segment is written and opens in `LogReader` / comma connect, old routes still parse
+  - [ ] log compatibility: every file of every segment is written with no gaps and opens in `LogReader` / comma connect, old routes still parse
 - [ ] hardware
   - [ ] [AGNOS release checklist](https://github.com/commaai/agnos-builder/blob/master/TESTING.md) passes on staging
   - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
@@ -52,17 +52,19 @@ Test on both comma 3X and comma four.
   - [ ] fan, auto-brightness, display sleep/wake, and IR LED
   - [ ] ignition cycles (quick back-to-back), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter` keeps the current drive), and idle power
   - [ ] Wi-Fi (weak and roaming too), hotspot, eSIM (other providers too), SSH, metered uploads, and offline boot/drive (clock recovery)
-  - [ ] every hardware variant (display panel, modem, storage, IMU), every accessory and unrelated USB device plugged in, peripherals flashed from old firmware, and a start after days parked
+  - [ ] every hardware variant (display panel, modem, storage, IMU), every accessory and unrelated USB device plugged in, peripherals flashed from old firmware, GPS, cell, and Wi-Fi signal unchanged with each accessory, a sagging and noisy 12 V supply, and a start after days parked
   - [ ] fault injection at startup and mid-drive: crash or hang each process (installer and updater too), make each model output NaN, one transient error and a full loss of each sensor, CAN bus, the panda, external GPU, modem, GPS, and network, low memory and a cold cache at boot: alerts, falls back, recovers, nothing left running
-  - [ ] 24 h soak with background work running (uploads, updates, remote features) and hundreds of each transition (engage, restart paths, ignition, screen wake, open and close each screen, remote connections): memory, CPU of every process including the OS, file handles, loop lag, and link errors stay flat, and nothing unexpected is raised
+  - [ ] 24 h soak onroad and offroad with background work running (uploads, updates, remote features) and hundreds of each transition (engage, restart paths, ignition, screen wake, open and close each screen, remote connections): memory, CPU of every process including the OS, file handles, loop lag, and link errors stay flat, and nothing unexpected is raised
   - [ ] every error in logs, `dmesg`, crash reports, and panda health is explained, not only new ones
 - [ ] driving, each metric within a fixed limit and no worse than the previous release
-  - [ ] replay model, DM, planner, and controls on a fixed set covering every road situation (stops, red lights, exits, curves, intersections, lane changes, cut-ins, stopped, braking, and departing leads, traffic, unmarked roads, bumps, night, rain, glare) and every attentive driver (poses, clothing, held objects, cabins), plus every segment from past bug reports, and run `longitudinal_maneuvers`; model inputs match training
-  - [ ] drives on the release candidate, for every supported car and device: disengagements by cause, overrides, faults (car-side ones root-caused), each alert per hour, time under set speed, tracking error by direction and speed down to standstill, oscillation, jerk, accel delivered vs commanded, actuator commands vs stock, and learned parameters (frozen in reverse and at standstill)
+  - [ ] replay model, DM, planner, and controls on a fixed set covering every road situation (stops, red lights, exits, curves, intersections, lane changes, cut-ins, stopped, braking, and departing leads, traffic, unmarked roads, bumps, night, rain, glare) and every attentive driver (poses, clothing, held objects, cabins and their lights at night), plus every segment from past bug reports and a large random sample of segments, closed loop where possible, and run `longitudinal_maneuvers`: lane position, path, speed in curves and traffic, stop and go decisions, lead detection distance, lane change completion, and launch and stop profiles per personality against the human driver; model inputs match training
+  - [ ] drives on the release candidate, for every supported car and device: disengagements by cause, overrides, faults (car-side ones root-caused, rates across all users), each alert per hour, time under set speed, tracking error by direction and speed down to standstill, oscillation, jerk, accel delivered vs commanded, actuator commands vs stock, and learned parameters (frozen in reverse and at standstill)
   - [ ] every setting at its extremes (set speed steps, personalities): the car does what the UI shows
+  - [ ] engage and re-engage at every speed and steering angle, and restart openpilot every way with the car on: smooth actuator response, no car fault, and every disengagement, car-initiated too, shows why
+  - [ ] trigger every alert and event in replay, alone and together: each fires and clears with the right timing, priority, and text, derived flags match the logged ground truth, and no realtime loop lags; every detector replayed over many routes has no false positives
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
-  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation)
+  - [ ] comma connect in every browser: pairing, upload (each option, in any order), dashcam clips, live camera (across segment rotation)
   - [ ] check crashlogs, MTBF, routes, and car coverage: every changed car's routes pass the new safety, every unrecognized firmware is added
   - [ ] test new features and risky changes since previous release
 
