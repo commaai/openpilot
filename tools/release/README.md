@@ -35,14 +35,14 @@ Test on both comma 3X and comma four.
   - [ ] offroad settings (review training guide, terms, Wi-Fi join/forget/switch in quick succession, GitHub SSH keys, alert dismiss/back, reset, persistence across reboot and onroad)
   - [ ] onroad UI, alerts, personality popups, and driver camera preview
   - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout, every string checked by a speaker)
-  - [ ] UI against its design, not only the previous release: every alert in every engagement state and car type, every value over its full range, the longest text in every field, right-hand drive, every new or changed onroad visual driven by people new to it (engagement state and every value read right at a glance), video of every transition frame by frame, target frame rate with every camera frame shown once
+  - [ ] UI against its design, not only the previous release: every alert in every engagement state and car type, every value over its full range (out of range and NaN too), the longest text in every field, right-hand drive, every new or changed onroad visual driven by people new to it (engagement state and every value read right at a glance), video of every transition frame by frame, target frame rate with every camera frame shown once
   - [ ] fuzz, on release and dev builds: random taps and swipes on every element and during every transition, background events (network, alerts, onroad) during input, lists of every length (scroll bars and fades only when needed, moving the right way), every screen right after boot, after idling, and reopened by every route: every tap lands on the element under it, no crash, flicker, stale content, or stuck state
   - [ ] error, cancel, and back paths of every flow: wrong input, no network, power cut during install or update
   - [ ] every sound plays every time, fully, at every volume in a quiet and a loud cabin, and the mic doesn't clip
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
-  - [ ] no submodules and no LFS files
+  - [ ] no submodules and no LFS files, on every branch users can install
   - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
   - [ ] log compatibility: every service at its expected rate and every file (thumbnails too) of every segment is written with no gaps and opens in every log tool (`LogReader`, comma connect, useradmin, cabana, PlotJuggler, replay), old routes still parse
 - [ ] hardware
@@ -50,7 +50,7 @@ Test on both comma 3X and comma four.
   - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
   - [ ] all managed processes stay up onroad
   - [ ] fan (duty against temperature over a drive), auto-brightness, display sleep/wake, and IR LED
-  - [ ] ignition cycles (quick back-to-back, and after every off time from seconds to overnight), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter` keeps the current drive), and idle power
+  - [ ] ignition cycles (quick back-to-back, and after every off time from seconds to overnight: onroad with sound and every process within a fixed time), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter` keeps the current drive), and idle power
   - [ ] Wi-Fi (weak and roaming too, joined and lost over and over while engaged with no panic or freeze, every network status shown matches real connectivity for 30 min), hotspot, eSIM (other providers too), SSH, metered uploads, and offline boot/drive (clock recovery, bad times from GPS, modem, and network rejected)
   - [ ] every hardware variant (display panel with black, grey, and colour test screens, modem, storage, IMU, every logged sensor and temperature checked against a reference reading), every accessory and unrelated USB device plugged in, peripherals flashed from old firmware, GPS, cell, and Wi-Fi signal unchanged with each accessory, a sagging and noisy 12 V supply, and several nights parked in each car brand on many units (no spurious wakes, reaches sleep, then starts: boots, no car or panda faults)
   - [ ] fault injection at startup and mid-drive: crash or hang each process (installer and updater too), make each model output NaN, one transient error and a full loss of each sensor, CAN bus, the panda, external GPU, modem, GPS, and network, a whole-device crash or power cut in stop-and-go and at speed on every car (hands back with no hard brake or latched car fault), low memory and a cold cache at boot: alerts, falls back, recovers, nothing left running
@@ -65,7 +65,7 @@ Test on both comma 3X and comma four.
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
   - [ ] comma connect in every browser: pairing, upload (each option, in any order), dashcam clips, live camera (across segment rotation), and every remote API call and live stream feature
-  - [ ] check crashlogs, MTBF, routes, and car coverage: fault rates per unit across all users (outlier units flagged for replacement), every changed car's routes pass the new safety, every unrecognized firmware is added
+  - [ ] check crashlogs, MTBF, routes, and car coverage: device reboots and kernel panics per drive-hour, fault rates per unit across all users (outlier units flagged for replacement), every changed car's routes pass the new safety, every unrecognized firmware is added
   - [ ] test new features and risky changes since previous release
 
 ### Go to release
