@@ -34,6 +34,7 @@ Test on both comma 3X and comma four.
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
   - [ ] offroad settings (review training guide, terms, Wi-Fi join/forget, GitHub SSH keys, alert dismiss/back, reset, reboot persistence)
   - [ ] onroad UI, alerts, personality popups, and driver camera preview
+  - [ ] first minute onroad after a cold boot on an openpilot longitudinal car (path color, lead marker)
   - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout)
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
@@ -48,8 +49,17 @@ Test on both comma 3X and comma four.
   - [ ] fan, auto-brightness, display sleep/wake, and IR LED
   - [ ] ignition cycles (quick back-to-back), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter`), and idle power
   - [ ] Wi-Fi, hotspot, eSIM, SSH, metered uploads, and offline boot/drive (clock recovery)
+  - [ ] out of memory onroad (a leaking process, `updated` running `git gc`): device recovers, no leftover processes
+  - [ ] GPS fix and `qcomgpsd` after many cold boots, a modem restart mid-drive, and 10+ min onroad without data
+  - [ ] faults at startup and mid-drive: missing radar alerts, chestnut USB error or bad output falls back and recovers
+- [ ] driving, against the previous release
+  - [ ] replay both releases' model and planner on a fixed set of hard segments (stop signs, red lights, exits, curves, lane changes in curves, stopped queues): stops before the line, curve margin, lane changes complete
+  - [ ] longitudinal maneuvers in sim: set speed drop with no lead, unresponsive driver, hard-braking lead; diff of planner constants
+  - [ ] new driver monitoring model: false positive set (text on clothing, cups, head on hand)
+  - [ ] fleet nightly vs previous release, per car: driver brakes at stops, engaged FCW, time under set speed, lane change aborts, DM alerts per hour, cruise faults near engage, gas and brake at once
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
+  - [ ] staging route scenarios, day and night: stop signs and red lights without pedals, highway exit, lane changes (one in a curve), stop and go in each personality, unmarked roads
   - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation)
   - [ ] check crashlogs, MTBF, routes, and car coverage
   - [ ] test new features and risky changes since previous release
