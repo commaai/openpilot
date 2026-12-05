@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+from collections import deque
 from numbers import Number
 
 from openpilot.cereal import log
@@ -29,6 +30,10 @@ LaneChangeDirection = log.LaneChangeDirection
 ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 
 
+def steering_actuator_limited(requests, output: float, threshold: float) -> bool:
+  return bool(requests) and all(abs(request - output) > threshold for request in requests)
+
+
 class Controls:
   def __init__(self) -> None:
     self.params = Params()
@@ -44,6 +49,7 @@ class Controls:
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
     self.steer_limited_by_safety = False
+    self.steer_requests = deque(maxlen=3)
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -176,13 +182,13 @@ class Controls:
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
 
+    angle_control = self.CP.steerControlType == car.CarParams.SteerControlType.angle
+    steer_request = CC.actuators.steeringAngleDeg if angle_control else CC.actuators.torque
     if self.sm['selfdriveState'].active:
       CO = self.sm['carOutput']
-      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-        self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
-                                              STEER_ANGLE_SATURATION_THRESHOLD
-      else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
+      steer_output = CO.actuatorsOutput.steeringAngleDeg if angle_control else CO.actuatorsOutput.torque
+      threshold = STEER_ANGLE_SATURATION_THRESHOLD if angle_control else 1e-2
+      self.steer_limited_by_safety = steering_actuator_limited(self.steer_requests, steer_output, threshold)
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency
@@ -223,6 +229,7 @@ class Controls:
     cc_send.valid = CS.canValid
     cc_send.carControl = CC
     self.pm.send('carControl', cc_send)
+    self.steer_requests.append(float(steer_request))
 
   def run(self):
     rk = Ratekeeper(100, print_delay_threshold=None)
