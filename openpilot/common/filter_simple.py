@@ -17,6 +17,23 @@ class FirstOrderFilter:
     return self.x
 
 
+class SecondOrderFilter:
+  def __init__(self, x0, rc, dt, initialized=True):
+    self._f1 = FirstOrderFilter(x0, rc, dt, initialized)
+    self._f2 = FirstOrderFilter(x0, rc, dt, initialized)
+
+  @property
+  def x(self):
+    return self._f2.x
+
+  @x.setter
+  def x(self, x):
+    self._f1.x = self._f2.x = x
+
+  def update(self, x):
+    return self._f2.update(self._f1.update(x))
+
+
 class BounceFilter(FirstOrderFilter):
   def __init__(self, x0, rc, dt, initialized=True, bounce=2):
     self.velocity = FirstOrderFilter(0.0, 0.15, dt)
