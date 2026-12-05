@@ -8,10 +8,22 @@ cd "$data"
 curl -fsSL -A "AGNOSSetup-$(cat /VERSION)" -H "X-openpilot-device-type: mici" "$1" -o installer
 chmod +x installer
 
-sudo unshare --mount sh -ec '
-  mount --bind . /data
-  exec runuser --login comma -c /data/installer
+sudo unshare --mount sh -e <<'EOF'
+mount --bind . /data
+exec runuser --login comma -c '
+  /data/installer &
+  pid=$!
+  while [ ! -f /data/continue.sh ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.1
+  done
+  if [ -f /data/continue.sh ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  else
+    wait "$pid"
+  fi
 '
+EOF
 
 test -x continue.sh
 cd openpilot
