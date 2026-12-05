@@ -31,7 +31,10 @@ Test on both comma 3X and comma four.
   - [ ] flash with `flash.comma.ai` and `ultimate_provisioning` from several hosts and cables
   - [ ] drive on fresh install
   - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
+  - [ ] install with the download stalled, failing and truncated, and branch names with shell characters: progress moves, an error is shown, the right branch is installed
 - [ ] UI
+  - [ ] every touch target with a drag that starts outside it and with its item scrolled under a header: it doesn't fire
+  - [ ] every limit and "no data" state shown to the user matches the code on each device (mount range, signal with no service)
   - [ ] every check below on release and dev builds
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
   - [ ] every setting kept across reboot and onroad
@@ -91,6 +94,11 @@ Test on both comma 3X and comma four.
   - [ ] every network call and subprocess against a peer that connects and goes silent: times out and shows a failure
   - [ ] every state written by more than one thread or process, under stress: no lost or stale write
   - [ ] reset each peripheral mid-drive: its daemon sets it up again or exits
+  - [ ] every engagement state, including pre-enabled, leaves on every disable event type with its alert
+  - [ ] interrupt every cross-process handshake and startup wait (signal, peer restart, ignition off, one stream never starting): it times out and nothing wrong is saved for the next drive
+  - [ ] every learned value (calibration, steering, lag, RHD) is kept through an unrecognized-car drive and a short drive, and saved before the drive ends
+  - [ ] every locked or forced setting has no other writer, and every setting (roaming, metered) holds in every state of the code that uses it
+  - [ ] every aiding or setup step that waits for a valid clock or network runs when that arrives later, and a rejected reply counts as failure
   - [ ] replug every USB accessory, coming back slower, in its bootloader, or replaced by another device, offroad and onroad: its state, icon and alerts follow without a reboot
   - [ ] every startup block and offroad alert shows its reason, stays up through retries, and clears without a reboot
   - [ ] every failure that ends a feature mid-drive leaves an offroad alert naming it after ignition off, also when the cause recovered before the drive ended
@@ -102,6 +110,7 @@ Test on both comma 3X and comma four.
   - [ ] hundreds of every transition and rare event under heavy disk writes: engage, restart, ignition, screen wake, camera switches, screens
   - [ ] memory, CPU of every process and the OS, file handles, IPC, loop time, and link errors stay flat
 - [ ] replay
+  - [ ] developer tools (replay, cabana, jotpluggler, clip) on a real route from any directory: route slices match LogReader, overlays line up with video, a saved DBC round-trips
   - [ ] each metric within a fixed limit and no worse than previous release
   - [ ] model, DM, localization, learners, planner, and controls on every road situation, past bug reports, and a random sample
   - [ ] DM on every pose, clothing, held object, and car cabin at night
