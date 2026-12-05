@@ -2203,6 +2203,7 @@ struct DriverMonitoringState {
   lockoutMinutesRemaining @11 :Int8;
   lockoutUntilRestart @16 :Bool;
   alert3Count @12 :Int8;
+  sleepAlert1Count @17 :Int8;
   noResponseCount @13 :Int8;
   noResponseForceDecel @14 :Bool;
 

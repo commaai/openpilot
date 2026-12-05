@@ -269,13 +269,14 @@ class TestMonitoring(OpenpilotTestCase):
     sleep.leftDriverData.sleepProb = .9
     dm = DriverMonitoring()
     for count in range(1, 16):
-      for msg in [sleep] * 120 + [msg_ATTENTIVE] * 200:
+      for msg in [sleep] * 120 + [msg_ATTENTIVE] * 400:
         dm._update_states(msg, [0, 0, 0], 30, True, False)
         dm._update_events(False, True, False, False)
         if dm.alert_level == 1:
           assert dm.sleep_alert_1_cnt == count
           assert dm.lockout_active == (count == 15)
       assert dm.sleep_alert_1_cnt == count
+      assert dm.get_state_packet().driverMonitoringState.sleepAlert1Count == count
       assert dm.lockout_active == (count == 15)
 
     dm.lockout_time_elapsed = dm.lockout_duration + 1
@@ -289,6 +290,7 @@ class TestMonitoring(OpenpilotTestCase):
 
     restarted = DriverMonitoring()
     assert restarted.sleep_alert_1_cnt == 0
+    assert restarted.get_state_packet().driverMonitoringState.sleepAlert1Count == 0
     assert not restarted.get_state_packet().driverMonitoringState.lockoutUntilRestart
     assert not restarted.lockout_active
 
