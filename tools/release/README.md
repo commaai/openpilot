@@ -44,9 +44,9 @@ Test on both comma 3X and comma four.
   - [ ] rapid repeated taps (Wi-Fi join/forget, toggles, correct final state)
   - [ ] state changes with screens open (network, update, alerts, going onroad from settings or keyboard)
   - [ ] random touch input (taps, swipes, multitouch, long press, screen edges, behind dialogs)
-  - [ ] every error, cancel, and timeout path (no stuck spinner)
+  - [ ] every error, cancel, and timeout path (shows a message, never hangs)
   - [ ] screen recording frame by frame (FPS, stale or flickering frames, animations)
-  - [ ] sounds (play fully) and microphone (no clipping)
+  - [ ] sounds (not cut off) and microphone (no clipping)
   - [ ] UI changes match design (tested on a drive)
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
@@ -77,7 +77,7 @@ Test on both comma 3X and comma four.
   - [ ] every disengage and startup blocked reason shown (including car cruise cancel)
   - [ ] every error in logs, `dmesg`, crashlogs, and `pandaStates` explained (including car faults)
 - [ ] endurance
-  - [ ] 24h onroad and offroad with uploads and updates (memory, CPU, open files, process count, and loop times don't grow; all processes, not only openpilot's)
+  - [ ] 24h onroad and offroad with uploads and updates (memory, CPU, open files, process count, and loop times don't grow, for all processes)
   - [ ] hundreds of onroad/offroad transitions and rare events under heavy disk writes
 - [ ] replay
   - [ ] model, DM, planner, and controls replay on test routes and past issue routes (fixed limits, not only no worse than previous release)
