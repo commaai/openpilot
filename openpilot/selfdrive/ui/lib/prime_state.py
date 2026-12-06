@@ -147,10 +147,13 @@ class PrimeState:
   def _worker_thread(self) -> None:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
+    frame = 0
     while self._running:
-      if not ui_state.started and device._awake:
+      # without OBD power, the device is only on while driving, so check for pairing once a minute onroad
+      if device._awake and (not ui_state.started or (not self.is_paired() and frame % 12 == 0)):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
+      frame += 1
 
       for _ in range(int(self.FETCH_INTERVAL / self.SLEEP_INTERVAL)):
         if not self._running:
