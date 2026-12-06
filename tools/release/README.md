@@ -17,57 +17,73 @@
 - [ ] post on Discord, tag `@release crew`
 
 ### Testing
-Test the staging build on comma 3X and comma four, release and dev builds, against the previous release. Run the real code and fake only what is missing (car, server, peer), and make the fakes fail. After the colon is what passing looks like. A bug already in the previous release is not a blocker, but file it.
+Test on both comma 3X and comma four.
 
-- [ ] updates and install
-  - [ ] previous releases, `master`, and `nightly-dev` -> new release and back, and fresh install, flash, and factory reset by every path: AGNOS, panda, and the right branch install, user data and pairing kept, dev params cleared
-  - [ ] stage an update and change its branch, go offline, or cut power during download and install: nothing stale installs, the UI shows the true state, the next try recovers
+- [ ] updates
+  - [ ] previous and 2+ releases back -> new release (AGNOS update and `initData.dirty == False`)
+  - [ ] update keeps params, Wi-Fi, SSH keys, calibration, and pairing (no re-onboarding)
+  - [ ] new release -> recent releases
+  - [ ] `master` / `nightly-dev` -> new release (dev params cleared, panda reflashed)
+  - [ ] interrupted download / flaky network recovery (offline, stalled, power cut during install)
+  - [ ] staged update whose branch changes before reboot (no stale install, UI shows true state)
+- [ ] install
+  - [ ] fresh install with `openpilot-test.comma.ai` and `installer.comma.ai` (current and previous AGNOS, updater UI and keyboard)
+  - [ ] flash with `flash.comma.ai` (`qdl.js`) and `ultimate_provisioning`
+  - [ ] drive on fresh install
+  - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
 - [ ] UI
-  - [ ] every screen, alert, setting, and value in every state, language, region, and right-hand drive, with longest and outside text: matches the code and its design, same guards on both devices, diff against previous release
-  - [ ] change any value or state (network, update, alerts, car on) under any open screen, dialog, or keyboard: everything shown updates, onroad view and alerts take over
-  - [ ] fuzz taps, swipes, flings, multi-finger touches, and holds along every navigation path: only the element under the finger acts, once, scrolling tracks the finger, no crash
-  - [ ] every string read by a fluent speaker of each language: same meaning as the English
-  - [ ] error, cancel, timeout, reboot, and ignition during every flow and long action: the screen leaves its busy state and says why
-  - [ ] every text field past its limit and with invalid input: rejected with a message or accepted by the backend
-  - [ ] record every transition and camera view frame by frame, onroad over a full drive: target frame rate, no stale, torn, or wrong frame, ends where it should; every sound plays fully every time, the mic doesn't clip
+  - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
+  - [ ] offroad settings (review training guide, terms, Wi-Fi join/forget, GitHub SSH keys, alert dismiss/back, reset, reboot persistence)
+  - [ ] onroad UI, alerts, personality popups, and driver camera preview
+  - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout)
+  - [ ] translations read by a fluent speaker
+  - [ ] same guards and fixes on both devices
+  - [ ] longest text, out of range values, right-hand drive, Wi-Fi names with emoji
+  - [ ] state changes under open screens (network, update, alerts, going onroad with settings or keyboard open)
+  - [ ] touch fuzzing (taps, swipes, flings, multi-finger, holds)
+  - [ ] error, cancel, and timeout of every flow (screen leaves its busy state)
+  - [ ] screen recording frame by frame (frame rate, stale or flashing frames, animations)
+  - [ ] sounds play fully, mic doesn't clip
+  - [ ] user-visible changes signed off by their owner on a drive
 - [ ] build
-  - [ ] both staging branches: right models, release panda firmware, no submodules or LFS files, version and commit match
-  - [ ] every service and field logged at its rate, every sensor against a reference reading, no secrets, new and old routes open in every log tool
+  - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
+  - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
+  - [ ] no submodules and no LFS files
+  - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
+  - [ ] log compatibility: new routes open in `LogReader` / comma connect, old routes still parse
+  - [ ] every service logged at its rate, no secrets logged
 - [ ] hardware
-  - [ ] [AGNOS release checklist](https://github.com/commaai/agnos-builder/blob/master/TESTING.md), `RELEASE=1 test_onroad.py`, and device tests pass
-  - [ ] watch the real screen of every panel through hundreds of boots, wakes, and brightness changes: right colors and image
-  - [ ] every temperature band, IR LED, sleep, low and noisy voltage, parked drain over days: power as before
-  - [ ] hundreds of cold starts and ignition cycles, also with low memory: onroad within a fixed time, one route per ignition, no fault
-  - [ ] full disk and every cache at its limit: current drive kept, oldest goes first, uploads match the file and go once
-  - [ ] Wi-Fi, cellular, roaming, eSIM on several carriers, hotspot, SSH, and offline drives: status matches real connectivity, no kernel panic
-  - [ ] every supported hardware revision, panel, and USB device, also unknown ones: sensors, GPS, and radios read as without it, no transport errors, a reset or replug mid-drive recovers without a reboot, firmware updated
+  - [ ] [AGNOS release checklist](https://github.com/commaai/agnos-builder/blob/master/TESTING.md) passes on staging
+  - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
+  - [ ] all managed processes stay up onroad
+  - [ ] fan, auto-brightness, display sleep/wake, and IR LED
+  - [ ] ignition cycles (quick back-to-back), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter`), and idle power
+  - [ ] Wi-Fi, hotspot, eSIM, SSH, metered uploads, and offline boot/drive (clock recovery)
+  - [ ] hundreds of cold starts (onroad in time, one route per ignition)
+  - [ ] every display panel through boots and brightness changes (colors)
+  - [ ] USB devices and chestnut (unknown devices, replug mid-drive, GPS and radios unaffected)
 - [ ] faults
-  - [ ] crash, hang, or cut power to every process, peer, sensor, and the device, at startup and mid-drive: alerts, falls back, recovers, no hard brake
-  - [ ] bad, missing, late, repeated, and NaN inputs, saved files, and clocks: every process starts, nothing latches, each edge acts once
-  - [ ] every state with several writers, under stress: no lost or stale write
-  - [ ] every engagement, DM, and startup-block state through every path: right alert and reason, shown until it clears
+  - [ ] crash or hang each process and peer (startup and mid-drive, alerts and fallback)
+  - [ ] bad, late, NaN inputs and corrupt params (nothing latches)
+  - [ ] power cut while engaged (no hard brake)
+  - [ ] engagement and startup-block alerts (reason shown, clears without reboot)
   - [ ] every error in logs, `dmesg`, crash reports, and panda health explained
 - [ ] endurance
-  - [ ] 24 h and hundreds of every transition and rare event, onroad and offroad, under heavy disk writes: memory, CPU per core of every process and the OS, handles, loop time, and disk writes flat, no fault
+  - [ ] 24 h onroad and offroad (memory, CPU, file handles, loop time flat)
+  - [ ] hundreds of transitions and rare events under heavy disk writes
 - [ ] replay
-  - [ ] model, DM, localization, planner, and controls on every road situation, hard-braking leads, and past bug report: each metric within a fixed limit and no worse than previous release
-  - [ ] every alert, detector, and threshold with real noise: right timing, no false positives or flicker
-  - [ ] DM on every pose, clothing, held object, and cabin, day and night: no false alerts
-  - [ ] model inputs, outputs, and run time on device match training and the PC
-  - [ ] replay, cabana, jotpluggler, and clip on a real route with every flag: match LogReader and the video
+  - [ ] model, DM, planner, and controls on scenario set and past bug reports (no worse than previous release)
+  - [ ] DM on poses, clothing, held objects, night
+  - [ ] model inputs, outputs, and run time on device match the PC
 - [ ] drive
-  - [ ] staging route (openpilot long, stock long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, GPS, cellular
-  - [ ] every supported car: disengagements, faults, and alerts by cause, every car fault root-caused, speed, steering, and actuators vs commanded and the human driver on the same roads
-  - [ ] every actuator message field, gear, and rpm vs a stock drive: no state stock never sends
-  - [ ] learned parameters in every state, reverse and standstill included: match ground truth
-  - [ ] engage at every speed, right after a disengage, and behind a stopped lead, every button, pedal, and setting extreme: same as stock and the UI, no car fault
-  - [ ] restart openpilot every way with the car on: no car fault, every peripheral works as after a clean boot
-  - [ ] move the device between cars, an unrecognized car, short drives: learned values neither carry over nor get lost
-  - [ ] connect pairing, uploads, and every remote call and stream from every client, hundreds of times, on slow networks, while driving with uploads queued, with bad arguments: right result or a clear error within a fixed time, drive unaffected
-  - [ ] every alpha feature on every car it supports: no crash, every message allowed by safety
-  - [ ] crashlogs, MTBF, kernel panics, car coverage, unrecognized firmware in every region, and every new event or param in every list that names it
-  - [ ] every user-visible change signed off by its owner on a drive
-  - [ ] new features, risky changes, and every past fix in rewritten code still hold
+  - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
+  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network)
+  - [ ] check crashlogs, MTBF, routes, and car coverage (unrecognized firmware, kernel panics)
+  - [ ] per-car speed, steering, and actuators vs commanded, stock, and the human driver
+  - [ ] engage edge cases (every speed, right after disengage, behind stopped lead)
+  - [ ] restart openpilot with the car on (no car fault)
+  - [ ] learned params (reverse, standstill, moving device between cars)
+  - [ ] test new features and risky changes since previous release
 
 ### Go to release
 - [ ] publish the blog post
