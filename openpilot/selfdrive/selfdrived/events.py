@@ -148,11 +148,14 @@ EmptyAlert = Alert("" , "", AlertStatus.normal, AlertSize.none, Priority.LOWEST,
 
 class NoEntryAlert(Alert):
   def __init__(self, alert_text_2: str,
-               alert_text_1: str = "openpilot Unavailable",
+               alert_text_1: str | None = None,
                visual_alert: car.CarControl.HUDControl.VisualAlert=VisualAlert.none,
                priority: Priority = Priority.LOW):
-    if HARDWARE.get_device_type() == 'mici':
-      alert_text_1, alert_text_2 = alert_text_2, alert_text_1
+    if alert_text_1 is None:
+      alert_text_1 = "openpilot Unavailable"
+      # on mici, the reason is the title
+      if HARDWARE.get_device_type() == 'mici':
+        alert_text_1, alert_text_2 = alert_text_2, alert_text_1
     super().__init__(alert_text_1, alert_text_2, AlertStatus.normal,
                      AlertSize.mid, priority, visual_alert,
                      AudibleAlert.refuse, 3.)
@@ -276,7 +279,7 @@ def too_distracted_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
     if sm['driverMonitoringState'].lockoutUntilRestart:
       return NoEntryAlert("Too Distracted", "Unavailable Until Restart", priority=Priority.HIGH)
     mins_left = sm['driverMonitoringState'].lockoutMinutesRemaining
-    return NoEntryAlert("Too Distracted", f"{mins_left} minute{'s' if mins_left != 1 else ''} Left", priority=Priority.HIGH)
+    return NoEntryAlert(f"{mins_left} minute{'s' if mins_left != 1 else ''} Left", alert_text_1="Too Distracted", priority=Priority.HIGH)
   return NoEntryAlert("Pay Attention to Engage", priority=Priority.HIGH)
 
 
