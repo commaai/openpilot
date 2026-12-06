@@ -38,13 +38,16 @@ Test on both comma 3X and comma four.
   - [ ] UI diff against previous release (`openpilot/selfdrive/ui/tests/diff/`) and translations (non-English layout)
   - [ ] translations read by a fluent speaker
   - [ ] same guards and fixes on both devices
-  - [ ] longest text, out of range values, right-hand drive, Wi-Fi names with emoji
+  - [ ] longest text, out of range values, number formatting, right-hand drive, Wi-Fi names with emoji
+  - [ ] every toggle kept through onroad/offroad and reboot
+  - [ ] every screen opened right after boot and hundreds of times (no crash, memory flat)
+  - [ ] repeated quick actions (Wi-Fi connect/forget, toggles) end in the real state
   - [ ] state changes under open screens (network, update, alerts, going onroad with settings or keyboard open)
-  - [ ] touch fuzzing (taps, swipes, flings, multi-finger, holds)
+  - [ ] touch fuzzing (taps, swipes, flings, multi-finger, holds, edges, under dialogs)
   - [ ] error, cancel, and timeout of every flow (screen leaves its busy state)
   - [ ] screen recording frame by frame (frame rate, stale or flashing frames, animations)
   - [ ] sounds play fully, mic doesn't clip
-  - [ ] user-visible changes signed off by their owner on a drive
+  - [ ] user-visible changes signed off by their owner on a drive, and against the design
 - [ ] build
   - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
@@ -61,28 +64,32 @@ Test on both comma 3X and comma four.
   - [ ] Wi-Fi, hotspot, eSIM, SSH, metered uploads, and offline boot/drive (clock recovery)
   - [ ] hundreds of cold starts (onroad in time, one route per ignition)
   - [ ] every display panel through boots and brightness changes (colors)
-  - [ ] USB devices and chestnut (unknown devices, replug mid-drive, GPS and radios unaffected)
+  - [ ] USB devices and chestnut (unknown devices, missing or unplugged at boot, load, and mid-drive, GPS and radios unaffected)
+  - [ ] every supported hardware and AGNOS version, oldest included (build from source, peripheral flashing)
 - [ ] faults
-  - [ ] crash or hang each process and peer (startup and mid-drive, alerts and fallback)
+  - [ ] crash or hang each process, peer, and car ECU (startup and mid-drive, alerts and fallback)
   - [ ] bad, late, NaN inputs and corrupt params (nothing latches)
   - [ ] power cut while engaged (no hard brake)
-  - [ ] engagement and startup-block alerts (reason shown, clears without reboot)
+  - [ ] every alert (fires, right text, priority, and timing; torque and angle cars, both directions, several at once)
+  - [ ] every disengagement and startup block shows its reason, also car-side cancels
   - [ ] every error in logs, `dmesg`, crash reports, and panda health explained
 - [ ] endurance
-  - [ ] 24 h onroad and offroad (memory, CPU, file handles, loop time flat)
+  - [ ] 24 h onroad and offroad, uploads and updates running (memory, CPU, file handles, IPC, stray processes, loop time flat)
   - [ ] hundreds of transitions and rare events under heavy disk writes
 - [ ] replay
-  - [ ] model, DM, planner, and controls on scenario set and past bug reports (no worse than previous release)
-  - [ ] DM on poses, clothing, held objects, night
-  - [ ] model inputs, outputs, and run time on device match the PC
+  - [ ] model, DM, planner, and controls on scenario set and past bug reports (fixed limits and no worse than previous release)
+  - [ ] scenario set covers rain, night, glare, faded lines, curves, intersections, stops, stopped and hard-braking leads, speed bumps
+  - [ ] DM on poses, clothing, held objects, cabin accessories, car IR, night
+  - [ ] model inputs, outputs, and run time on device match training and the PC
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
-  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network)
+  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network, every browser, while driving)
   - [ ] check crashlogs, MTBF, routes, and car coverage (unrecognized firmware, kernel panics)
-  - [ ] per-car speed, steering, and actuators vs commanded, stock, and the human driver
+  - [ ] per-car speed, steering, and actuators vs commanded, stock, and the human driver (launches, stops, set speed changes, curves)
+  - [ ] fleet fault and disengagement rates per car and cause vs previous release
   - [ ] engage edge cases (every speed, right after disengage, behind stopped lead)
   - [ ] restart openpilot with the car on (no car fault)
-  - [ ] learned params (reverse, standstill, moving device between cars)
+  - [ ] learned params match ground truth (many routes, reverse, standstill, moving device between cars)
   - [ ] test new features and risky changes since previous release
 
 ### Go to release
