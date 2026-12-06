@@ -70,14 +70,14 @@ Test on both comma 3X and comma four.
   - [ ] crash or hang each process, panda, chestnut, and car ECU (startup and mid-drive, alert and fallback)
   - [ ] bad, late, or NaN inputs and corrupt params (recovers once cleared)
   - [ ] power loss while engaged (no hard brake)
-  - [ ] every alert (text, priority, timing, both directions, multiple at once, torque and angle steering cars)
+  - [ ] every alert (fires, text, priority, timing, both directions, multiple at once, torque and angle steering cars)
   - [ ] every disengage and startup blocked reason shown (including car cruise cancel)
   - [ ] every error in logs, `dmesg`, crashlogs, and `pandaStates` explained
 - [ ] endurance
   - [ ] 24h onroad and offroad with uploads and updates (memory, CPU, open files, processes, timing flat)
   - [ ] hundreds of onroad/offroad transitions and rare events under heavy disk writes
 - [ ] replay
-  - [ ] model, DM, planner, and controls replay on test routes and past issue routes (within limits, no worse than previous release)
+  - [ ] model, DM, planner, and controls replay on test routes and past issue routes (fixed limits, not only no worse than previous release)
   - [ ] test routes (rain, night, sun glare, faded lane lines, curves, intersections, stops, stopped and braking leads, speed bumps)
   - [ ] DM edge cases (head pose, clothing, phone or cup in hand, night, car IR lights)
   - [ ] on-device model inputs, outputs, and execution time match training and PC
@@ -85,7 +85,7 @@ Test on both comma 3X and comma four.
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
   - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network, major browsers, while driving)
   - [ ] check crashlogs, MTBF, routes, and car coverage (Car Unrecognized fingerprints, kernel panics)
-  - [ ] per-car longitudinal and lateral tracking vs stock and human driver (starts, stops, set speed changes, curves)
+  - [ ] per-car speed, steering, and actuator commands vs stock and human driver (starts, stops, set speed changes, curves, gear and rpm)
   - [ ] fleet fault and disengage rates (per car and reason) vs previous release
   - [ ] engage at every speed (right after disengage, behind stopped lead)
   - [ ] restart openpilot with the car on (no car fault)
