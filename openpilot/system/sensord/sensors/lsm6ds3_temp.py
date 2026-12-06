@@ -1,6 +1,5 @@
-import time
-
 from openpilot.cereal import log
+from openpilot.common.time_helpers import nanos_since_boot
 from openpilot.system.sensord.sensors.i2c_sensor import Sensor
 
 # https://content.arduino.cc/assets/st_imu_lsm6ds3_datasheet.pdf
@@ -23,7 +22,7 @@ class LSM6DS3_Temp(Sensor):
 
   def get_event(self, ts: int | None = None) -> log.SensorEventData:
     event = log.SensorEventData.new_message()
-    event.timestamp = int(time.monotonic() * 1e9)
+    event.timestamp = nanos_since_boot()
     event.source = self.source
     event.temperature = self._read_temperature()
     return event

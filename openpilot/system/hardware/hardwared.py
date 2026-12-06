@@ -24,6 +24,7 @@ from openpilot.common.hardware.usb import CHESTNUT_FW_VERSION, CHESTNUT_USB_PROD
 from openpilot.common.linux import LinuxSystemStats
 from openpilot.system.loggerd.config import get_available_percent
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import seconds_since_boot
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
 from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
@@ -243,7 +244,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
   uptime_offroad: float = params.get("UptimeOffroad", return_default=True)
   uptime_onroad: float = params.get("UptimeOnroad", return_default=True)
-  last_uptime_ts: float = time.monotonic()
+  last_uptime_ts: float = seconds_since_boot()
 
   HARDWARE.initialize_hardware()
   thermal_config = HARDWARE.get_thermal_config()
@@ -336,7 +337,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     msg.deviceState.fanSpeedPercentDesired = fan_controller.update(all_comp_temp, onroad_conditions["ignition"])
 
-    is_offroad_for_5_min = (started_ts is None) and ((not started_seen) or (off_ts is None) or (time.monotonic() - off_ts > 60 * 5))
+    is_offroad_for_5_min = (started_ts is None) and ((not started_seen) or (off_ts is None) or (seconds_since_boot() - off_ts > 60 * 5))
     if is_offroad_for_5_min and offroad_comp_temp > OFFROAD_DANGER_TEMP:
       # if device is offroad and already hot without the extra onroad load,
       # we want to cool down first before increasing load
@@ -410,10 +411,10 @@ def hardware_thread(end_event, hw_queue) -> None:
     if should_start:
       off_ts = None
       if started_ts is None:
-        started_ts = time.monotonic()
+        started_ts = seconds_since_boot()
         started_seen = True
         if startup_blocked_ts is not None:
-          cloudlog.event("Startup after block", block_duration=(time.monotonic() - startup_blocked_ts),
+          cloudlog.event("Startup after block", block_duration=(seconds_since_boot() - startup_blocked_ts),
                          startup_conditions=startup_conditions, onroad_conditions=onroad_conditions,
                          startup_conditions_prev=startup_conditions_prev, error=True)
       startup_blocked_ts = None
@@ -421,11 +422,11 @@ def hardware_thread(end_event, hw_queue) -> None:
       if onroad_conditions["ignition"] and (startup_conditions != startup_conditions_prev):
         cloudlog.event("Startup blocked", startup_conditions=startup_conditions, onroad_conditions=onroad_conditions, error=True)
         startup_conditions_prev = startup_conditions.copy()
-        startup_blocked_ts = time.monotonic()
+        startup_blocked_ts = seconds_since_boot()
 
       started_ts = None
       if off_ts is None:
-        off_ts = time.monotonic()
+        off_ts = seconds_since_boot()
 
     # Offroad power monitoring
     voltage = None if peripheralState.pandaType == log.PandaState.PandaType.unknown else peripheralState.voltage
@@ -478,7 +479,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       params.put_bool("NetworkMetered", msg.deviceState.networkMetered)
       network_metered_prev = msg.deviceState.networkMetered
 
-    now_ts = time.monotonic()
+    now_ts = seconds_since_boot()
     if off_ts:
       uptime_offroad += now_ts - max(last_uptime_ts, off_ts)
     elif started_ts:

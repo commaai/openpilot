@@ -1,7 +1,6 @@
-import time
 from functools import lru_cache
 from openpilot.common.api import Api
-from openpilot.common.time_helpers import system_time_valid
+from openpilot.common.time_helpers import seconds_since_boot, system_time_valid
 
 TOKEN_EXPIRY_HOURS = 2
 
@@ -15,4 +14,4 @@ def _get_token(dongle_id: str, t: int):
 
 
 def get_token(dongle_id: str):
-  return _get_token(dongle_id, int(time.monotonic() / (TOKEN_EXPIRY_HOURS / 2 * 60 * 60)))
+  return _get_token(dongle_id, int(seconds_since_boot() / (TOKEN_EXPIRY_HOURS / 2 * 60 * 60)))

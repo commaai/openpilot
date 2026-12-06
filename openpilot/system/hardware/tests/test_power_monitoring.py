@@ -28,7 +28,9 @@ def pm_patch(mocker, name, value, constant=False):
 
 class TestPowerMonitoring(OpenpilotTestCase):
   def setup_method(self):
-    self._fixture("mocker").patch("time.monotonic", mock_time_monotonic)
+    mocker = self._fixture("mocker")
+    mocker.patch("time.monotonic", mock_time_monotonic)
+    mocker.patch("openpilot.system.hardware.power_monitoring.seconds_since_boot", mock_time_monotonic)
     self.params = Params()
 
   # Test to see that it doesn't do anything when pandaState is None
