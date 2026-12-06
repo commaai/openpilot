@@ -17,6 +17,7 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignme
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.nav_widget import NavWidget
+from openpilot.system.ui.widgets.button import SmallCircleIconButton
 from openpilot.system.ui.widgets.label import gui_label, UnifiedLabel
 
 AlertLevel = log.DriverMonitoringState.AlertLevel
@@ -160,6 +161,12 @@ class BaseCabinCameraDialog(Widget):
 
     self._status_label = UnifiedLabel("", 36, FontWeight.SEMI_BOLD, text_color=STATUS_COLOR, letter_spacing=-0.02, wrap_text=False)
 
+    # restarts the preview's driver monitoring after a critical alert
+    self._cancel_button = SmallCircleIconButton(gui_app.texture("icons_mici/setup/cancel.png", 42, 42))
+    self._cancel_button.set_click_callback(lambda: ui_state.params.put_bool("DriverViewReset", True))
+    self._cancel_button.set_touch_valid_callback(lambda: (alert := dm_alert()) is not None and alert.status == AlertStatus.critical)
+    self._cancel_alpha_filter = FirstOrderFilter(0.0, 0.1, dt)
+
   def show_event(self):
     super().show_event()
     ui_state.params.put_bool("IsDriverViewEnabled", True)
@@ -230,6 +237,12 @@ class BaseCabinCameraDialog(Widget):
     self._draw_face_detection(content_rect)
     self._render_status(content_rect, alert is None)
     self._alert_renderer.render(content_rect)
+
+    cancel_alpha = self._cancel_alpha_filter.update(alert is not None and alert.status == AlertStatus.critical)
+    if cancel_alpha > 0.01:
+      self._cancel_button.set_opacity(cancel_alpha)
+      size = self._cancel_button.rect.width
+      self._cancel_button.render(rl.Rectangle(content_rect.x + content_rect.width - size - 8, content_rect.y + content_rect.height - size - 8, size, size))
 
     # round the camera's corners
     rl.draw_rectangle_rounded_lines_ex(content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)
