@@ -54,7 +54,7 @@ Test on both comma 3X and comma four.
   - [ ] no submodules and no LFS files
   - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
   - [ ] log compatibility: new routes open in `LogReader` / comma connect, old routes still parse
-  - [ ] all services logged at expected frequency (no keys or tokens in logs)
+  - [ ] all services logged at expected frequency (no gaps at segment boundaries, no keys or tokens in logs)
 - [ ] hardware
   - [ ] [AGNOS release checklist](https://github.com/commaai/agnos-builder/blob/master/TESTING.md) passes on staging
   - [ ] `RELEASE=1 test_onroad.py` and non-debug device tests pass on staging
@@ -62,32 +62,35 @@ Test on both comma 3X and comma four.
   - [ ] fan, auto-brightness, display sleep/wake, and IR LED
   - [ ] ignition cycles (quick back-to-back), offroad sleep, low-voltage shutdown, thermal, memory (long drive), full disk (`deleter`), and idle power
   - [ ] Wi-Fi, hotspot, eSIM, SSH, metered uploads, and offline boot/drive (clock recovery)
-  - [ ] hundreds of cold boots (onroad in time, one route per ignition)
+  - [ ] hundreds of cold boots (onroad in time, one route per ignition, low free memory)
   - [ ] display colors on every panel (boot, brightness changes)
   - [ ] chestnut and USB devices (unknown device, unplugged at boot, model load, and mid-drive, GPS and cellular unaffected)
+  - [ ] weak cellular signal and roaming
+  - [ ] after a multi-day park (weak car battery)
+  - [ ] modem and GPS reset mid-drive (recover, no leak)
   - [ ] oldest supported hardware and AGNOS (build from source, panda and chestnut flashing)
 - [ ] faults
   - [ ] crash or hang each process, panda, chestnut, and car ECU (startup and mid-drive, alert and fallback)
   - [ ] bad, late, or NaN inputs and corrupt params (recovers once cleared)
-  - [ ] power loss while engaged (no hard brake)
-  - [ ] every alert (fires, text, priority, timing, both directions, multiple at once, torque and angle steering cars)
+  - [ ] unplug device while engaged (car takes back control smoothly, no hard brake)
+  - [ ] every alert (fires, text, priority, timing, both directions, multiple at once, torque and angle steering cars, no false alerts at any speed)
   - [ ] every disengage and startup blocked reason shown (including car cruise cancel)
-  - [ ] every error in logs, `dmesg`, crashlogs, and `pandaStates` explained
+  - [ ] every error in logs, `dmesg`, crashlogs, and `pandaStates` explained (including car faults)
 - [ ] endurance
-  - [ ] 24h onroad and offroad with uploads and updates (memory, CPU, open files, processes, timing flat)
+  - [ ] 24h onroad and offroad with uploads and updates (memory, CPU, open files, process count, and loop times don't grow; all processes, not only openpilot's)
   - [ ] hundreds of onroad/offroad transitions and rare events under heavy disk writes
 - [ ] replay
   - [ ] model, DM, planner, and controls replay on test routes and past issue routes (fixed limits, not only no worse than previous release)
-  - [ ] test routes (rain, night, sun glare, faded lane lines, curves, intersections, stops, stopped and braking leads, speed bumps)
+  - [ ] test routes (rain, night, sun glare, faded lane lines, curves, intersections, stops, stopped and braking leads, leads turning off, speed bumps, unmarked roads, highway exits, lane splits and merges, lane changes, set speed above traffic)
   - [ ] DM edge cases (head pose, clothing, phone or cup in hand, night, car IR lights)
   - [ ] on-device model inputs, outputs, and execution time match training and PC
 - [ ] drive
   - [ ] staging route (openpilot-long, stock-long, dashcam): cold boot to onroad, engage, override, calibration, DM, sound, valid GPS, cellular
-  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network, major browsers, while driving)
+  - [ ] comma connect: pairing, upload, dashcam clips, live camera (across segment rotation, slow network, major browsers, while driving, repeated upload requests)
   - [ ] check crashlogs, MTBF, routes, and car coverage (Car Unrecognized fingerprints, kernel panics)
-  - [ ] per-car speed, steering, and actuator commands vs stock and human driver (starts, stops, set speed changes, curves, gear and rpm)
+  - [ ] per-car speed, steering, and actuator commands vs stock and human driver (starts, stops, set speed changes, left and right curves, gear and rpm)
   - [ ] fleet fault and disengage rates (per car and reason) vs previous release
-  - [ ] engage at every speed (right after disengage, behind stopped lead)
+  - [ ] engage at every speed (right after disengage, behind stopped lead, during alerts)
   - [ ] restart openpilot with the car on (no car fault)
   - [ ] `paramsd`, `torqued`, and `lagd` estimates correct (many routes, reverse, standstill, device moved between cars)
   - [ ] test new features and risky changes since previous release
