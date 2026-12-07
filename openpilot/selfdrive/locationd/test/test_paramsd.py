@@ -39,11 +39,11 @@ class TestParamsd(OpenpilotTestCase):
     np.testing.assert_allclose(np.diagonal(p_init), msg.vehicleParameters.debugFilterState.std)
 
 
-VIN_A, VIN_B = "3C6MRVJG3RE100001", "3C6LRVVG3TE100002"
+VIN_A, VIN_B = "TESTVIN0000000001", "TESTVIN0000000002"
 
 
-def make_car_params(vin, fingerprint="RAM_PROMASTER"):
-  return car.CarParams.new_message(carFingerprint=fingerprint, carVin=vin, steerRatio=18.8)
+def make_car_params(vin, fingerprint="HONDA_CIVIC"):
+  return car.CarParams.new_message(carFingerprint=fingerprint, carVin=vin, steerRatio=15.38)
 
 
 class TestSameVehicle(unittest.TestCase):
