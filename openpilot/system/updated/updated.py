@@ -416,7 +416,7 @@ class Updater:
 
 
 def main() -> None:
-  # own process group, so manager stopping updated also stops git gc and its children
+  # own process group, so manager also stops git gc's children
   os.setpgrp()
   params = Params()
 
