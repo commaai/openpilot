@@ -416,6 +416,8 @@ class Updater:
 
 
 def main() -> None:
+  # own process group, so manager stopping updated also stops git gc and its children
+  os.setpgrp()
   params = Params()
 
   if params.get_bool("DisableUpdates"):

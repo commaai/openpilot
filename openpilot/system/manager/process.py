@@ -111,7 +111,11 @@ class ManagerProcess(ABC):
       return
 
     cloudlog.info(f"sending signal {sig} to {self.name}")
-    os.kill(self.proc.pid, sig)
+    # a process that leads its own group gets its children stopped with it
+    if os.getpgid(self.proc.pid) == self.proc.pid:
+      os.killpg(self.proc.pid, sig)
+    else:
+      os.kill(self.proc.pid, sig)
 
   def get_process_state_msg(self):
     state = log.ManagerState.ProcessState.new_message()
