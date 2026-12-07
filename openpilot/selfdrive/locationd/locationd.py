@@ -24,8 +24,7 @@ MIN_STD_SANITY_CHECK = 1e-5  # m or rad
 MAX_FILTER_REWIND_TIME = 0.8  # s
 MAX_SENSOR_TIME_DIFF = 0.1  # s
 YAWRATE_CROSS_ERR_CHECK_FACTOR = 30
-GYRO_YAWRATE_INVALID_LIMIT = 50
-INPUT_INVALID_LIMIT = 2.0 # 1 (camodo) / 9 (sensor) bad input[s] ignored
+INPUT_INVALID_LIMIT = 10.0  # 0.5 s of bad inputs at the 20 Hz reference rate
 INPUT_INVALID_RECOVERY = 10.0 # ~10 secs to resume after exceeding allowed bad inputs by one
 POSENET_STD_INITIAL_VALUE = 10.0
 POSENET_STD_HIST_HALF = 20
@@ -50,7 +49,6 @@ class HandleLogResult(Enum):
   TIMING_INVALID = 1
   INPUT_INVALID = 2
   SENSOR_SOURCE_INVALID = 3
-  GYRO_YAWRATE_INVALID = 4
 
 
 class LocationEstimator:
@@ -138,10 +136,8 @@ class LocationEstimator:
       gyro_camodo_yawrate_err_threshold = YAWRATE_CROSS_ERR_CHECK_FACTOR * self.camodo_yawrate_distribution[1]
       gyro_valid = gyro_camodo_yawrate_err < gyro_camodo_yawrate_err_threshold
 
-      if np.linalg.norm(meas) >= ROTATION_SANITY_CHECK:
+      if np.linalg.norm(meas) >= ROTATION_SANITY_CHECK or not gyro_valid:
         return HandleLogResult.INPUT_INVALID
-      if not gyro_valid:
-        return HandleLogResult.GYRO_YAWRATE_INVALID
 
       gyro_res = self.kf.predict_and_observe(sensor_time, ObservationKind.PHONE_GYRO, meas)
       if gyro_res is not None:
@@ -288,8 +284,6 @@ def main():
   input_invalid_limit = {s: round(INPUT_INVALID_LIMIT * (SERVICE_LIST[s].frequency / 20.)) for s in critical_services}
   input_invalid_threshold = {s: input_invalid_limit[s] - 0.5 for s in critical_services}
   input_invalid_decay = {s: calculate_invalid_input_decay(input_invalid_limit[s], INPUT_INVALID_RECOVERY, SERVICE_LIST[s].frequency) for s in critical_services}
-  gyro_yawrate_invalid = 0.0
-  gyro_yawrate_decay = calculate_invalid_input_decay(GYRO_YAWRATE_INVALID_LIMIT, INPUT_INVALID_RECOVERY, SERVICE_LIST["gyroscope"].frequency)
 
   initial_pose_data = params.get("LocationFilterInitialState")
   if initial_pose_data is not None:
@@ -328,19 +322,14 @@ def main():
           elif res == HandleLogResult.INPUT_INVALID:
             cloudlog.warning(f"Observation {which} ignored due to failed sanity check")
             observation_input_invalid[which] += 1
-          elif res == HandleLogResult.GYRO_YAWRATE_INVALID:
-            cloudlog.warning("Observation gyroscope ignored due to yaw rate mismatch")
-            gyro_yawrate_invalid += 1
           elif res == HandleLogResult.SUCCESS:
             observation_input_invalid[which] *= input_invalid_decay[which]
-            if which == "gyroscope":
-              gyro_yawrate_invalid *= gyro_yawrate_decay
     else:
       filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
 
     if sm.updated["cameraOdometry"]:
       critical_service_inputs_valid = all(observation_input_invalid[s] < input_invalid_threshold[s] for s in critical_services)
-      inputs_valid = sm.all_valid() and critical_service_inputs_valid and gyro_yawrate_invalid < GYRO_YAWRATE_INVALID_LIMIT - 0.5
+      inputs_valid = sm.all_valid() and critical_service_inputs_valid
       sensors_valid = sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
 
       msg = estimator.get_msg(sensors_valid, inputs_valid, filter_initialized)
