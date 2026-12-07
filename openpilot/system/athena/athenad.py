@@ -618,8 +618,6 @@ class VideoClips:
     return available
 
   def createClip(self, route: str, source_start_time: float, source_end_time: float, clip: dict):
-    if not self._offroad():
-      raise RuntimeError("video clips can only be created while offroad")
     route_match = re.fullmatch(RE.ROUTE_NAME, route)
     assert route_match is not None, "invalid route"
     route_name = route_match.group("log_id")
