@@ -15,8 +15,7 @@ class DesireHelper:
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.prev_one_blinker = False
-    self.prev_lateral_active = False
-    self.engage_steer_held = False
+    self.engage_steer_held = True
     self.desire = log.Desire.none
 
   @staticmethod
@@ -28,8 +27,7 @@ class DesireHelper:
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
     # a wheel already held when engaging is not a nudge until it is released
-    self.engage_steer_held = carstate.steeringPressed and (self.engage_steer_held or (lateral_active and not self.prev_lateral_active))
-    self.prev_lateral_active = lateral_active
+    self.engage_steer_held = not lateral_active or (self.engage_steer_held and carstate.steeringPressed)
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
