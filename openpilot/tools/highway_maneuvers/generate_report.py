@@ -83,7 +83,7 @@ def smooth(t, y, width=SMOOTH_TIME):
   """Centered moving average over width seconds"""
   if len(t) < 3:
     return y
-  n = max(int(round(width / float(np.median(np.diff(t))))), 1)
+  n = min(max(int(round(width / float(np.median(np.diff(t))))), 1), len(y))  # a longer kernel would lengthen the output
   return np.convolve(y, np.ones(n) / n, mode='same')
 
 
