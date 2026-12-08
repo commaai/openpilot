@@ -170,10 +170,10 @@ class ModelState:
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
-    # the model reads each state while it writes the next one, so they can't share a buffer.
-    # qcom swaps the two every frame. over USB a new buffer address is resent to every kernel using it, so chestnut copies the next state back instead
+    # the model reads each state while it writes the next, so the next state needs its own buffer
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     if chestnut:
+      # swapping buffers costs 2-3 ms over USB, copy the next state back instead
       self.copy_states = compile_copy(*[self.input_queues[name].assign(self.outputs[next_name]) for name, next_name in self.state_pairs.items()])
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
