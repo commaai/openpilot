@@ -26,6 +26,7 @@ NOISE_RE = re.compile(r"^noise: ")
 LAUNCH_RE = re.compile(r"^launch: hold (?P<hold>-?[\d.]+) \((?P<kind>stopped|max brake)\), go \+(?P<target>[\d.]+)m/s\^2")
 LAUNCH_GO_TIME = 3.0  # s, matches stop_go_maneuversd.GO_TIME
 LAUNCH_MOVE_V = 0.1  # m/s, the car is moving
+LAUNCH_MOVE_A = 0.2  # m/s^2, IMU (deviceMotion) acceleration marking the start of motion: wheel speed reads 0 below ~0.07 m/s
 MAX_BRAKE_HOLD = -3.0  # m/s^2, a max brake hold must have sent at least this much braking to the car
 
 # (label, message type, value getter, is a held command). commands hold each value until the next message, so they're
@@ -194,6 +195,7 @@ def launch_metrics(run, target, kind, pcm_standstill_ok=False):
   t_cs, v = run.series('carState', lambda m: m.vEgo)
   _, a_ego = run.series('carState', lambda m: m.aEgo)
   _, pcm_standstill = run.series('carState', lambda m: m.cruiseState.standstill)
+  t_dm, a_dm = run.series('deviceMotion', lambda m: m.accelerationDevice.x)
 
   def first(t, y, cond, t_max=np.inf):
     idx = np.flatnonzero((t >= t_go) & (t <= t_go + t_max) & cond(y))
@@ -206,6 +208,10 @@ def launch_metrics(run, target, kind, pcm_standstill_ok=False):
   w = (t_cs >= t_go) & (t_cs <= t_go + LAUNCH_GO_TIME)
   a_s = smooth(t_cs[w], a_ego[w])
   jerk = np.gradient(a_s, t_cs[w]) if w.sum() > 3 else np.array([np.nan])
+  # the IMU sees the car move before the wheel-speed sensors do, and aEgo spikes when they first register
+  wd = (t_dm >= t_go) & (t_dm <= t_go + LAUNCH_GO_TIME)
+  a_d = smooth(t_dm[wd], a_dm[wd]) if wd.any() else np.array([])
+  jerk_d = np.gradient(a_d, t_dm[wd]) if wd.sum() > 3 else np.array([np.nan])
   m = {
     'target': target, 'kind': kind,
     'hold_ctrl': float(ctrl[hold_cc].mean()) if hold_cc.any() else float('nan'),
@@ -215,8 +221,11 @@ def launch_metrics(run, target, kind, pcm_standstill_ok=False):
     't_move': first(t_cs, v, lambda y: y > LAUNCH_MOVE_V, LAUNCH_GO_TIME),
     'v_end': float(np.interp(t_go + LAUNCH_GO_TIME, t_cs, v)), 'v_ideal': target * LAUNCH_GO_TIME,
     'a_peak': float(a_s.max()) if len(a_s) else float('nan'), 'jerk_peak': float(np.nanmax(jerk)),
+    'a_peak_imu': float(a_d.max()) if len(a_d) else float('nan'), 'jerk_peak_imu': float(np.nanmax(jerk_d)),
   }
   m['moved'] = m['t_move'] is not None
+  # start of motion from the IMU, only for launches the wheels confirm
+  m['t_accel'] = first(t_dm, a_dm, lambda y: y > LAUNCH_MOVE_A, LAUNCH_GO_TIME) if m['moved'] and len(t_dm) else None
   # what was actually sent (Toyota ACC_CONTROL 0x343): RELEASE_STANDSTILL over the last second of the hold, command and
   # PERMIT_BRAKING over the first 0.1 s after the step, and whether the PCM was in its standstill at the step
   acc = [((msg.logMonoTime - run.t0) / 1e9, c.dat) for msg in run.msgs if msg.which() == 'sendcan' for c in msg.sendcan if c.address == 0x343]
@@ -244,11 +253,13 @@ def launch_html(m):
     return 'never' if x is None else f'+{x * 1000:.0f} ms'
   hold = f'hold: controls {m["hold_ctrl"]:+.2f}, output to the car {m["hold_output"]:+.2f} m/s^2' + (', PCM in standstill' if m['pcm_standstill'] else '')
   reach = 'positive' if m['target'] > 0 else 'back to 0'
-  move = f'moving at <strong>+{m["t_move"]:.2f} s</strong>' if m['moved'] else '<strong style="color: red">did not move</strong>'
+  move = (f'accelerating (IMU) at <strong>+{m["t_accel"]:.2f} s</strong>, wheels moving at +{m["t_move"]:.2f} s' if m.get('t_accel') is not None
+          else f'wheels moving at <strong>+{m["t_move"]:.2f} s</strong>') if m['moved'] else '<strong style="color: red">did not move</strong>'
   html = f'<h3 style="font-weight: normal">{hold}</h3>\n'
   html += f'<h3 style="font-weight: normal">after the step: controls {reach} {ms(m["t_ctrl"])}, output {reach} {ms(m["t_output"])}, {move}; ' + \
-          f'speed after {LAUNCH_GO_TIME:g} s {m["v_end"]:.2f} m/s (ideal {m["v_ideal"]:.2f}), peak aEgo {m["a_peak"]:.2f} m/s^2, ' + \
-          f'peak jerk {m["jerk_peak"]:.1f} m/s^3</h3>\n'
+          f'speed after {LAUNCH_GO_TIME:g} s {m["v_end"]:.2f} m/s (ideal {m["v_ideal"]:.2f}), ' + \
+          f'peak accel (IMU) {m["a_peak_imu"]:.2f} m/s^2, peak jerk (IMU) {m["jerk_peak_imu"]:.1f} m/s^3, ' + \
+          f'peak aEgo (wheel speed, spikes when the wheels first register) {m["a_peak"]:.2f}</h3>\n'
   if 'cmd_go' in m:
     html += f'<h3 style="font-weight: normal">sent: RELEASE_STANDSTILL 0 for {m["rs0_hold"]:.0%} of the last second of the hold; ' + \
             f'first 0.1 s after the step: command {m["cmd_go"]:+.2f}, PERMIT_BRAKING {m["pb_go"]:.0%}' + \
@@ -508,7 +519,8 @@ def summary_tables(maneuvers, results):
   launches = [(d, runs) for d, runs in maneuvers if LAUNCH_RE.match(d)]
   if launches:
     cols = ['maneuver', 'valid runs', 'did not move', 'hold output (m/s^2)', 'controls reach (ms)', 'output reach (ms)',
-            'moving (s)', 'speed after 3 s', 'ideal', 'peak aEgo', 'peak jerk', 'sent: RS=0 in hold', 'sent: cmd at go', 'sent: PB at go']
+            'accelerating, IMU (s)', 'wheels moving (s)', 'speed after 3 s', 'ideal', 'peak accel, IMU', 'peak jerk, IMU', 'peak aEgo', 'peak jerk, aEgo',
+            'sent: RS=0 in hold', 'sent: cmd at go', 'sent: PB at go']
     pt_cols, pt_cells = powertrain_columns([results[d] for d, _ in launches])
     cols += pt_cols
     table = []
@@ -517,11 +529,15 @@ def summary_tables(maneuvers, results):
       stuck = sum(not r['moved'] for r in rs)
       row = [d, f'{len(rs)}/{len(runs)}', f'<strong style="color: red">{stuck}</strong>' if stuck and float(LAUNCH_RE.match(d)['target']) > 0 else stuck,
              fmt(mean_of(rs, 'hold_output')), fmt(mean_of(rs, 't_ctrl'), 0, 1000), fmt(mean_of(rs, 't_output'), 0, 1000),
-             fmt(mean_of(rs, 't_move')), fmt(mean_of(rs, 'v_end')), fmt(mean_of(rs, 'v_ideal')), fmt(mean_of(rs, 'a_peak')), fmt(mean_of(rs, 'jerk_peak'), 1),
+             fmt(mean_of(rs, 't_accel')), fmt(mean_of(rs, 't_move')), fmt(mean_of(rs, 'v_end')), fmt(mean_of(rs, 'v_ideal')),
+             fmt(mean_of(rs, 'a_peak_imu')), fmt(mean_of(rs, 'jerk_peak_imu'), 1), fmt(mean_of(rs, 'a_peak')), fmt(mean_of(rs, 'jerk_peak'), 1),
              fmt(mean_of(rs, 'rs0_hold')), fmt(mean_of(rs, 'cmd_go')), fmt(mean_of(rs, 'pb_go'))]
       table.append(row + pt_cells(rs))
     html.append("<h3>Stop and go launches</h3>\n<p>Controls / output reach: time from the aTarget step until the accel controls send, and " +
-                "the accel sent to the car, turns positive (or back to 0 for a 0 launch). Moving: until vEgo passes 0.1 m/s; a launch that " +
+                "the accel sent to the car, turns positive (or back to 0 for a 0 launch). Accelerating, IMU: until deviceMotion acceleration " +
+                f"passes {LAUNCH_MOVE_A:g} m/s^2 (the wheel-speed sensors read 0 below ~0.07 m/s, and aEgo spikes when they first register, so " +
+                "peak accel and jerk are also from the IMU; the aEgo columns are kept for comparison). " +
+                "Wheels moving: until vEgo passes 0.1 m/s; a launch that " +
                 f"doesn't move within {LAUNCH_GO_TIME:g} s counts under 'did not move'. Max brake runs where the PCM was in standstill, or the " +
                 "car wasn't sent max braking, are invalid.</p>\n" + tabulate(table, headers=cols, tablefmt='html', numalign='left') + '\n')
   return html
