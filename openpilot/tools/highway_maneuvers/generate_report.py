@@ -182,7 +182,7 @@ def square_edges(run, t_plan, a_target, period, t_start, t_end):
           'overshoot': float(np.mean(overshoot)) if overshoot else float('nan'), 'edges': len(overshoot)}
 
 
-def launch_metrics(run, target, kind):
+def launch_metrics(run, target, kind, pcm_standstill_ok=False):
   """Each link from the aTarget step to the car moving: controls output, output to the car, first motion. Not moving
   within the launch is a result, kept as moved=False"""
   go = [(m.logMonoTime - run.t0) / 1e9 for m in run.msgs if m.which() == 'alertDebug' and m.alertDebug.alertText1.startswith('Active go')]
@@ -217,7 +217,23 @@ def launch_metrics(run, target, kind):
     'a_peak': float(a_s.max()) if len(a_s) else float('nan'), 'jerk_peak': float(np.nanmax(jerk)),
   }
   m['moved'] = m['t_move'] is not None
-  if kind == 'max brake' and (m['pcm_standstill'] or not m['hold_output'] < MAX_BRAKE_HOLD):
+  # what was actually sent (Toyota ACC_CONTROL 0x343): RELEASE_STANDSTILL over the last second of the hold, command and
+  # PERMIT_BRAKING over the first 0.1 s after the step, and whether the PCM was in its standstill at the step
+  acc = [((msg.logMonoTime - run.t0) / 1e9, c.dat) for msg in run.msgs if msg.which() == 'sendcan' for c in msg.sendcan if c.address == 0x343]
+  if acc:
+    t_acc = np.array([a[0] for a in acc])
+    cmd = np.array([int.from_bytes(a[1][0:2], 'big', signed=True) * 0.001 for a in acc])
+    pb = np.array([(a[1][3] >> 6) & 1 for a in acc])
+    rs = np.array([(a[1][3] >> 7) & 1 for a in acc])
+    h, g = (t_acc >= t_go - 1.) & (t_acc < t_go), (t_acc >= t_go) & (t_acc < t_go + 0.1)
+    m['rs0_hold'] = float(np.mean(rs[h] == 0)) if h.any() else float('nan')
+    m['cmd_go'] = float(cmd[g].mean()) if g.any() else float('nan')
+    m['pb_go'] = float(pb[g].mean()) if g.any() else float('nan')
+  m['pcm_standstill_at_go'] = bool(np.interp(t_go, t_cs, pcm_standstill.astype(float)) > 0.5)
+  # a variant that holds in the PCM's own standstill (stop_go_maneuversd PCM_STANDSTILL_TAG) is meant to be there
+  if pcm_standstill_ok and m.get('rs0_hold', 1.) < 0.8:
+    m['invalid'] = 'variant not applied (RELEASE_STANDSTILL was not 0 in the hold)'
+  elif kind == 'max brake' and ((m['pcm_standstill'] and not pcm_standstill_ok) or not m['hold_output'] < MAX_BRAKE_HOLD):
     m['invalid'] = 'hold was not at max brake' + (' (PCM in standstill)' if m['pcm_standstill'] else '')
   m['powertrain'] = run.powertrain_metrics()
   return m
@@ -233,6 +249,10 @@ def launch_html(m):
   html += f'<h3 style="font-weight: normal">after the step: controls {reach} {ms(m["t_ctrl"])}, output {reach} {ms(m["t_output"])}, {move}; ' + \
           f'speed after {LAUNCH_GO_TIME:g} s {m["v_end"]:.2f} m/s (ideal {m["v_ideal"]:.2f}), peak aEgo {m["a_peak"]:.2f} m/s^2, ' + \
           f'peak jerk {m["jerk_peak"]:.1f} m/s^3</h3>\n'
+  if 'cmd_go' in m:
+    html += f'<h3 style="font-weight: normal">sent: RELEASE_STANDSTILL 0 for {m["rs0_hold"]:.0%} of the last second of the hold; ' + \
+            f'first 0.1 s after the step: command {m["cmd_go"]:+.2f}, PERMIT_BRAKING {m["pb_go"]:.0%}' + \
+            (', PCM in standstill at the step' if m['pcm_standstill_at_go'] else '') + '</h3>\n'
   if m.get('powertrain'):
     html += f'<h3 style="font-weight: normal">Powertrain: {powertrain.describe(m["powertrain"])}</h3>\n'
   return html
@@ -488,7 +508,7 @@ def summary_tables(maneuvers, results):
   launches = [(d, runs) for d, runs in maneuvers if LAUNCH_RE.match(d)]
   if launches:
     cols = ['maneuver', 'valid runs', 'did not move', 'hold output (m/s^2)', 'controls reach (ms)', 'output reach (ms)',
-            'moving (s)', 'speed after 3 s', 'ideal', 'peak aEgo', 'peak jerk']
+            'moving (s)', 'speed after 3 s', 'ideal', 'peak aEgo', 'peak jerk', 'sent: RS=0 in hold', 'sent: cmd at go', 'sent: PB at go']
     pt_cols, pt_cells = powertrain_columns([results[d] for d, _ in launches])
     cols += pt_cols
     table = []
@@ -497,7 +517,8 @@ def summary_tables(maneuvers, results):
       stuck = sum(not r['moved'] for r in rs)
       row = [d, f'{len(rs)}/{len(runs)}', f'<strong style="color: red">{stuck}</strong>' if stuck and float(LAUNCH_RE.match(d)['target']) > 0 else stuck,
              fmt(mean_of(rs, 'hold_output')), fmt(mean_of(rs, 't_ctrl'), 0, 1000), fmt(mean_of(rs, 't_output'), 0, 1000),
-             fmt(mean_of(rs, 't_move')), fmt(mean_of(rs, 'v_end')), fmt(mean_of(rs, 'v_ideal')), fmt(mean_of(rs, 'a_peak')), fmt(mean_of(rs, 'jerk_peak'), 1)]
+             fmt(mean_of(rs, 't_move')), fmt(mean_of(rs, 'v_end')), fmt(mean_of(rs, 'v_ideal')), fmt(mean_of(rs, 'a_peak')), fmt(mean_of(rs, 'jerk_peak'), 1),
+             fmt(mean_of(rs, 'rs0_hold')), fmt(mean_of(rs, 'cmd_go')), fmt(mean_of(rs, 'pb_go'))]
       table.append(row + pt_cells(rs))
     html.append("<h3>Stop and go launches</h3>\n<p>Controls / output reach: time from the aTarget step until the accel controls send, and " +
                 "the accel sent to the car, turns positive (or back to 0 for a 0 launch). Moving: until vEgo passes 0.1 m/s; a launch that " +
@@ -544,7 +565,7 @@ def report(platform, route, _description, CP, ID, maneuvers, open_browser=True):
       elif noise:
         metrics = noise_metrics(run)
       elif launch:
-        metrics = launch_metrics(run, float(launch['target']), launch['kind'])
+        metrics = launch_metrics(run, float(launch['target']), launch['kind'], pcm_standstill_ok='(pcm standstill)' in description)
       else:
         metrics = None
 

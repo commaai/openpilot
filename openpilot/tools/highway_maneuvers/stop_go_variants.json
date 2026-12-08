@@ -1,0 +1,15 @@
+{
+  "holds": ["stopped"],
+  "targets": [0.5, 1.0],
+  "passes": 2,
+  "variants": [
+    {"name": "current"},
+    {"name": "pb_small_0.15", "brake_mode_cmd": 0.15, "cancel_until_moving": false},
+    {"name": "pb_small_0.00", "brake_mode_cmd": 0.0, "cancel_until_moving": false},
+    {"name": "rs_flash_stop_1f", "rs_flash": "stop", "rs_flash_s": 0.03, "rs_flash_delay_s": 0.5},
+    {"name": "rs_flash_stop_2f", "rs_flash": "stop", "rs_flash_s": 0.06, "rs_flash_delay_s": 0.5},
+    {"name": "rs_flash_stop_0.5s", "rs_flash": "stop", "rs_flash_s": 0.5},
+    {"name": "rs_flash_go_0.3s", "rs_flash": "go", "rs_flash_s": 0.3, "brake_mode_cmd": 0.15, "cancel_until_moving": false},
+    {"name": "jump0_ramp", "brake_mode_cmd": "ramp", "ramp_rate": 4.0, "brake_mode_pb_until": 0.3, "cancel_until_moving": false}
+  ]
+}

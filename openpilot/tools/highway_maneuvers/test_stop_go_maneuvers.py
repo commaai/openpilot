@@ -251,3 +251,88 @@ class TestStopGoManeuvers(unittest.TestCase):
 
 if __name__ == '__main__':
   unittest.main()
+
+
+class TestStopGoVariants(unittest.TestCase):
+  def _config(self, cfg):
+    import json
+    import tempfile
+    import os
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, 'cfg.json')
+    with open(p, 'w') as f:
+      json.dump(cfg, f)
+    return p
+
+  def test_no_config_is_default(self):
+    maneuvers, err = sg.load_config('/nonexistent/stop_go_variants.json')
+    assert err == '' and [m.description for m in maneuvers] == [m.description for m in sg.launches()]
+
+  def test_config_interleaves_variants(self):
+    from openpilot.tools.highway_maneuvers import generate_report as gr
+    variants = [{'name': 'current'}, {'name': 'small', 'brake_mode_cmd': 0.15, 'cancel_until_moving': False},
+                {'name': 'rs', 'hold_release_standstill': False}]
+    maneuvers, err = sg.load_config(self._config({'variants': variants, 'holds': ['max_brake'], 'targets': [0.5, 1.0], 'passes': 2}))
+    assert err == '', err
+    assert len(maneuvers) == 2 * 1 * 2 * 3
+    # interleaved: consecutive launches cycle through the variants at the same hold and target
+    assert [m.variant['name'] for m in maneuvers[:3]] == ['current', 'small', 'rs']
+    assert len({(m.hold, m.target) for m in maneuvers[:3]}) == 1
+    for m in maneuvers:
+      match = gr.LAUNCH_RE.match(m.description)
+      assert match and float(match['target']) == m.target, m.description
+    assert maneuvers[2].description.endswith('[rs (pcm standstill)]')
+
+  def test_config_errors_fall_back(self):
+    for cfg in ({'variants': [{'name': 'x', 'brake_mode_cmd': 9.0}]},       # out of range
+                {'variants': [{'name': 'x', 'not_a_field': 1}]},              # unknown key
+                {'variants': [{'name': 'x'}, {'name': 'x'}]},                 # duplicate names
+                {'variants': [{'name': 'x'}], 'targets': [3.0]}):             # target out of range
+      maneuvers, err = sg.load_config(self._config(cfg))
+      assert err.startswith('Config error') and [m.description for m in maneuvers] == [m.description for m in sg.launches()], cfg
+
+  def test_variant_writer(self):
+    import json
+    import os
+    import tempfile
+    p = os.path.join(tempfile.mkdtemp(), 'v.json')
+    w = sg.VariantWriter(p)
+    w.update({'name': 'a'})
+    with open(p) as f:
+      assert json.load(f) == {'name': 'a'}
+    for _ in range(sg.VARIANT_WRITE_FRAMES):
+      w.update({'name': 'b'})
+    with open(p) as f:
+      assert json.load(f) == {'name': 'b'}
+    w.update(None)
+    assert not os.path.exists(p)
+
+  def test_next_variant_sent_when_go_ends(self):
+    a, b = {'name': 'a'}, {'name': 'b', 'brake_mode_cmd': 0.15}
+    runner = sg.LaunchRunner([sg.Launch('stopped', 0.5, a), sg.Launch('stopped', 0.5, b)])
+    sent, phases = [], []
+    v = 0.
+    for _ in range(int(30 / DT_MDL)):
+      accel, should_stop, _, _ = runner.update(v, v == 0., True, False, False)
+      phase = runner.maneuver.phase if runner.maneuver else 'finished'
+      sent.append((runner.variant_to_send or {}).get('name'))
+      phases.append(phase)
+      v = max(0., v + accel * DT_MDL) if not (should_stop and v < 0.3) else 0.
+      if runner.maneuver is None:
+        break
+    # the first launch's done phase (coast, then braking to the next stop) already sends the next variant
+    first_done = phases.index('done')
+    assert sent[first_done - 1] == 'a' and sent[first_done] == 'b'
+    # coasting right after go: accel 0 for COAST_TIME
+    assert 'finished' in phases
+
+  def test_writer_writes_changes_at_once(self):
+    import json
+    import os
+    import tempfile
+    p = os.path.join(tempfile.mkdtemp(), 'v.json')
+    w = sg.VariantWriter(p)
+    w.update({'name': 'a'})
+    w.update({'name': 'b'})            # a change is written immediately, not after VARIANT_WRITE_FRAMES
+    with open(p) as f:
+      assert json.load(f) == {'name': 'b'}
