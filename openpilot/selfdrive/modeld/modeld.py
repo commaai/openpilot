@@ -142,9 +142,9 @@ def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int
   return Tensor(UOp.from_buffer(view, dtype)).reshape(shape)
 
 
-def compile_copy(*tensors: Tensor) -> Callable[[], Tensor]:
-  fn, externs = Tensor.export(*tensors)
-  jit = CapturedJit(tensors[0], Tensor.compile(fn), externs, [], [], {})
+def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
+  fn, externs = Tensor.export(tensor)
+  jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
   return lambda: jit([], {})
 
 
@@ -170,11 +170,7 @@ class ModelState:
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
-    # the model reads each state while it writes the next, so the next state needs its own buffer
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
-    if chestnut:
-      # swapping buffers costs 2-3 ms over USB, copy the next state back instead
-      self.copy_states = compile_copy(*[self.input_queues[name].assign(self.outputs[next_name]) for name, next_name in self.state_pairs.items()])
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
 
@@ -219,11 +215,6 @@ class ModelState:
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut:
-      self.copy_states()
-    else:
-      for name, next_name in self.state_pairs.items():
-        self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
@@ -231,6 +222,8 @@ class ModelState:
     model_output = self.copy_outputs().numpy()[0]
     if self.chestnut and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 
     if SEND_RAW_PRED:
