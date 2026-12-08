@@ -1,8 +1,10 @@
 from openpilot.common.params import Params
+from openpilot.selfdrive.modeld.helpers import big_model_label, big_model_names, modeld_pkl_path
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets import Widget
-from openpilot.system.ui.widgets.list_view import toggle_item
+from openpilot.system.ui.widgets.list_view import button_item, toggle_item
+from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
@@ -35,6 +37,16 @@ class DeveloperLayout(Widget):
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
     # Build items and keep references for callbacks/state updates
+    self._big_model_btn = button_item(
+      lambda: tr("Big Model"),
+      lambda: tr("SELECT"),
+      callback=self._on_select_big_model,
+      enabled=ui_state.is_offroad,
+    )
+    self._big_model_btn.set_visible(bool(big_model_names()))
+    self._big_model_btn.action_item.set_value(big_model_label(modeld_pkl_path(True).name))
+    self._big_model_dialog: MultiOptionDialog | None = None
+
     self._adb_toggle = toggle_item(
       lambda: tr("Enable ADB"),
       description=lambda: tr(DESCRIPTIONS["enable_adb"]),
@@ -91,6 +103,7 @@ class DeveloperLayout(Widget):
     self._on_enable_ui_debug(self._params.get_bool("ShowDebugInfo"))
 
     self._scroller = Scroller([
+      self._big_model_btn,
       self._adb_toggle,
       self._ssh_toggle,
       self._ssh_keys,
@@ -139,6 +152,8 @@ class DeveloperLayout(Widget):
 
     # TODO: make a param control list item so we don't need to manage internal state as much here
     # refresh toggles from params to mirror external changes
+    self._big_model_btn.set_visible(bool(big_model_names()))
+    self._big_model_btn.action_item.set_value(big_model_label(modeld_pkl_path(True).name))
     for key, item in (
       ("AdbEnabled", self._adb_toggle),
       ("SshEnabled", self._ssh_toggle),
@@ -149,6 +164,20 @@ class DeveloperLayout(Widget):
       ("ShowDebugInfo", self._ui_debug_toggle),
     ):
       item.action_item.set_state(self._params.get_bool(key))
+
+  def _on_select_big_model(self):
+    names = big_model_names()
+    labels = {big_model_label(n): n for n in names}
+    current = big_model_label(modeld_pkl_path(True).name)
+
+    def handle_selection(result: DialogResult):
+      if result == DialogResult.CONFIRM and self._big_model_dialog is not None and self._big_model_dialog.selection in labels:
+        self._params.put("BigModel", labels[self._big_model_dialog.selection], block=True)
+        self._big_model_btn.action_item.set_value(big_model_label(modeld_pkl_path(True).name))
+      self._big_model_dialog = None
+
+    self._big_model_dialog = MultiOptionDialog(tr("Select Big Model"), list(labels.keys()), current, callback=handle_selection)
+    gui_app.push_widget(self._big_model_dialog)
 
   def _on_enable_ui_debug(self, state: bool):
     self._params.put_bool("ShowDebugInfo", state, block=True)

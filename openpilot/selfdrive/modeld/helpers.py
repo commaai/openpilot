@@ -1,16 +1,35 @@
+import os
 import sys
 import time
 from pathlib import Path
 
 from openpilot.common.hardware import AGNOS
 from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, USB_DEVICES_PATH, is_chestnut_usb_id
+from openpilot.common.params import Params
 
 MODELS_DIR = Path(__file__).resolve().parent / 'models'
+BIG_MODEL_PREFIX = 'big_driving_tinygrad'
 
 
-def modeld_pkl_path(chestnut: bool):
-  prefix = 'big_' if chestnut else ''
-  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'
+def big_model_names() -> list[str]:
+  return sorted(p.name for p in MODELS_DIR.glob(f'{BIG_MODEL_PREFIX}*.pkl') if p.is_file() and p.stat().st_size > 1024)
+
+
+def big_model_label(name: str) -> str:
+  stem = Path(name).stem.removeprefix(BIG_MODEL_PREFIX).lstrip('_')
+  return stem or 'default'
+
+
+def modeld_pkl_path(chestnut: bool) -> Path:
+  if not chestnut:
+    return MODELS_DIR / 'driving_tinygrad.pkl'
+  selected = os.getenv('BIG_MODEL') or Params().get('BigModel')
+  if selected:
+    for candidate in (selected, f'{selected}.pkl', f'{BIG_MODEL_PREFIX}_{selected}.pkl'):
+      path = MODELS_DIR / candidate
+      if path.is_file() and path.stat().st_size > 1024:
+        return path
+  return MODELS_DIR / f'{BIG_MODEL_PREFIX}.pkl'
 
 def load_oob(path, chestnut=False):
   from tinygrad import Context
