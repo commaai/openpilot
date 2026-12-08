@@ -4,6 +4,7 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, BigParamControl, BigCircleParamControl, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog, BigConfirmationCircleButton
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.selfdrive.modeld.helpers import big_model_label, big_model_names, modeld_pkl_path
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.ssh_key import SshKeyFetcher
@@ -25,6 +26,39 @@ class AlphaLongConfirmPage(NavScroller):
       GreyBigButton("", "Enabling this will switch to openpilot longitudinal control."),
       accept,
     ])
+
+
+class BigModelSelectPage(NavScroller):
+  def __init__(self, on_select: Callable[[str], None]):
+    super().__init__()
+    current = modeld_pkl_path(True).name
+    check_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
+    buttons = []
+    for name in big_model_names():
+      btn = BigButton(big_model_label(name), "", check_icon if name == current else None, scroll=True)
+      btn.set_click_callback(lambda n=name: self.dismiss(lambda: on_select(n)))
+      buttons.append(btn)
+    self._scroller.add_widgets(buttons)
+
+
+class BigModelButton(BigButton):
+  def __init__(self):
+    super().__init__("big model", big_model_label(modeld_pkl_path(True).name),
+                     description="Select which big driving model to load on Chestnut.")
+    self.set_click_callback(self._on_click)
+    self.set_visible(bool(big_model_names()))
+    self.set_enabled(lambda: ui_state.is_offroad())
+
+  def refresh(self):
+    self.set_visible(bool(big_model_names()))
+    self.set_value(big_model_label(modeld_pkl_path(True).name))
+
+  def _on_click(self):
+    gui_app.push_widget(BigModelSelectPage(self._on_select))
+
+  def _on_select(self, name: str):
+    ui_state.params.put("BigModel", name, block=True)
+    self.refresh()
 
 
 class DeveloperLayoutMici(NavScroller):
@@ -89,7 +123,9 @@ class DeveloperLayoutMici(NavScroller):
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
 
+    self._big_model_btn = BigModelButton()
     self._scroller.add_widgets([
+      self._big_model_btn,
       self._adb_toggle,
       self._ssh_toggle,
       self._ssh_keys_btn,
@@ -164,6 +200,7 @@ class DeveloperLayoutMici(NavScroller):
       self._alpha_long_toggle.set_visible(False)
 
     # Refresh toggles from params to mirror external changes
+    self._big_model_btn.refresh()
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
 
