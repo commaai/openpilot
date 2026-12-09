@@ -1,4 +1,5 @@
 import atexit
+import gc
 import math
 import os
 import queue
@@ -408,6 +409,11 @@ class GuiApplication:
 
     widget = self._nav_stack.pop(idx_to_pop)
     widget.hide_event()
+
+    # realtime processes like the UI run with gc disabled, so free the widget's reference cycles here
+    if not gc.isenabled():
+      del widget
+      gc.collect()
 
   def pop_widgets_to(self, widget: object, callback: Callable[[], None] | None = None, instant: bool = False):
     # Pops middle widgets instantly without animation then dismisses top, animated out if NavWidget
