@@ -162,7 +162,7 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      # without comma power the device is only on while onroad, so also check there after the device panel is shown
+      # without comma power the device is only on while onroad, so also check after the device panel is shown
       in_onroad_fetch_window = time.monotonic() - self._onroad_fetch_window_start < self.ONROAD_FETCH_WINDOW
       if device._awake and (not ui_state.started or in_onroad_fetch_window):
         self._fetch_prime_status()
