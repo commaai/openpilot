@@ -154,10 +154,17 @@ class PrimeScroller(NavScroller):
         self._last_pairing_qr_generation = current_time
     super()._render(rect)
 
+  def show_event(self):
+    super().show_event()
+    if not self.initial_is_paired:
+      ui_state.prime_state.set_qr_shown(True)
+
+  def hide_event(self):
+    super().hide_event()
+    ui_state.prime_state.set_qr_shown(False)
+
   def _update_state(self):
     super()._update_state()
-    if not self.initial_is_paired:
-      ui_state.prime_state.set_qr_shown()
     if self.initial_is_paired != ui_state.prime_state.is_paired() and gui_app.get_active_widget() is self:
       self.dismiss()
 

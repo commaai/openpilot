@@ -51,8 +51,15 @@ class PairingDialog(Widget):
       self._generate_qr_code()
       self.last_qr_generation = current_time
 
+  def show_event(self):
+    super().show_event()
+    ui_state.prime_state.set_qr_shown(True)
+
+  def hide_event(self):
+    super().hide_event()
+    ui_state.prime_state.set_qr_shown(False)
+
   def _update_state(self):
-    ui_state.prime_state.set_qr_shown()
     if ui_state.prime_state.is_paired():
       gui_app.pop_widget()
 
