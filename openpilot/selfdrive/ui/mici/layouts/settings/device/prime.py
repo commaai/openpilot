@@ -118,6 +118,7 @@ class PrimeScroller(NavScroller):
       ])
     else:
       self._qr = QR(ui_state.prime_state.get_pairing_url())
+      self._last_pairing_qr_generation = time.monotonic()
       self._scroller.scroll_indicator_start_after = self._qr
       self._scroller.add_widgets([
         self._qr,
