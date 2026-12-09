@@ -10,9 +10,9 @@ aborts it, and it repeats once the car is stopped and engaged again.
 Variants (Toyota, needs opendbc's toyota-tune-test-only hook): with CONFIG_PATH present, every launch also runs
 once per configured variant of the car controller's launch, interleaved so each variant sees similar holds. The daemon
 keeps VARIANT_PATH up to date with the current launch's variant and deletes it when done. Example CONFIG_PATH:
-  {"holds": ["stopped"], "targets": [0.5, 1.0], "passes": 3,
-   "variants": [{"name": "pcm_model_boost0.5_turbine", "boost": 0.5},
-                {"name": "pcm_model_no_boost", "boost": 0.0}]}
+  {"holds": ["stopped"], "targets": [0.5, 1.0, 1.5], "passes": 3,
+   "variants": [{"name": "scaled_boost"},
+                {"name": "fixed_boost_0.5", "boost_fixed": 0.5}]}
 Variant keys are the fields of opendbc's LongVariant (the shipped config is stop_go_variants.json next to this file).
 """
 import json

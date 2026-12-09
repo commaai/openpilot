@@ -1,9 +1,9 @@
 {
   "holds": ["stopped"],
-  "targets": [0.5, 1.0],
+  "targets": [0.5, 1.0, 1.5],
   "passes": 3,
   "variants": [
-    {"name": "pcm_model_boost0.5_turbine", "boost": 0.5},
-    {"name": "pcm_model_no_boost", "boost": 0.0}
+    {"name": "scaled_boost"},
+    {"name": "fixed_boost_0.5", "boost_fixed": 0.5}
   ]
 }

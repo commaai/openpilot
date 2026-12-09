@@ -276,7 +276,7 @@ class TestStopGoVariants(unittest.TestCase):
 
   def test_config_interleaves_variants(self):
     from openpilot.tools.highway_maneuvers import generate_report as gr
-    variants = [{'name': 'current'}, {'name': 'no_boost', 'boost': 0.0}, {'name': 'big', 'boost': 1.0}]
+    variants = [{'name': 'current'}, {'name': 'no_boost', 'boost_fixed': 0.0}, {'name': 'big', 'boost_fixed': 1.0}]
     maneuvers, err = sg.load_config(self._config({'variants': variants, 'holds': ['max_brake'], 'targets': [0.5, 1.0], 'passes': 2}))
     assert err == '', err
     assert len(maneuvers) == 2 * 1 * 2 * 3
@@ -289,7 +289,7 @@ class TestStopGoVariants(unittest.TestCase):
     assert maneuvers[1].description.endswith('[no_boost]')
 
   def test_config_errors_fall_back(self):
-    for cfg in ({'variants': [{'name': 'x', 'boost': 9.0}]},                # out of range
+    for cfg in ({'variants': [{'name': 'x', 'boost_fixed': 9.0}]},          # out of range
                 {'variants': [{'name': 'x', 'not_a_field': 1}]},              # unknown key
                 {'variants': [{'name': 'x'}, {'name': 'x'}]},                 # duplicate names
                 {'variants': [{'name': 'x'}], 'targets': [3.0]}):             # target out of range
@@ -313,7 +313,7 @@ class TestStopGoVariants(unittest.TestCase):
     assert not os.path.exists(p)
 
   def test_next_variant_sent_when_go_ends(self):
-    a, b = {'name': 'a'}, {'name': 'b', 'boost': 0.0}
+    a, b = {'name': 'a'}, {'name': 'b', 'boost_fixed': 0.0}
     runner = sg.LaunchRunner([sg.Launch('stopped', 0.5, a), sg.Launch('stopped', 0.5, b)])
     sent, phases = [], []
     v = 0.
