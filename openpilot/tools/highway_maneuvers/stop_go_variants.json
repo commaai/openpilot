@@ -1,12 +1,9 @@
 {
   "holds": ["stopped"],
   "targets": [0.5, 1.0],
-  "passes": 2,
+  "passes": 4,
   "variants": [
-    {"name": "rs11_boost0.5_turbine", "rs_until_11": true, "gain": false, "hold_cancel": false, "boost": 0.5, "boost_until": "turbine"},
-    {"name": "rs11_boost0.5_standstill", "rs_until_11": true, "gain": false, "hold_cancel": false, "boost": 0.5, "boost_until": "standstill"},
-    {"name": "rs11_boost1.0_standstill", "rs_until_11": true, "gain": false, "hold_cancel": false, "boost": 1.0, "boost_until": "standstill"},
-    {"name": "rs11_no_boost", "rs_until_11": true, "gain": false, "hold_cancel": false, "boost": 0.0},
-    {"name": "master", "master": true}
+    {"name": "pcm_model_boost0.5_turbine", "boost": 0.5},
+    {"name": "pcm_model_no_boost", "boost": 0.0}
   ]
 }

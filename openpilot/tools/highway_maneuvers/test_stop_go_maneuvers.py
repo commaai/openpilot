@@ -124,10 +124,12 @@ def launch_log(launches, pcm_standstill=False):
 
 
 def skips_standstill_windup():
-  """Whether this opendbc's Toyota CarController jumps the accel to 0 leaving a stop instead of ramping up from the hold"""
+  """Whether this opendbc's Toyota CarController leaves a stop without ramping up from the hold: master's PID ramps (and
+  winds up); the skip-brake-windup build and toyota-long-tune (no PID) don't"""
   import inspect
   from opendbc.car.toyota import carcontroller
-  return 'self.prev_accel = max(self.prev_accel, 0.0)' in inspect.getsource(carcontroller)
+  src = inspect.getsource(carcontroller)
+  return 'self.prev_accel = max(self.prev_accel, 0.0)' in src or 'PIDController(' not in src
 
 
 def first_positive(t, out, t_step):
@@ -222,6 +224,10 @@ class TestStopGoManeuvers(unittest.TestCase):
           # ramps up from the -2 hold at the 4 m/s^3 rate limit, which winds the Toyota PID integrator negative: small
           # launches take seconds to come back from that
           assert 0.4 < t_pos < 2.5, (target, t_pos)
+      elif skips_standstill_windup():
+        # a 0 launch goes straight from the hold to 0
+        t_ramp = t[after & (out > -0.25)][0] - t_step
+        assert t_ramp <= 0.05 and abs(out[-1]) < 0.05, (t_ramp, out[-1])
       else:
         # a 0 launch never asks for positive accel, so it isn't skipped: the 4 m/s^3 rate limit ramps it up from -2. That
         # ramp is negative error for the Toyota PID, whose integrator winds to about -0.2 and then only unwinds slowly
@@ -270,21 +276,20 @@ class TestStopGoVariants(unittest.TestCase):
 
   def test_config_interleaves_variants(self):
     from openpilot.tools.highway_maneuvers import generate_report as gr
-    variants = [{'name': 'current'}, {'name': 'small', 'brake_mode_cmd': 0.15, 'cancel_until_moving': False},
-                {'name': 'rs', 'hold_release_standstill': False}]
+    variants = [{'name': 'current'}, {'name': 'no_boost', 'boost': 0.0}, {'name': 'big', 'boost': 1.0}]
     maneuvers, err = sg.load_config(self._config({'variants': variants, 'holds': ['max_brake'], 'targets': [0.5, 1.0], 'passes': 2}))
     assert err == '', err
     assert len(maneuvers) == 2 * 1 * 2 * 3
     # interleaved: consecutive launches cycle through the variants at the same hold and target
-    assert [m.variant['name'] for m in maneuvers[:3]] == ['current', 'small', 'rs']
+    assert [m.variant['name'] for m in maneuvers[:3]] == ['current', 'no_boost', 'big']
     assert len({(m.hold, m.target) for m in maneuvers[:3]}) == 1
     for m in maneuvers:
       match = gr.LAUNCH_RE.match(m.description)
       assert match and float(match['target']) == m.target, m.description
-    assert maneuvers[2].description.endswith('[rs (pcm standstill)]')
+    assert maneuvers[1].description.endswith('[no_boost]')
 
   def test_config_errors_fall_back(self):
-    for cfg in ({'variants': [{'name': 'x', 'brake_mode_cmd': 9.0}]},       # out of range
+    for cfg in ({'variants': [{'name': 'x', 'boost': 9.0}]},                # out of range
                 {'variants': [{'name': 'x', 'not_a_field': 1}]},              # unknown key
                 {'variants': [{'name': 'x'}, {'name': 'x'}]},                 # duplicate names
                 {'variants': [{'name': 'x'}], 'targets': [3.0]}):             # target out of range
@@ -308,7 +313,7 @@ class TestStopGoVariants(unittest.TestCase):
     assert not os.path.exists(p)
 
   def test_next_variant_sent_when_go_ends(self):
-    a, b = {'name': 'a'}, {'name': 'b', 'brake_mode_cmd': 0.15}
+    a, b = {'name': 'a'}, {'name': 'b', 'boost': 0.0}
     runner = sg.LaunchRunner([sg.Launch('stopped', 0.5, a), sg.Launch('stopped', 0.5, b)])
     sent, phases = [], []
     v = 0.

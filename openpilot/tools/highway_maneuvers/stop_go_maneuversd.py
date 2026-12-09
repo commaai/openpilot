@@ -7,16 +7,13 @@ Two holds:
 Every launch runs twice, in two passes over the list. Any driver input or disengaging during the hold or the launch
 aborts it, and it repeats once the car is stopped and engaged again.
 
-Variants (Toyota, needs opendbc's toyota-long-tune-variants hook): with CONFIG_PATH present, every launch also runs
+Variants (Toyota, needs opendbc's toyota-tune-test-only hook): with CONFIG_PATH present, every launch also runs
 once per configured variant of the car controller's launch, interleaved so each variant sees similar holds. The daemon
 keeps VARIANT_PATH up to date with the current launch's variant and deletes it when done. Example CONFIG_PATH:
-  {"holds": ["max_brake", "stopped"], "targets": [0.5, 1.0], "passes": 2,
-   "variants": [{"name": "current"},
-                {"name": "pb_small_0.15", "brake_mode_cmd": 0.15, "cancel_until_moving": false},
-                {"name": "jump0_ramp", "brake_mode_cmd": "ramp", "ramp_rate": 4.0, "brake_mode_pb_until": 0.3, "cancel_until_moving": false},
-                {"name": "rs_hold", "hold_release_standstill": false, "brake_mode_cmd": 0.15, "cancel_until_moving": false}]}
-Variant keys are the fields of opendbc's LongVariant. A variant that holds in the PCM's standstill gets
-" (pcm standstill)" added to its name, which the report uses to accept that hold.
+  {"holds": ["stopped"], "targets": [0.5, 1.0], "passes": 4,
+   "variants": [{"name": "pcm_model_boost0.5_turbine", "boost": 0.5},
+                {"name": "pcm_model_no_boost", "boost": 0.0}]}
+Variant keys are the fields of opendbc's LongVariant (the shipped config is stop_go_variants.json next to this file).
 """
 import json
 import os
