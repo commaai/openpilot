@@ -32,6 +32,7 @@ class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
+  QR_SHOWN_TIMEOUT = 1.0  # seconds since a pairing QR code was last drawn to consider it still up
 
   def __init__(self):
     self._params = Params()
@@ -43,6 +44,7 @@ class PrimeState:
     self._pairing_provider: Provider | None = Provider(pairing_provider) if pairing_provider is not None else None
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
+    self._qr_shown_time = float('-inf')
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -148,7 +150,8 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      if not ui_state.started and device._awake:
+      qr_shown = time.monotonic() - self._qr_shown_time < self.QR_SHOWN_TIMEOUT
+      if device._awake and (not ui_state.started or qr_shown):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 
@@ -156,6 +159,9 @@ class PrimeState:
         if not self._running:
           break
         time.sleep(self.SLEEP_INTERVAL)
+
+  def set_qr_shown(self) -> None:
+    self._qr_shown_time = time.monotonic()
 
   def start(self) -> None:
     if self._thread and self._thread.is_alive():

@@ -156,6 +156,8 @@ class PrimeScroller(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+    if not self.initial_is_paired:
+      ui_state.prime_state.set_qr_shown()
     if self.initial_is_paired != ui_state.prime_state.is_paired() and gui_app.get_active_widget() is self:
       self.dismiss()
 
