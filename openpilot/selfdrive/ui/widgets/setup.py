@@ -90,7 +90,7 @@ class SetupWidget(Widget):
 
   @staticmethod
   def _show_pairing():
-    if not system_time_valid():
+    if not system_time_valid() or not ui_state.network_connected():
       dlg = alert_dialog(tr("Please connect to Wi-Fi to complete initial pairing"))
       gui_app.push_widget(dlg)
       return

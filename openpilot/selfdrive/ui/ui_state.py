@@ -143,6 +143,9 @@ class UIState:
   def is_offroad(self) -> bool:
     return not self.started
 
+  def network_connected(self) -> bool:
+    return self.sm["deviceState"].networkType != log.DeviceState.NetworkType.none
+
   def received_since_started(self, service: str) -> bool:
     return self.sm.recv_frame[service] > self._started_frame
 

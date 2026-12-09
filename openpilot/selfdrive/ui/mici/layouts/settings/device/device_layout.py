@@ -135,7 +135,7 @@ class PairBigButton(BigButton):
     super()._handle_mouse_release(mouse_pos)
 
     dlg: BigDialog | PrimeScroller
-    if not system_time_valid():
+    if not system_time_valid() or not ui_state.network_connected():
       dlg = BigDialog("", tr("Please connect to Wi-Fi to complete initial pairing."))
     elif UNREGISTERED_DONGLE_ID == (ui_state.params.get("DongleId") or UNREGISTERED_DONGLE_ID):
       dlg = BigDialog("", tr("Device must be registered with the comma.ai backend to pair."))
