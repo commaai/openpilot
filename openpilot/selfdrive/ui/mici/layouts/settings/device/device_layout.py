@@ -245,6 +245,7 @@ class DeviceLayoutMici(NavScroller):
   def show_event(self):
     super().show_event()
     self._update_toggles()
+    ui_state.prime_state.allow_onroad_fetch()
     if not ui_state.prime_state.is_paired():
       self.set_shown_callback(self._pairing_button.trigger_grow_animation)
 

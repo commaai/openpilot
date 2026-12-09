@@ -32,7 +32,7 @@ class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
-  PAIRING_FETCH_TIME = 300  # seconds to also fetch onroad after a pairing QR is shown
+  ONROAD_FETCH_TIME = 300  # seconds to also fetch onroad after the device panel or a pairing QR is shown
 
   def __init__(self):
     self._params = Params()
@@ -44,8 +44,7 @@ class PrimeState:
     self._pairing_provider: Provider | None = Provider(pairing_provider) if pairing_provider is not None else None
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
-    self._last_pairing_qr = float('-inf')
-    self._got_response = False
+    self._onroad_fetch_allowed_at = float('-inf')
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -69,7 +68,6 @@ class PrimeState:
     try:
       identity_token = get_token(dongle_id)
       response = api_get(f"v1.1/devices/{dongle_id}", timeout=self.API_TIMEOUT, access_token=identity_token, session=self._session)
-      self._got_response = True
       if response.status_code == 200:
         data = response.json()
         set_offroad_alert("Offroad_UploadsIgnored", bool(data.get("ignore_uploads")))
@@ -105,8 +103,11 @@ class PrimeState:
     except Exception as e:
       cloudlog.error(f"Failed to fetch pairing provider: {e}")
 
+  def allow_onroad_fetch(self) -> None:
+    self._onroad_fetch_allowed_at = time.monotonic()
+
   def get_pairing_url(self) -> str:
-    self._last_pairing_qr = time.monotonic()
+    self.allow_onroad_fetch()
     try:
       dongle_id = self._params.get("DongleId") or ""
       token = Api(dongle_id).get_token({'pair': True})
@@ -162,9 +163,9 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      # without comma power the device is only on while onroad, so check once per boot and after a pairing QR is shown
-      pairing = time.monotonic() - self._last_pairing_qr < self.PAIRING_FETCH_TIME
-      if device._awake and (not ui_state.started or not self._got_response or pairing):
+      # without comma power the device is only on while onroad, so also check there after the user looks at pairing
+      onroad_fetch_allowed = time.monotonic() - self._onroad_fetch_allowed_at < self.ONROAD_FETCH_TIME
+      if device._awake and (not ui_state.started or onroad_fetch_allowed):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 

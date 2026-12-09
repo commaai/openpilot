@@ -74,6 +74,7 @@ class DeviceLayout(Widget):
   def show_event(self):
     super().show_event()
     self._scroller.show_event()
+    ui_state.prime_state.allow_onroad_fetch()
 
   def _render(self, rect):
     self._scroller.render(rect)
