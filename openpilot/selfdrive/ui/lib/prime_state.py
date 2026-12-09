@@ -45,6 +45,7 @@ class PrimeState:
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
     self._last_pairing_qr = float('-inf')
+    self._got_response = False
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -68,6 +69,7 @@ class PrimeState:
     try:
       identity_token = get_token(dongle_id)
       response = api_get(f"v1.1/devices/{dongle_id}", timeout=self.API_TIMEOUT, access_token=identity_token, session=self._session)
+      self._got_response = True
       if response.status_code == 200:
         data = response.json()
         set_offroad_alert("Offroad_UploadsIgnored", bool(data.get("ignore_uploads")))
@@ -160,9 +162,9 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      # without comma power the device is only on while onroad, so also check after a pairing QR is shown
+      # without comma power the device is only on while onroad, so check once per boot and after a pairing QR is shown
       pairing = time.monotonic() - self._last_pairing_qr < self.PAIRING_FETCH_TIME
-      if device._awake and (not ui_state.started or pairing):
+      if device._awake and (not ui_state.started or not self._got_response or pairing):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 
