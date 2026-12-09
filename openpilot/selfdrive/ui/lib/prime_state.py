@@ -4,7 +4,7 @@ import requests
 import threading
 import time
 
-from openpilot.common.api import api_get
+from openpilot.common.api import Api, api_get
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
@@ -32,7 +32,7 @@ class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
-  ONROAD_FETCH_TIME = 300  # seconds to also fetch onroad after the device panel is shown
+  ONROAD_FETCH_WINDOW = 300  # seconds to also fetch onroad after the device panel is shown
 
   def __init__(self):
     self._params = Params()
@@ -44,7 +44,7 @@ class PrimeState:
     self._pairing_provider: Provider | None = Provider(pairing_provider) if pairing_provider is not None else None
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
-    self._onroad_fetch_allowed_at = float('-inf')
+    self._onroad_fetch_window_start = float('-inf')
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -103,8 +103,17 @@ class PrimeState:
     except Exception as e:
       cloudlog.error(f"Failed to fetch pairing provider: {e}")
 
-  def allow_onroad_fetch(self) -> None:
-    self._onroad_fetch_allowed_at = time.monotonic()
+  def start_onroad_fetch_window(self) -> None:
+    self._onroad_fetch_window_start = time.monotonic()
+
+  def get_pairing_url(self) -> str:
+    try:
+      dongle_id = self._params.get("DongleId") or ""
+      token = Api(dongle_id).get_token({'pair': True})
+    except Exception:
+      cloudlog.exception("Failed to get pairing token")
+      token = ""
+    return f"https://connect.comma.ai/?pair={token}"
 
   def set_type(self, prime_type: PrimeType) -> None:
     with self._lock:
@@ -154,8 +163,8 @@ class PrimeState:
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
       # without comma power the device is only on while onroad, so also check there after the device panel is shown
-      onroad_fetch_allowed = time.monotonic() - self._onroad_fetch_allowed_at < self.ONROAD_FETCH_TIME
-      if device._awake and (not ui_state.started or onroad_fetch_allowed):
+      in_onroad_fetch_window = time.monotonic() - self._onroad_fetch_window_start < self.ONROAD_FETCH_WINDOW
+      if device._awake and (not ui_state.started or in_onroad_fetch_window):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 
