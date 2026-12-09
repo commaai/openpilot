@@ -32,6 +32,7 @@ class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
+  ONROAD_FETCH_WINDOW = 300  # seconds to also fetch onroad after the device panel is shown
 
   def __init__(self):
     self._params = Params()
@@ -43,6 +44,7 @@ class PrimeState:
     self._pairing_provider: Provider | None = Provider(pairing_provider) if pairing_provider is not None else None
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
+    self._onroad_fetch_window_start = float('-inf')
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -101,6 +103,9 @@ class PrimeState:
     except Exception as e:
       cloudlog.error(f"Failed to fetch pairing provider: {e}")
 
+  def start_onroad_fetch_window(self) -> None:
+    self._onroad_fetch_window_start = time.monotonic()
+
   def get_pairing_url(self) -> str:
     try:
       dongle_id = self._params.get("DongleId") or ""
@@ -157,7 +162,9 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      if not ui_state.started and device._awake:
+      # without comma power the device is only on while onroad, so also check after the device panel is shown
+      in_onroad_fetch_window = time.monotonic() - self._onroad_fetch_window_start < self.ONROAD_FETCH_WINDOW
+      if device._awake and (not ui_state.started or in_onroad_fetch_window):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 
