@@ -99,9 +99,10 @@ class ManagerProcess(ABC):
       while self.process_group_alive() and time.monotonic() - t < 5:
         time.sleep(0.01)
 
-      if self.process_group_alive() and retry:
+      pgid = self.pgid
+      if pgid is not None and retry:
         cloudlog.info(f"killing {self.name} process group with SIGKILL")
-        os.killpg(self.pgid, signal.SIGKILL)
+        os.killpg(pgid, signal.SIGKILL)
     self.pgid = None
 
     ret = self.proc.exitcode
