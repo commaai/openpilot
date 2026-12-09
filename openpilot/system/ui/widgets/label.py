@@ -256,6 +256,9 @@ class UnifiedLabel(Widget):
       self._elide = False
       self._wrap_text = False
 
+    self._underline: str | None = None
+    self._underline_from = 0
+
     # Cached data
     self._cached_text: str | None = None
     self._emoji: dict[str, str] = {}
@@ -301,6 +304,10 @@ class UnifiedLabel(Widget):
       self._font_size = size
       self._spacing_pixels = size * self._letter_spacing  # Recalculate spacing
       self._cached_text = None  # Invalidate cache
+
+  def set_underline(self, phrase: str | None):
+    """Underline the first occurrence of phrase, across line wraps."""
+    self._underline = phrase
 
   def set_line_height(self, line_height: float):
     """Update line height (multiplier, e.g., 1.0 = default)."""
@@ -542,6 +549,7 @@ class UnifiedLabel(Widget):
 
     # Render each line
     current_y = start_y
+    self._underline_from = 0
     for idx, (line, size) in enumerate(zip(visible_lines, visible_sizes, strict=True)):
       if self._needs_scroll:
         if self._scroll_state == ScrollState.STARTING:
@@ -562,6 +570,8 @@ class UnifiedLabel(Widget):
         self.reset_scroll()
 
       self._render_line(line, size, current_y)
+      if self._underline and not self._needs_scroll and not self._emoji:
+        self._draw_underline(self._underline, line, current_y)
 
       # Draw 2nd instance for scrolling
       if self._needs_scroll and self._scroll_state != ScrollState.STARTING:
@@ -576,7 +586,8 @@ class UnifiedLabel(Widget):
     if self._needs_scroll:
       # draw black fade on left and right
       fade_width = 20
-      rl.draw_rectangle_gradient_h(int(self._rect.x + self._rect.width - fade_width), int(self._rect.y), fade_width, int(self._rect.height), rl.BLANK, rl.BLACK)
+      right_x = int(self._rect.x) + int(self._rect.width) - fade_width
+      rl.draw_rectangle_gradient_h(right_x, int(self._rect.y), fade_width, int(self._rect.height), rl.BLANK, rl.BLACK)
 
       # stop drawing left fade once text scrolls past
       text_width = visible_sizes[0].x if visible_sizes else 0
@@ -623,6 +634,26 @@ class UnifiedLabel(Widget):
       self._render_line_shimmer(line, line_x, current_y)
     else:
       self._render_line_normal(line, line_x, current_y)
+
+  def _draw_underline(self, phrase: str, line: str, current_y: float):
+    text = self.text
+    start = text.find(phrase)
+    line_start = text.find(line, self._underline_from)
+    if start < 0 or line_start < 0:  # elided lines aren't in the text
+      return
+    self._underline_from = line_start + len(line)
+    a, b = max(start, line_start), min(start + len(phrase), line_start + len(line))
+    if a >= b:
+      return
+    seg = line[a - line_start:b - line_start].strip()
+    if not seg:
+      return
+    a = line_start + line.index(seg, a - line_start)
+    x = self._rect.x + self._text_padding + self._scroll_offset
+    if a > line_start:
+      x += measure_text_cached(self._font, line[:a - line_start], self._font_size, self._spacing_pixels).x
+    width = measure_text_cached(self._font, seg, self._font_size, self._spacing_pixels).x
+    rl.draw_rectangle_rec(rl.Rectangle(x, current_y + self._font_size * 1.02, width, 3), self._text_color)
 
   def _render_line_normal(self, line, line_x, current_y):
     line_pos = rl.Vector2(line_x, current_y)

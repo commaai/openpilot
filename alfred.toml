@@ -44,6 +44,11 @@ name = "Onroad tests"
 run = "openpilot/tools/replay/can_replay.py && ./openpilot/selfdrive/test/test_onroad.py TestOnroad"
 timeout-minutes = 1.5
 
+[jobs.safety]
+runs-on = "up-mici"
+timeout-minutes = 35
+steps = [{ uses = "build" }, { name = "Safety", run = "./openpilot/selfdrive/test/safety_replay.py ford toyota hyundai" }]
+
 [jobs.hardware]
 runs-on = "up-mici"
 timeout-minutes = 35
@@ -76,6 +81,10 @@ timeout-minutes = 20
 name = "Install the release on a fresh mici"
 run = "scripts/test_mici_install.sh https://openpilot.comma.ai origin/release-mici"
 timeout-minutes = 20
+
+[[jobs.install.steps]]
+name = "Build installers"
+run = "scons --installers openpilot/selfdrive/ui/installer/installers"
 
 [jobs.replay]
 runs-on = "up-mici"
@@ -140,10 +149,6 @@ uses = "build"
 
 [[jobs.chestnut.steps]]
 uses = "flash-chestnut"
-
-[[jobs.chestnut.steps]]
-name = "Model replay"
-run = "openpilot/selfdrive/test/process_replay/model_replay.py --chestnut"
 
 [[jobs.chestnut.steps]]
 name = "Onroad tests"

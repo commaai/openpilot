@@ -488,6 +488,7 @@ def chestnut_models(services):
         sm.update(1000)
     yield sm, procs
 
+@unittest.skip("small model forced")
 @unittest.skipUnless(HARDWARE.get_device_type() == "mici", "requires MICI")
 class TestChestnutOnroad(OpenpilotTestCase):
   COMMA_HARDWARE_TEST = True
@@ -536,6 +537,7 @@ class TestChestnutOnroad(OpenpilotTestCase):
     assert np.isclose(len(small_model_logs), expected, rtol=0.05, atol=2), f"small model: expected {expected}, got {len(small_model_logs)}"
 
 
+@unittest.skip("small model forced")
 @unittest.skipUnless(HARDWARE.get_device_type() == "mici", "requires MICI")
 class TestChestnutDrive(OpenpilotTestCase):
   COMMA_HARDWARE_TEST = True

@@ -481,16 +481,17 @@ class TrainingGuide(Widget):
         ),
       ), tr_noop("Tap the steering wheel to continue"), "wheel", GRAY, loader, WHEEL_RECT, nxt),
       SectionStep(4, tr_noop("How to disengage openpilot"), (
-        tr_noop("When you encounter a potentially unsafe situation or need to exit a highway, disengage openpilot by pressing the brake pedal."),
+        tr_noop("While openpilot is engaged, disengage at any time by pressing the brake pedal or your car's cancel button."),
       ), BLUE, nxt),
       SectionStep("limited", tr_noop("Limited Features"), (
         tr_noop("Keep in mind that openpilot will not recognize certain scenarios including construction zones, close cut-ins, or pedestrians."),
         tr_noop("You must stay alert and be ready to retake control of the vehicle at all times."),
+        tr_noop("Read more at docs.comma.ai/limitations."),
       ), BLUE, nxt, BODY_GAP),
       PhotoStep("disengage", tr_noop("Disengage openpilot"), (
         (
-          tr_noop("While openpilot is engaged, you may keep your hands on the wheel to override steering controls."),
-          tr_noop("Both steering and distance to the lead car will be managed by openpilot until the brake pedal is pressed to disengage."),
+          tr_noop("While openpilot is engaged, you can override the accelerator and steering at any time."),
+          tr_noop("Both steering and distance to the lead car will be managed by openpilot until you press the brake pedal or your car's cancel button."),
         ),
       ), tr_noop("Tap the brake pedal to continue"), "pedal", BLUE, loader, PEDAL_RECT, nxt),
       ChecklistStep(tr_noop("Let's review. openpilot can:"), (
