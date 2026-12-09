@@ -1,6 +1,8 @@
 import raylib_nb as rl
 import time
 
+from openpilot.common.api import Api
+from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
@@ -100,6 +102,7 @@ class PrimeScroller(NavScroller):
 
   def __init__(self):
     super().__init__()
+    self._params = Params()
     self.initial_is_paired = ui_state.prime_state.is_paired()
     self._last_pairing_qr_generation = float("-inf")
 
@@ -117,7 +120,7 @@ class PrimeScroller(NavScroller):
         self._manage_prime,
       ])
     else:
-      self._qr = QR(ui_state.prime_state.get_pairing_url())
+      self._qr = QR(self._get_pairing_url())
       self._scroller.scroll_indicator_start_after = self._qr
       self._scroller.add_widgets([
         self._qr,
@@ -125,6 +128,15 @@ class PrimeScroller(NavScroller):
                       gui_app.texture("icons_mici/settings/device/green_settings.png", 64, 64)),
         GreyBigButton("", "connect lets you review recent driving footage and bookmark events."),
       ])
+
+  def _get_pairing_url(self) -> str:
+    try:
+      dongle_id = self._params.get("DongleId") or ""
+      token = Api(dongle_id).get_token({'pair': True})
+    except Exception as e:
+      cloudlog.warning(f"Failed to get pairing token: {e}")
+      token = ""
+    return f"https://connect.comma.ai/?pair={token}"
 
   def _update_layout_rects(self):
     super()._update_layout_rects()
@@ -135,7 +147,7 @@ class PrimeScroller(NavScroller):
     if not self.initial_is_paired:
       current_time = time.monotonic()
       if current_time - self._last_pairing_qr_generation >= self.QR_REFRESH_INTERVAL:
-        self._qr._url = ui_state.prime_state.get_pairing_url()
+        self._qr._url = self._get_pairing_url()
         if self._qr._texture and self._qr._texture.id != 0:
           rl.unload_texture(self._qr._texture)
         self._qr._texture = self._qr._generate_qr_code()
