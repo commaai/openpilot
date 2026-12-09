@@ -4,7 +4,7 @@ import requests
 import threading
 import time
 
-from openpilot.common.api import api_get
+from openpilot.common.api import Api, api_get
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
@@ -32,6 +32,7 @@ class PrimeState:
   FETCH_INTERVAL = 5.0  # seconds between API calls
   API_TIMEOUT = 10.0  # seconds for API requests
   SLEEP_INTERVAL = 0.5  # seconds to sleep between checks in the worker thread
+  PAIRING_FETCH_TIME = 300  # seconds to also fetch onroad after a pairing QR is shown
 
   def __init__(self):
     self._params = Params()
@@ -43,6 +44,7 @@ class PrimeState:
     self._pairing_provider: Provider | None = Provider(pairing_provider) if pairing_provider is not None else None
     self._pairing_email: str | None = self._params.get("PairingEmail")
     self._commacare = False
+    self._last_pairing_qr = float('-inf')
 
     set_offroad_alert("Offroad_Pairing", self.prime_type <= PrimeType.UNPAIRED)
 
@@ -101,6 +103,16 @@ class PrimeState:
     except Exception as e:
       cloudlog.error(f"Failed to fetch pairing provider: {e}")
 
+  def get_pairing_url(self) -> str:
+    self._last_pairing_qr = time.monotonic()
+    try:
+      dongle_id = self._params.get("DongleId") or ""
+      token = Api(dongle_id).get_token({'pair': True})
+    except Exception:
+      cloudlog.exception("Failed to get pairing token")
+      token = ""
+    return f"https://connect.comma.ai/?pair={token}"
+
   def set_type(self, prime_type: PrimeType) -> None:
     with self._lock:
       if prime_type != self.prime_type:
@@ -148,7 +160,9 @@ class PrimeState:
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:
-      if not ui_state.started and device._awake:
+      # without comma power the device is only on while onroad, so also check after a pairing QR is shown
+      pairing = time.monotonic() - self._last_pairing_qr < self.PAIRING_FETCH_TIME
+      if device._awake and (not ui_state.started or pairing):
         self._fetch_prime_status()
         self._fetch_pairing_provider()
 
