@@ -3,7 +3,8 @@
   "targets": [0.5, 1.0, 1.5],
   "passes": 3,
   "variants": [
-    {"name": "scaled_boost"},
-    {"name": "fixed_boost_0.5", "boost_fixed": 0.5}
+    {
+      "name": "v2"
+    }
   ]
 }

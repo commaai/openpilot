@@ -275,7 +275,7 @@ class TestStopGoVariants(unittest.TestCase):
 
   def test_config_interleaves_variants(self):
     from openpilot.tools.highway_maneuvers import generate_report as gr
-    variants = [{'name': 'current'}, {'name': 'no_boost', 'boost_fixed': 0.0}, {'name': 'big', 'boost_fixed': 1.0}]
+    variants = [{'name': 'current'}, {'name': 'no_boost'}, {'name': 'big'}]
     maneuvers, err = sg.load_config(self._config({'variants': variants, 'holds': ['max_brake'], 'targets': [0.5, 1.0], 'passes': 2}))
     assert err == '', err
     assert len(maneuvers) == 2 * 1 * 2 * 3
