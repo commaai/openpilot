@@ -1,5 +1,6 @@
 import contextlib
 import unittest
+from typing import Any
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
@@ -28,7 +29,7 @@ class TestSkipDmSetup(OpenpilotTestCase):
     """Click through every step of the guide, returns (steps shown, guide completed)"""
     shown, done = [], []
     step_names = ("AttentionNotice", "Engage", "MaxSpeed", "LaneChange", "PreDMTutorial", "DMTutorial", "RecordFront")
-    patches = [mock.patch.object(onboarding, f"TrainingGuide{n}", FakeStep) for n in step_names]
+    patches: list[Any] = [mock.patch.object(onboarding, f"TrainingGuide{n}", FakeStep) for n in step_names]
     patches += [
       mock.patch.object(onboarding, "PC", is_pc),
       mock.patch.object(onboarding.ui_state, "received_since_started", return_value=dm_received),
@@ -40,7 +41,7 @@ class TestSkipDmSetup(OpenpilotTestCase):
     ]
     with contextlib_stack(patches):
       guide = onboarding.TrainingGuide(completed_callback=lambda: done.append(True))
-      step = guide.first_step
+      step: Any = guide.first_step
       while True:
         before = len(shown)
         step.continue_callback()
