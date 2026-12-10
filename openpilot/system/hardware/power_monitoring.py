@@ -4,6 +4,7 @@ import threading
 from openpilot.common.params import Params
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import seconds_since_boot
 
 CAR_VOLTAGE_LOW_PASS_K = 0.011 # LPF gain for 45s tau (dt/tau / (dt/tau + 1))
 
@@ -36,6 +37,7 @@ class PowerMonitoring:
   # Calculation tick
   def calculate(self, voltage: float | None, ignition: bool):
     try:
+      # Use CLOCK_MONOTONIC so suspended time isn't integrated at awake power draw
       now = time.monotonic()
 
       # If peripheralState is None, we're probably not in a car, so we don't care
@@ -107,7 +109,7 @@ class PowerMonitoring:
     if offroad_timestamp is None:
       return False
 
-    now = time.monotonic()
+    now = seconds_since_boot()
     should_shutdown = False
     offroad_time = (now - offroad_timestamp)
     low_voltage_shutdown = (self.car_voltage_mV < (VBATT_PAUSE_CHARGING * 1e3) and

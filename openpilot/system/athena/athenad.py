@@ -42,6 +42,7 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
+from openpilot.common.time_helpers import nanos_since_boot
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
@@ -1010,7 +1011,7 @@ def ws_proxy_send(ws: WebSocket, local_sock: socket.socket, signal_sock: socket.
 
 
 def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
-  last_ping = int(time.monotonic() * 1e9)
+  last_ping = nanos_since_boot()
   while not end_event.is_set():
     try:
       opcode, data = ws.recv_data(control_frame=True)
@@ -1019,10 +1020,10 @@ def ws_recv(ws: WebSocket, end_event: threading.Event) -> None:
           data = data.decode("utf-8")
         recv_queue.put_nowait(data)
       elif opcode == ABNF.OPCODE_PING:
-        last_ping = int(time.monotonic() * 1e9)
+        last_ping = nanos_since_boot()
         Params().put("LastAthenaPingTime", last_ping, block=True)
     except WebSocketTimeoutException:
-      ns_since_last_ping = int(time.monotonic() * 1e9) - last_ping
+      ns_since_last_ping = nanos_since_boot() - last_ping
       if ns_since_last_ping > RECONNECT_TIMEOUT_S * 1e9:
         cloudlog.exception("athenad.ws_recv.timeout")
         end_event.set()
