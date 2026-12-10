@@ -141,10 +141,10 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     locationdPermanentErrorDEPRECATED @86;
     paramsdPermanentErrorDEPRECATED @88;
     actuatorsApiUnavailableDEPRECATED @89;
-    turnArmedLeft @106;
-    turnArmedRight @107;
-    desireStarted @108;
-    turning @109;
+    turnArmedLeft @107;
+    turnArmedRight @108;
+    desireStarted @109;
+    turning @110;
   }
 }
 
