@@ -12,6 +12,7 @@ from openpilot.common.utils import atomic_write
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE
+from openpilot.system.hardware.chestnut.standby import ChestnutStandby
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
@@ -122,6 +123,7 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
+  chestnut_standby = ChestnutStandby()
 
   while True:
     sm.update(1000)
@@ -145,6 +147,14 @@ def manager_thread() -> None:
     ignition_prev = ignition
 
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
+
+    if sm.updated['deviceState'] and sm.all_checks(['deviceState']):
+      # Missing Panda data is not evidence that ignition is off.
+      ignition_off = sm.updated['pandaStates'] and sm.all_checks(['pandaStates']) and len(sm['pandaStates']) > 0 and all(
+        ps.pandaType != log.PandaState.PandaType.unknown and not ps.ignitionLine and not ps.ignitionCan for ps in sm['pandaStates'])
+      modeld = managed_processes['modeld'].proc
+      chestnut_standby.update(started=started, present=sm['deviceState'].chestnutPresent,
+                              ignition_off=ignition_off, model_running=modeld is not None and modeld.is_alive())
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
                        for p in managed_processes.values() if p.proc)

@@ -15,6 +15,8 @@ import time
 import zlib
 from pathlib import Path
 
+from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT
+
 VID_PIDS = (("add1", "0001"), ("3801", "0001"))
 ROM_VID_PIDS = (("174c", "2464"), ("174c", "2463"))
 ROM_PRODUCT = "USB 3.2 PCIe TinyEnclosure"
@@ -103,6 +105,24 @@ def unbind_drivers(path):
 def open_device(path):
   bus, dev = int(Path(path, "busnum").read_text()), int(Path(path, "devnum").read_text())
   return os.open(f"/dev/bus/usb/{bus:03d}/{dev:03d}", os.O_RDWR)
+
+
+def power_down_pcie() -> bool:
+  # The USB bridge remains available for modeld to power PCIe back up.
+  try:
+    path, vid_pid, product = find_chestnut()
+    if path is None or vid_pid not in VID_PIDS or product != CHESTNUT_USB_PRODUCT:
+      return False
+    fd = open_device(path)
+  except (OSError, RuntimeError):
+    return False
+  try:
+    fcntl.ioctl(fd, USBDEVFS_CONTROL, Ctrl(0x40, 0xF3, 0, 0, 0, 2000, None))
+    return True
+  except OSError:
+    return False
+  finally:
+    os.close(fd)
 
 
 def claim_interface(path, setup=False):
