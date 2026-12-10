@@ -225,9 +225,8 @@ class TestStopGoManeuvers(unittest.TestCase):
           # launches take seconds to come back from that
           assert 0.4 < t_pos < 2.5, (target, t_pos)
       elif skips_standstill_windup():
-        # a 0 launch goes straight from the hold to 0
-        t_ramp = t[after & (out > -0.25)][0] - t_step
-        assert t_ramp <= 0.05 and abs(out[-1]) < 0.05, (t_ramp, out[-1])
+        # a 0 request at a standstill isn't a launch: the car stays held at -2
+        assert np.allclose(out[after], -2.0, atol=0.01), out[after].max()
       else:
         # a 0 launch never asks for positive accel, so it isn't skipped: the 4 m/s^3 rate limit ramps it up from -2. That
         # ramp is negative error for the Toyota PID, whose integrator winds to about -0.2 and then only unwinds slowly
