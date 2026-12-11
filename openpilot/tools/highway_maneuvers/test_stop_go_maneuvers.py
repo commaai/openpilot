@@ -125,11 +125,11 @@ def launch_log(launches, pcm_standstill=False):
 
 def skips_standstill_windup():
   """Whether this opendbc's Toyota CarController leaves a stop without ramping up from the hold: master's PID ramps (and
-  winds up); the skip-brake-windup build and toyota-long-tune (no PID) don't"""
+  winds up); the skip-brake-windup build and toyota-long-tune's model-based controller (no PID on this path) don't"""
   import inspect
   from opendbc.car.toyota import carcontroller
   src = inspect.getsource(carcontroller)
-  return 'self.prev_accel = max(self.prev_accel, 0.0)' in src or 'PIDController(' not in src
+  return 'self.prev_accel = max(self.prev_accel, 0.0)' in src or 'PIDController(' not in src or 'self.pcm_model' in src
 
 
 def first_positive(t, out, t_step):
