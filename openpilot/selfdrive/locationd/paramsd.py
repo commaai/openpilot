@@ -10,7 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.selfdrive.locationd.models.car_kf import CarKalman, ObservationKind, States
 from openpilot.selfdrive.locationd.models.constants import GENERATED_DIR
-from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
+from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, same_vehicle
 from openpilot.common.swaglog import cloudlog
 
 MAX_ANGLE_OFFSET_DELTA = 20 * DT_MDL  # Max 20 deg/s
@@ -210,9 +210,8 @@ def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: b
     try:
       with log.Event.from_bytes(last_parameters_data) as last_lp_msg, car.CarParams.from_bytes(last_carparams_data) as last_CP:
         lp = last_lp_msg.vehicleParameters
-        # Check if car model matches
-        if last_CP.carFingerprint != CP.carFingerprint:
-          raise Exception("Car model mismatch")
+        if not same_vehicle(last_CP, CP):
+          raise Exception("Car model or VIN mismatch")
 
         # Check if starting values are sane
         min_sr, max_sr = 0.5 * CP.steerRatio, 2.0 * CP.steerRatio
