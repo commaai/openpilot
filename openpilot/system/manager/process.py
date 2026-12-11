@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import os
 import signal
@@ -100,9 +101,10 @@ class ManagerProcess(ABC):
         time.sleep(0.01)
 
       pgid = self.pgid
-      if pgid is not None and retry:
+      if retry and pgid is not None and self.process_group_alive():
         cloudlog.info(f"killing {self.name} process group with SIGKILL")
-        os.killpg(pgid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+          os.killpg(pgid, signal.SIGKILL)
     self.pgid = None
 
     ret = self.proc.exitcode
