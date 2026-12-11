@@ -17,6 +17,7 @@
 #include "tools/cabana/core/can_data.h"
 #include "tools/cabana/core/observable.h"
 #include "tools/cabana/dbc/dbcmanager.h"
+#include "tools/cabana/streams/logseries.h"
 #include "tools/cabana/utils/util.h"
 #include "tools/replay/util.h"
 
@@ -49,6 +50,7 @@ public:
   inline const MessageEventsMap &eventsMap() const { return events_; }
   inline const std::vector<const CanEvent *> &allEvents() const { return all_events_; }
   const CanData &lastMessage(const MessageId &id) const;
+  inline LogSeriesStore &logSeries() { return log_series_; }
   const std::vector<const CanEvent *> &events(const MessageId &id) const;
   std::pair<CanEventIter, CanEventIter> eventsInRange(const MessageId &id, std::optional<std::pair<double, double>> time_range) const;
 
@@ -63,6 +65,7 @@ public:
   Observable<double> seekedTo;
   Observable<const std::optional<std::pair<double, double>> &> timeRangeChanged;
   Observable<const MessageEventsMap &> eventsMerged;
+  Observable<const std::vector<int> &> logSeriesMerged;
   Observable<const std::set<MessageId> *, bool> msgsReceived;
   Observable<const std::string &> error;
 
@@ -75,6 +78,7 @@ protected:
   void requestUpdateLastMessages() { postToMainThread([this]() { updateLastMessages(); }); }
   void mergeEvents(const std::vector<const CanEvent *> &events);
   void insertEvents(const std::vector<const CanEvent *> &events, const MessageEventsMap &msg_events);
+  void mergeLogSeries(std::vector<LogSeries> &&batch);
   const CanEvent *newEvent(uint64_t mono_time, const cereal::CanData::Reader &c);
   void updateEvent(const MessageId &id, double sec, const uint8_t *data, uint8_t size);
   void waitForSeekFinshed();
@@ -88,6 +92,7 @@ private:
   void updateMasks();
 
   MessageEventsMap events_;
+  LogSeriesStore log_series_;
   std::unordered_map<MessageId, CanData> last_msgs;
   std::unique_ptr<MonotonicBuffer> event_buffer_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

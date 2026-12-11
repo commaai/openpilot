@@ -27,6 +27,8 @@ Options:
   --no-vipc                 do not output video
   --no-cache                turn off the local route file cache
   --dbc <file>              dbc file to open
+  --layout <name|file>      chart layout to load, a name from tools/jotpluggler/layouts (e.g. tuning)
+                            or a layout json file
 ```
 
 ## Examples
@@ -48,6 +50,19 @@ cabana "5beb9b58bd12b691/0000010a--a51155e496"
 
 Replace "5beb9b58bd12b691/0000010a--a51155e496" with your desired route identifier.
 
+
+### Plotting openpilot logs
+
+Cabana plots every numeric field of a route's logs next to its CAN signals, so it also covers what PlotJuggler was used for:
+
+* the **Log Signals** panel lists the fields by service (`carState/vEgo`, `controlsState/curvature`, ...) with their value at the current time. Click a field to plot it in a new chart, Shift+click to add it to the first chart. Deprecated fields are listed when the Deprecated box is checked.
+* **File > Load Layout** (or `--layout`) opens a set of tabs and charts from [tools/jotpluggler/layouts](../jotpluggler/layouts), e.g. for tuning:
+
+```shell
+cabana --demo --layout tuning
+```
+
+Layout curves with a derivative or a scale/offset transform are plotted with it; custom math (Python) series are skipped.
 
 ### Running Cabana with multiple cameras
 To run Cabana with multiple cameras, use the following command:

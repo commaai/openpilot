@@ -34,8 +34,17 @@ def build_bootstrap_icons_src(target, source, env):
 
 bootstrap_icons_src = env.Command('assets/bootstrap_icons.cc', str(bootstrap_icons.SVG_PATH), build_bootstrap_icons_src)
 
+log_extractors = env.Command('streams/generated_log_extractors.h', [
+    '#openpilot/tools/jotpluggler/generate_event_extractors.py',
+    env.Glob('#openpilot/cereal/*.capnp'),
+    env.Glob('#openpilot/cereal/include/*.capnp'),
+    '#opendbc_repo/opendbc/car/car.capnp',
+  ],
+  'python3 openpilot/tools/jotpluggler/generate_event_extractors.py . $TARGET',
+)
+
 # sources shared by the imgui frontend and the core test
-core_srcs = ['streams/pandastream.cc', 'streams/devicestream.cc', 'streams/livestream.cc', 'streams/abstractstream.cc', 'streams/replaystream.cc',
+core_srcs = ['streams/pandastream.cc', 'streams/devicestream.cc', 'streams/livestream.cc', 'streams/abstractstream.cc', 'streams/replaystream.cc', 'streams/logseries.cc',
              'dbc/dbc.cc', 'dbc/dbcfile.cc', 'dbc/dbcmanager.cc', 'utils/export.cc', 'utils/util.cc', 'utils/strings.cc',
              'commands.cc', 'settings.cc', 'routes.cc', 'panda.cc']
 if arch != "Darwin":
@@ -61,6 +70,7 @@ if arch == "Darwin":
 else:
   ui_libs += ['GL', 'dl']
 cabana_ui = ui_env.Program('cabana', ui_objs, LIBS=ui_libs)
+ui_env.Depends(ui_objs, log_extractors)
 ui_env.Requires(cabana_ui, generated_dbcs)
 
 if GetOption('extras'):
@@ -75,10 +85,13 @@ if GetOption('extras'):
     cabana_core_test_env.Object('tests/cabana_core_util', 'utils/util.cc'),
     cabana_core_test_env.Object('tests/cabana_core_icons', bootstrap_icons_src),
     cabana_core_test_env.Object('tests/cabana_core_routes', 'routes.cc'),
+    cabana_core_test_env.Object('tests/cabana_core_logseries', 'streams/logseries.cc'),
     cabana_core_test_env.Object('tests/cabana_core_qtstate', 'ui/qtstate.cc'),
   ]
-  cabana_core_test = cabana_core_test_env.Program('tests/test_cabana', cabana_core_test_objects, LIBS=[replay_lib, common])
+  cabana_core_test = cabana_core_test_env.Program('tests/test_cabana', cabana_core_test_objects,
+                                                LIBS=[replay_lib, common, messaging, visionipc, cereal] + ffmpeg_libs + ['zstd', 'm', 'pthread'])
   cabana_core_test_env.Requires(cabana_core_test, generated_dbcs)
+  cabana_core_test_env.Depends(cabana_core_test_objects, log_extractors)
 
 output_json_file = 'openpilot/tools/cabana/dbc/car_fingerprint_to_dbc.json'
 generate_dbc = ui_env.Command('#' + output_json_file,
