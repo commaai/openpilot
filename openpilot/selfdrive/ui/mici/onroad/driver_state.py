@@ -2,6 +2,7 @@ import raylib_nb as rl
 import math
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.monitoring.policy import DRIVER_MONITOR_SETTINGS
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.mici.onroad import glow_highlight_texture
@@ -17,6 +18,7 @@ CONE_COLOR_GREEN = (0, 255, 64)
 CONE_COLOR_ORANGE = (255, 115, 0)
 PERSON_WHITE = rl.Color(255, 255, 255, 255)
 PERSON_ORANGE = rl.Color(*CONE_COLOR_ORANGE, 255)
+NATURAL_YAW = DRIVER_MONITOR_SETTINGS()._YAW_NATURAL_OFFSET
 
 
 class DriverStateRenderer(Widget):
@@ -140,8 +142,8 @@ class DriverStateRenderer(Widget):
     self._is_rhd = dm_state.isRHD
     self._face_detected = dm_state.visionPolicyState.faceDetected
     self._awareness_unfull = self.effective_active and not self._force_active and dm_state.visionPolicyState.awarenessPercent < self.AWARENESS_UNFULL_PERCENT
-    self._face_pitch = dm_state.visionPolicyState.pose.pitch + math.radians(6)  # calib or DM pose is not accurate, add a fake upward pitch to bias forward
-    self._face_yaw = dm_state.visionPolicyState.pose.yaw * (1 if self._is_rhd else -1)  # undo sign flip in face_orientation_from_model to match UI convention
+    self._face_pitch = dm_state.visionPolicyState.pose.pitch + math.radians(10)  # calib or DM pose is not accurate, add a fake upward pitch to bias forward
+    self._face_yaw = (dm_state.visionPolicyState.pose.yaw - NATURAL_YAW) * (1 if self._is_rhd else -1)  # undo sign flip in face_orientation_from_model
 
     driverstate = sm["driverStateV2"]
     driver_data = driverstate.rightDriverData if self._is_rhd else driverstate.leftDriverData
