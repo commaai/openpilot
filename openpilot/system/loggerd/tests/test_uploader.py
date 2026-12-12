@@ -149,13 +149,35 @@ class TestUploader(UploaderTestCase):
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 
-  def test_no_upload_with_lock_file(self):
-    f_paths = self.gen_files(lock=True, boot=False)
+  def test_stop_at_first_upload_candidate(self, mocker):
+    self.make_file_with_data(self.seg_format.format(0), "rlog.zst")
+    qlog = self.make_file_with_data(self.seg_format.format(1), "qlog.zst")
+    self.make_file_with_data(self.seg_format.format(1), "qcamera.ts")
+    self.make_file_with_data(self.seg_format.format(2), "qlog.zst")
+
+    getxattr = mocker.patch("openpilot.system.loggerd.uploader.getxattr", return_value=None)
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    assert uploader.next_file_to_upload(metered=False) == (qlog.name, f"{qlog.parent.name}/{qlog.name}", str(qlog))
+    getxattr.assert_called_once_with(str(qlog), UPLOAD_ATTR_NAME)
+
+  def test_metered_camera_priority(self):
+    camera = self.make_file_with_data(self.seg_format.format(0), "qcamera.ts")
+    qlog = self.make_file_with_data(self.seg_format.format(1), "qlog.zst")
     uploader = Uploader("0000000000000000", Paths.log_root())
 
-    for f_path in f_paths:
-      fn = f_path.with_suffix(f_path.suffix.replace(".zst", ""))
-      assert all(candidate[2] != str(fn) for candidate in uploader.list_upload_files(metered=False)), "Locked file selected for upload"
+    assert uploader.next_file_to_upload(metered=True) == (qlog.name, f"{qlog.parent.name}/{qlog.name}", str(qlog))
+    route = camera.parent.name.rsplit("--", 1)[0]
+    self.params.put("AthenadRecentlyViewedRoutes", f"0000000000000000|{route}", block=True)
+    assert uploader.next_file_to_upload(metered=True) == (camera.name, f"{camera.parent.name}/{camera.name}", str(camera))
+
+  def test_no_upload_with_lock_file(self):
+    self.make_file_with_data(self.seg_dir, "rlog.zst", lock=True)
+    qlog = self.make_file_with_data(self.seg_dir, "qlog.zst")
+    uploader = Uploader("0000000000000000", Paths.log_root())
+
+    assert uploader.next_file_to_upload(metered=False) is None
+    clear_locks(Paths.log_root())
+    assert uploader.next_file_to_upload(metered=False) == (qlog.name, f"{qlog.parent.name}/{qlog.name}", str(qlog))
 
   def test_no_upload_with_xattr(self):
     f_paths = self.gen_files(lock=False, xattr=UPLOAD_ATTR_VALUE)
