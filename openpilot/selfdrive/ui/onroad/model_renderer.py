@@ -329,52 +329,23 @@ class ModelRenderer(Widget):
 
     # Transform all points to projected space in one operation
     proj = self._car_space_transform @ points_3d.T  # Shape: 3x(2*N)
-    proj = proj.reshape(3, 2, N)
-    left_proj = proj[:, 0, :]
-    right_proj = proj[:, 1, :]
+    # Keep the left and right vertices paired throughout clipping.
+    pairs = proj.reshape(3, 2, N).T  # N x 2 sides x 3 coordinates
+    valid = np.abs(pairs[:, :, 2]) >= 1e-6
+    pairs = pairs[valid[:, 0] & valid[:, 1]]
+    screen = pairs[:, :, :2] / pairs[:, :, 2:]
 
-    # Filter points where z is sufficiently large
-    valid_proj = (np.abs(left_proj[2]) >= 1e-6) & (np.abs(right_proj[2]) >= 1e-6)
-    if not np.any(valid_proj):
-      return np.empty((0, 2), dtype=np.float32)
-
-    # Compute screen coordinates
-    left_screen = left_proj[:2, valid_proj] / left_proj[2, valid_proj][None, :]
-    right_screen = right_proj[:2, valid_proj] / right_proj[2, valid_proj][None, :]
-
-    # Define clip region bounds
     clip = self._clip_region
-    x_min, x_max = clip.x, clip.x + clip.width
-    y_min, y_max = clip.y, clip.y + clip.height
-
-    # Filter points within clip region
-    left_in_clip = (
-      (left_screen[0] >= x_min) & (left_screen[0] <= x_max) &
-      (left_screen[1] >= y_min) & (left_screen[1] <= y_max)
-    )
-    right_in_clip = (
-      (right_screen[0] >= x_min) & (right_screen[0] <= x_max) &
-      (right_screen[1] >= y_min) & (right_screen[1] <= y_max)
-    )
-    both_in_clip = left_in_clip & right_in_clip
-
-    if not np.any(both_in_clip):
-      return np.empty((0, 2), dtype=np.float32)
-
-    # Select valid and clipped points
-    left_screen = left_screen[:, both_in_clip]
-    right_screen = right_screen[:, both_in_clip]
+    x, y = screen[:, :, 0], screen[:, :, 1]
+    in_clip = (x >= clip.x) & (x <= clip.x + clip.width) & (y >= clip.y) & (y <= clip.y + clip.height)
+    screen = screen[in_clip[:, 0] & in_clip[:, 1]]
 
     # Handle Y-coordinate inversion on hills
-    if not allow_invert and left_screen.shape[1] > 1:
-      y = left_screen[1, :]  # y-coordinates
-      keep = y == np.minimum.accumulate(y)
-      if not np.any(keep):
-        return np.empty((0, 2), dtype=np.float32)
-      left_screen = left_screen[:, keep]
-      right_screen = right_screen[:, keep]
+    if not allow_invert and len(screen) > 1:
+      left_y = screen[:, 0, 1]
+      screen = screen[left_y == np.minimum.accumulate(left_y)]
 
-    return np.vstack((left_screen.T, right_screen[:, ::-1].T)).astype(np.float32)
+    return np.concatenate((screen[:, 0], screen[::-1, 1]), dtype=np.float32)
 
   @staticmethod
   def _hsla_to_color(h, s, l, a):
