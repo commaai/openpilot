@@ -1,5 +1,4 @@
 import math
-import numpy as np
 import raylib_nb as rl
 from collections.abc import Callable
 
@@ -12,26 +11,52 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.system.ui.lib.wifi_manager import WifiManager, Network, SecurityType, normalize_ssid
 
 
+def _ease_in_out(x: float) -> float:
+  # CSS ease-in-out, cubic-bezier(0.42, 0, 0.58, 1): find the curve parameter for x, return its y
+  lo, hi = 0.0, 1.0
+  for _ in range(20):
+    s = (lo + hi) / 2
+    if 3 * (1 - s) ** 2 * s * 0.42 + 3 * (1 - s) * s ** 2 * 0.58 + s ** 3 < x:
+      lo = s
+    else:
+      hi = s
+  s = (lo + hi) / 2
+  return 3 * (1 - s) * s ** 2 + s ** 3
+
+
 class LoadingAnimation(Widget):
   RADIUS = 8
   SPACING = 24  # center-to-center: diameter (16) + gap (8)
-  Y_MAG = 11.2
+  Y_MAG = 16 * 30 / 84  # hop height: 30/84 of a dot's diameter
+  PERIOD = 1.5  # seconds per loop
+  DELAY = 0.2  # each ball starts this much after the one before
+  RISE, FALL = 0.25, 0.6  # fraction of the loop where a ball reaches the top, and where it is back at rest
 
   def __init__(self):
     super().__init__()
     w = self.SPACING * 2 + self.RADIUS * 2
-    h = self.RADIUS * 2 + int(self.Y_MAG)
+    h = self.RADIUS * 2 + math.ceil(self.Y_MAG)
     self.set_rect(rl.Rectangle(0, 0, w, h))
 
+  def _lift(self, t: float) -> float:
+    # 0 at rest, 1 at the top: ease up to RISE, ease back down by FALL, rest until the loop ends
+    p = (t % self.PERIOD) / self.PERIOD
+    if p < self.RISE:
+      return _ease_in_out(p / self.RISE)
+    if p < self.FALL:
+      return 1 - _ease_in_out((p - self.RISE) / (self.FALL - self.RISE))
+    return 0.0
+
   def _render(self, _):
-    # Balls rest at bottom center; bounce upward
+    # Balls rest at bottom center; hop upward in turn, brightening as they rise
     base_x = int(self._rect.x + self._rect.width / 2)
     base_y = int(self._rect.y + self._rect.height - self.RADIUS)
 
     for i in range(3):
+      lift = self._lift(rl.get_time() - i * self.DELAY)
       x = base_x + (i - 1) * self.SPACING
-      y = int(base_y + min(math.sin((rl.get_time() - i * 0.2) * 4) * self.Y_MAG, 0))
-      alpha = int(np.interp(base_y - y, [0, self.Y_MAG], [255 * 0.45, 255 * 0.9]))
+      y = round(base_y - lift * self.Y_MAG)
+      alpha = int(255 * (0.25 + 0.75 * lift))
       rl.draw_circle(x, y, self.RADIUS, rl.Color(255, 255, 255, alpha))
 
 
