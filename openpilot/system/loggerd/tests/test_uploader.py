@@ -160,6 +160,13 @@ class TestUploader(UploaderTestCase):
     assert uploader.next_file_to_upload(metered=False) == (qlog.name, f"{qlog.parent.name}/{qlog.name}", str(qlog))
     getxattr.assert_called_once_with(str(qlog), UPLOAD_ATTR_NAME)
 
+  def test_immediate_folder_names(self):
+    for folder in ("boot", "crash", "reboot", "nearcrash"):
+      self.make_file_with_data(folder, "log")
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    keys = [key for _, key, _ in uploader.list_upload_files(metered=False)]
+    self.assertEqual(keys, ["boot/log", "crash/log"])
+
   def test_metered_camera_priority(self):
     camera = self.make_file_with_data(self.seg_format.format(0), "qcamera.ts")
     qlog = self.make_file_with_data(self.seg_format.format(1), "qlog.zst")

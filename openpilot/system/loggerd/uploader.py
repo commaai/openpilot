@@ -91,7 +91,7 @@ class Uploader:
 
     # Scan boot and crash logs first, keeping segment order within each priority.
     logdirs = listdir_by_creation(self.root)
-    immediate = {d for d in logdirs if any(f in os.path.join(self.root, d, "") for f in self.immediate_folders)}
+    immediate = {folder.rstrip("/") for folder in self.immediate_folders}
     for logdir in sorted(logdirs, key=lambda d: d not in immediate):
       path = os.path.join(self.root, logdir)
       try:
