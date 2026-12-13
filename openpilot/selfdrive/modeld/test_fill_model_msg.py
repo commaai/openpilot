@@ -24,4 +24,4 @@ class TestDrivingModelData(unittest.TestCase):
       xyz = np.stack([model.position.x, model.position.y, model.position.z], axis=1)
       expected = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, xyz, deg=ModelConstants.POLY_PATH_DEGREE)
       actual = np.array([path.xCoefficients, path.yCoefficients, path.zCoefficients], dtype=np.float32)
-      assert actual.tobytes() == expected.T.astype(np.float32).tobytes()
+      self.assertEqual(actual.tobytes(), expected.T.astype(np.float32).tobytes())
