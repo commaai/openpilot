@@ -1,9 +1,14 @@
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from openpilot.common.hardware import AGNOS
 from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, USB_DEVICES_PATH, is_chestnut_usb_id
+
+if TYPE_CHECKING:
+  from tinygrad.tensor import Tensor
 
 MODELS_DIR = Path(__file__).resolve().parent / 'models'
 
@@ -18,6 +23,13 @@ def load_oob(path, chestnut=False):
   with Context(DEV=device):
     from tinygrad_repo.examples.openpilot.helpers import load_pickle
     return load_pickle(path, out_of_band=True)
+
+def compile_copy(tensor: "Tensor") -> Callable[[], "Tensor"]:
+  from tinygrad.engine.jit import CapturedJit
+  from tinygrad.tensor import Tensor
+  fn, externs = Tensor.export(tensor)
+  jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
+  return lambda: jit([], {})
 
 def chestnut_present() -> bool:
   for d in USB_DEVICES_PATH.glob("*"):
