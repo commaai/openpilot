@@ -53,6 +53,7 @@ class ModelRenderer(Widget):
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
     self._transform_dirty = True
     self._clip_region = rl.Rectangle(0, 0, 0, 0)
+    self._lane_clip: tuple[float, ...] | None = None
 
     self._path_gradient = Gradient(
       start=(0.0, 1.0),  # Bottom of path
@@ -113,6 +114,7 @@ class ModelRenderer(Widget):
 
   def _update_raw_points(self, model):
     """Update raw 3D points from model data"""
+    self._lane_clip = None
     self._path.raw_points = np.array([model.position.x, model.position.y, model.position.z], dtype=np.float32).T
 
     for i, lane_line in enumerate(model.laneLines):
@@ -141,9 +143,7 @@ class ModelRenderer(Widget):
         if point:
           self._lead_vehicles[i] = self._update_lead_vehicle(d_rel, v_rel, point, self._rect)
 
-  def _update_model(self, lead, path_x_array):
-    """Update model visualization data based on model message"""
-    max_distance = np.clip(path_x_array[-1], MIN_DRAW_DISTANCE, MAX_DRAW_DISTANCE)
+  def _update_lane_lines(self, max_distance):
     max_idx = self._get_path_length_idx(self._lane_lines[0].raw_points[:, 0], max_distance)
 
     # Update lane lines using raw points
@@ -155,6 +155,17 @@ class ModelRenderer(Widget):
     # Update road edges using raw points
     for road_edge in self._road_edges:
       road_edge.projected_points = self._map_line_to_polygon(road_edge.raw_points, self.ROAD_EDGE_WIDTH, 0.0, max_idx, max_distance)
+
+  def _update_model(self, lead, path_x_array):
+    """Update model visualization data based on model message"""
+    max_distance = np.clip(path_x_array[-1], MIN_DRAW_DISTANCE, MAX_DRAW_DISTANCE)
+
+    # A radar-only update can change the path length, but not the lane lines or road edges.
+    clip = self._clip_region
+    lane_clip = (clip.x, clip.y, clip.width, clip.height)
+    if self._transform_dirty or self._lane_clip != lane_clip:
+      self._update_lane_lines(max_distance)
+      self._lane_clip = lane_clip
 
     # Update path using raw points
     if lead and lead.present:
