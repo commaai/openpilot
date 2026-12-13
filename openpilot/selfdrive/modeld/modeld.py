@@ -187,7 +187,7 @@ class ModelState:
       self.input_device = Tensor.empty(size, dtype=dtypes.uint8, device=self.model_device).realize()
       host = self.input_device._buffer().get_storage().host
       assert host is not None
-      self.packed_input = np.frombuffer(host.mv, dtype=np.uint8)
+      self.packed_input = np.frombuffer(host.mv, dtype=np.uint8, count=size)
       self.packed_input.fill(0)
       self.copy_inputs = None
     else:
