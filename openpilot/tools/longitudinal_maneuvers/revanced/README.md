@@ -1,3 +1,50 @@
+# Model Y steering experiment
+
+On `plan-lat-revanced` the steering fit is the default for the Tesla Model Y fingerprint and the small model.
+The existing lane-center correction, lane-change state machine, control limits and longitudinal policy remain in place.
+The big model, missing action, invalid frames and warm-up retain the parent steering path. At or below 0.3 m/s modeld
+holds the previous curvature. The predictor uses the same 23 validated frames as LongFit and reads only the last 11.
+It never feeds the fitted action into either model's input history.
+
+The target is steering-derived curvature 200 ms after model publication. On the engaged part of the reference drive,
+the lag to measured steering was about 220 ms for levels and 140 ms for changes. Engaged samples were excluded from
+fitting and scoring. Stopped actions can contain the driver's current steering, so we exclude them and use only planned
+motion for the history differences. The predictor uses the original action, speed, the full published plan including
+position spreads, lane and edge estimates, leads, desire probabilities and disengagement outputs. The logs do not
+contain the raw network's velocity or rotation spreads. The mapping is antisymmetric under left/right reflection.
+
+The starting estimate uses plan yaw rate at 352 ms and planned speed. A robust ridge regression corrects this estimate,
+with an additional loss on consecutive changes. The final correction from the original action is bounded by
+0.9 divided by max(speed, 4) squared in inverse meters, before the lane correction. There is no additional output filter.
+
+## Reproduce the lateral fit
+
+Run from the repository root with `PYTHONPATH=.`. Use a private working directory with the route-aligned steering
+targets, intent index and paired replay histories. The extraction and audit scripts are archived with these inputs on
+the NVMe drive. The archive contains the original small-model logs, camera timestamps and matched xx replays.
+
+```bash
+code=openpilot/tools/longitudinal_maneuvers/revanced
+python "$code/train_lateral.py" "$ARCHIVE" "$WORK"
+python -m pytest -q "$code"
+```
+
+The trainer reads `ARCHIVE/logs/`, `ARCHIVE/full/predictions.npz`, `ARCHIVE/*.replay.npz`, `WORK/targets.npz`,
+`WORK/intent.npz` and `WORK/extra/*.replay.npz`. It computes each replay's history separately. It writes
+`WORK/results.npz` with five held-out blocks separated from training by a minute on either side. It also writes
+`WORK/lateral.npz` refitted on all eligible samples. The checked-in copy is a numeric Git LFS file.
+
+The 82-segment reference drive supplied 51,782 moving, disengaged training rows, including 9,679 with replayed
+intent. The ride informed feature and loss selection. On 50,324 frames at or above 1 m/s, mean absolute curvature
+error times speed squared was 0.125 m/s² for master, 0.125 for plan-long and 0.065 for the fit. A yaw-only estimate
+also scored 0.065. Holding current curvature at publication scored 0.052. Immediately before 78 steering starts
+following a fixed wheel, the fit scored 0.059 against 0.136 for master and 0.097 for holding at inference.
+
+Live intent covers lane changes. Turns and keeps in the paired replays come from retrospective labels.
+Camera yaw perturbations in seven clips produced a weaker average steering response than master. The first second of
+motion also had larger high-percentile requested steering steps. These measurements use frozen observations.
+They cannot establish lane containment, recovery or closed-loop behavior on another drive.
+
 # Model Y longitudinal imitation experiment
 
 On this experimental branch the wheel-supervised fit controls gas and brakes by default with the small model. `live.py` selects the 150 ms forecast after model publication. That horizon comes from the training route's configured actuator delay. The fit receives the same filtered action and model timing used for training. Modeld skips the final 300 ms acceleration filter while the fit is active.

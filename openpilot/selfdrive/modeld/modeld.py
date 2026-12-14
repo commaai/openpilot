@@ -25,6 +25,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.tesla.values import CAR as TESLA
 from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType
@@ -45,6 +46,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+from openpilot.tools.longitudinal_maneuvers.revanced.lateral import LateralFit
 from openpilot.tools.longitudinal_maneuvers.revanced.live import LongFit
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -59,7 +61,8 @@ BIG_MODEL_TIMEOUT = 60
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float,
                           plan_offset: FirstOrderFilter, lane_offset: FirstOrderFilter, lane_change: bool,
-                          fit_accel: float | None, fit_slowdown: FirstOrderFilter) -> log.ModelDataV2.Action:
+                          fit_accel: float | None, fit_slowdown: FirstOrderFilter,
+                          fit_curvature: float | None = None) -> log.ModelDataV2.Action:
   plan, plan_stds = model_output['plan'][0], model_output['plan_stds'][0]
   action_accel = model_output['action'][0,1] if 'action' in model_output else None
   a_plan = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0], plan[:,Plan.ACCELERATION][:,0], ModelConstants.T_IDXS, action_t=long_action_t)
@@ -89,6 +92,8 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                                 ModelConstants.T_IDXS,
                                                 v_ego,
                                                 lat_action_t)
+  elif fit_curvature is not None:
+    desired_curvature = fit_curvature
   else:
     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
   lane_lines, lane_probs = model_output['lane_lines'][0,:,:,0], model_output['lane_lines_prob'][0,1::2]
@@ -390,6 +395,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
   prev_fit_action = log.ModelDataV2.Action()
   long_fit = LongFit()
+  lateral_fit = LateralFit() if CP.carFingerprint == TESLA.TESLA_MODEL_Y else None
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
@@ -518,9 +524,13 @@ def main(demo=False):
       else:
         fit_accel = long_fit.update(modelv2_send.modelV2)
 
+      fit_curvature = None
+      if lateral_fit is not None and fit_accel is not None and v_ego > MIN_LAT_CONTROL_SPEED:
+        fit_curvature = lateral_fit.curvature(long_fit.frames, v_ego)
+
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
-                                     lane_change, fit_accel, fit_slowdown)
+                                     lane_change, fit_accel, fit_slowdown, fit_curvature)
       prev_action = action
       modelv2_send.modelV2.action = action
 
