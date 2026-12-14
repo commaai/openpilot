@@ -95,7 +95,7 @@ def train(features, targets, strength):
   return {'center': center, 'scale': scale, 'weights': weights[:-1], 'bias': weights[-1]}
 
 
-def inject_replays(directory, features, data):
+def inject_replays(directory, features, data, extra=None, extra_transform=None):
   """Replace complete feature histories at matched times. Never duplicate the corresponding human labels."""
   captured = data['captured']
   source = np.zeros(len(features), dtype=int)
@@ -121,6 +121,8 @@ def inject_replays(directory, features, data):
       selected = stable & (commands != 0) & data['usable'][indices]
       rows = indices[selected]
       features[rows] = history(replay['changed'].astype(np.float32))[selected]
+      if extra is not None:
+        extra[rows] = extra_transform(replay['changed'].astype(np.float32))[selected]
       source[rows] = commands[selected]
       injected_action[rows] = replay['changed'][selected, 0]
       print(path.name, 'paired MAE', round(float(error.mean()), 3), 'accepted', len(rows))

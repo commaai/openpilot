@@ -17,7 +17,7 @@ def clean_window(stream, bad, times, before, after, max_gap):
   return covered & (invalid[end.clip(max=len(clock)-1) + 1] == invalid[start.clip(min=0)])
 
 
-def load(directory):
+def load(directory, signal=None):
   paths = sorted(Path(directory).glob('[0-9][0-9][0-9][0-9].npz'))
   if [int(p.stem) for p in paths] != list(range(len(paths))):
     raise ValueError("Missing segments")
@@ -54,11 +54,28 @@ def load(directory):
   print('frames total / manual / usable / aligned', len(times), manual.sum(), usable.sum(), aligned.sum(),
         'heading correlation', np.corrcoef(actual[usable], model[usable, 4])[0, 1])
   horizons = np.array([delay, 0.35, 0.55, 1.0])
+  shared = {
+    "time": times - car[0, 0], "action": inputs[:, 0], "actual_yaw": actual, "captured": captured,
+    "lead": model[:, 5], "distance": model[:, 6], "horizons": horizons,
+  }
+  if signal is not None:
+    clock, velocity, acceleration = signal
+    usable &= (times >= clock[0]) & (times + horizons.max() <= clock[-1])
+    aligned &= usable
+    return inputs, {
+      **shared, "clock": times, "segment": np.repeat(np.arange(len(paths)), [len(group) for group in streams["model"]]),
+      "targets": np.interp(times[:, None] + horizons, clock, acceleration), "speed": np.interp(times + delay, clock, velocity),
+      "ego_speed": np.interp(times, clock, velocity), "logged_speed": np.interp(times, car[:, 0], car[:, 2]),
+      "present": np.interp(times, clock, acceleration),
+      "aligned": aligned, "usable": usable,
+    }
+  if not np.isfinite(car[:, 1]).all():
+    raise ValueError('Missing legacy targets. Use train_wheel.py with the wheel archive.')
   targets = np.interp(times[:, None] + horizons, car[:, 0], car[:, 1])
   speed = np.interp(times + delay, car[:, 0], car[:, 2])
   present = car[car[:, 0].searchsorted(times, side='right') - 1, 1]
   return inputs, {
-    "time": times - car[0, 0], "targets": targets, "speed": speed, "ego_speed": np.interp(times, car[:, 0], car[:, 2]),
-    "present": present, "action": inputs[:, 0],
-    "aligned": aligned, "usable": usable, "actual_yaw": actual, "captured": captured, "lead": model[:, 5], "distance": model[:, 6], "horizons": horizons,
+    **shared, "targets": targets, "speed": speed, "ego_speed": np.interp(times, car[:, 0], car[:, 2]),
+    "present": present,
+    "aligned": aligned, "usable": usable,
   }

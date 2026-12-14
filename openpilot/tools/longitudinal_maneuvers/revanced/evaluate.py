@@ -35,7 +35,7 @@ def events(data):
     if valid(start, end) and end-start > 60:
       yield 'stationary', start+10, end-10
 
-  # Smooth the label only for detecting events. Scores use unmodified aEgo.
+  # Smooth the label only for detecting events. Scores use the original target.
   accel = np.convolve(target, np.ones(7)/7, mode='same')
   for direction, name in [(-1, 'brake onset'), (1, 'gas onset')]:
     for start, _ in blocks(direction * accel > 0.4, 0.5):
@@ -64,7 +64,8 @@ def report(data, signals):
   print('m/s²', *signals)
   for name, metric in [('mean', np.mean), ('median', np.median), ('p95', lambda x, axis: np.quantile(x, 0.95, axis=axis))]:
     print(name, metric(errors[aligned], axis=0).round(3))
-  print('fraction beyond acceleration bounds', np.mean(data['raw'][aligned, 0] != data['predictions'][aligned, 0]))
+  if 'raw' in data:
+    print('fraction beyond acceleration bounds', np.mean(data['raw'][aligned, 0] != data['predictions'][aligned, 0]))
   print('per-horizon mean absolute error', np.mean(abs(data['predictions'][aligned] - data['targets'][aligned]), axis=0))
   for fold in np.unique(data['folds'][aligned]):
     print('fold', fold, errors[data['folds'] == fold].mean(axis=0).round(3))

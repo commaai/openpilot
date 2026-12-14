@@ -38,7 +38,7 @@ def features(model):
 
 
 def extract(job):
-  path, url = job
+  path, url, wheel_labels = job
   streams = {key: [] for key in ('car', 'state', 'control', 'motion', 'model', 'inputs')}
   delay = np.nan
   commit = ''
@@ -51,7 +51,7 @@ def extract(job):
       delay = event.carParams.longitudinalActuatorDelay
     elif kind == 'carState':
       car = event.carState
-      streams['car'].append([timestamp, car.aEgo, car.vEgo, car.leftBlinker or car.rightBlinker,
+      streams['car'].append([timestamp, np.nan if wheel_labels else car.aEgo, car.vEgo, car.leftBlinker or car.rightBlinker,
                              event.valid and car.gearShifter == 'drive', car.steeringAngleDeg])
     elif kind == 'selfdriveState':
       state = event.selfdriveState
@@ -77,9 +77,9 @@ def extract(job):
   print(path.stem, arrays['inputs'].shape, flush=True)
 
 
-def download(route, directory):
+def download(route, directory, wheel_labels=False):
   paths = Route(route).log_paths()
-  jobs = [(directory / f'{index:04d}.npz', url) for index, url in enumerate(paths) if url]
+  jobs = [(directory / f'{index:04d}.npz', url, wheel_labels) for index, url in enumerate(paths) if url]
   pending = [job for job in jobs if not job[0].exists()]
   print(f'{len(jobs)}/{len(paths)} full logs, {len(pending)} new', flush=True)
   with concurrent.futures.ProcessPoolExecutor(4) as pool:
@@ -93,11 +93,12 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser()
   parser.add_argument('route')
   parser.add_argument('directory', type=pathlib.Path)
+  parser.add_argument('--wheel-labels', action='store_true', help='Skip legacy acceleration extraction')
   parser.add_argument('--polls', type=int, default=1)
   args = parser.parse_args()
   args.directory.mkdir(parents=True, exist_ok=True)
   for attempt in range(args.polls):
     if attempt:
       time.sleep(45)
-    if download(args.route, args.directory):
+    if download(args.route, args.directory, args.wheel_labels):
       break
