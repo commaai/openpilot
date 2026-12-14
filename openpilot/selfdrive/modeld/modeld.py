@@ -95,7 +95,9 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                                                   lane_probs[1], lane_probs[2])
   desired_curvature += lane_offset.update(lane_center)
   stop = should_stop(v_ego, desired_accel)
-  desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
+  # Keep plan-long's filter on fallback. The fit already targets the near-term wheel response.
+  if fit_accel is None:
+    desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   if v_ego > MIN_LAT_CONTROL_SPEED:
     desired_curvature = smooth_value(desired_curvature, prev_action.desiredCurvature, LAT_SMOOTH_SECONDS)
   else:
@@ -504,10 +506,13 @@ def main(demo=False):
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
       modelv2_send.modelV2.big = model.chestnut
 
-      # the fit only knows the small model, and it needs frames without gaps
-      if model.chestnut or vipc_dropped_frames > 0:
+      # Never pair a new plan with a stale action. LongFit checks camera continuity.
+      if not modelv2_send.valid or 'action' not in model_output or model.chestnut:
         long_fit.reset()
-      fit_accel = None if model.chestnut else long_fit.update(modelv2_send.modelV2)
+        prev_fit_action = log.ModelDataV2.Action()
+        fit_accel = None
+      else:
+        fit_accel = long_fit.update(modelv2_send.modelV2)
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,

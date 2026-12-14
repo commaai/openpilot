@@ -2,7 +2,13 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.tools.longitudinal_maneuvers.revanced.live import HEAD, LongFit
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.modeld import get_action_from_model, get_fit_input_action
+from openpilot.tools.longitudinal_maneuvers.revanced.baseline import SMOOTH_SECONDS
+from openpilot.tools.longitudinal_maneuvers.revanced.live import HEAD, INPUT_WIDTH, MAX_FRAME_GAP_NS, LongFit
 from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import WARMUP, features, predict_log, splits, tree_features
 
 
@@ -38,11 +44,14 @@ def test_whole_segment_isolation():
   np.testing.assert_array_equal(counts, eligible.astype(int))
 
 
-def test_live_matches_offline():
+@pytest.fixture
+def models():
   random = np.random.default_rng(3)
-  models = []
-  for _ in range(WARMUP + 10):
+  frames = []
+  for i in range(2 * (WARMUP + 1) + 1):
     model = log.ModelDataV2.new_message()
+    model.frameId = i
+    model.timestampEof = round((i + 1) * DT_MDL * 1e9)
     for name in ('position', 'velocity', 'acceleration', 'orientation', 'orientationRate'):
       for axis in ('x', 'y', 'z', 'xStd', 'yStd', 'zStd')[:6 if name == 'position' else 3]:
         setattr(getattr(model, name), axis, random.standard_normal(33).tolist())
@@ -61,12 +70,92 @@ def test_live_matches_offline():
                  'brake4MetersPerSecondSquaredProbs', 'brake5MetersPerSecondSquaredProbs'):
       setattr(predictions, name, [0.1] * 5)
     predictions.gasPressProbs = predictions.brakePressProbs = [0.1] * 6
-    models.append(model)
-  assert len(features(models[0])) == 1234
+    frames.append(model)
+  return frames
+
+
+def test_live_matches_offline(models):
+  assert len(features(models[0])) == INPUT_WIDTH
   fit = LongFit()
   live = [fit.update(model) for model in models]
   assert live[:WARMUP] == [None] * WARMUP
   offline = predict_log(np.array([features(model) for model in models], dtype=np.float32))
-  np.testing.assert_allclose(live[WARMUP:], offline[WARMUP:, HEAD], atol=1e-5)
+  np.testing.assert_allclose(live[WARMUP:], offline[WARMUP:, 0], atol=1e-5)
   fit.reset()
   assert fit.update(models[0]) is None
+
+
+def model_outputs(speed, action_accel):
+  plan = np.zeros((1, ModelConstants.IDX_N, Plan.ORIENTATION_RATE.stop))
+  plan[0, :, Plan.VELOCITY.start] = speed
+  plan[0, :, Plan.POSITION.start] = speed * np.asarray(ModelConstants.T_IDXS)
+  return {'plan': plan, 'plan_stds': np.zeros_like(plan), 'action': np.array([[0., action_accel]]),
+          'lane_lines': np.zeros((1, ModelConstants.NUM_LANE_LINES, ModelConstants.IDX_N, 2)),
+          'lane_lines_prob': np.zeros((1, 2 * ModelConstants.NUM_LANE_LINES))}
+
+
+def model_action(output, previous, speed, fit):
+  return get_action_from_model(output, previous, .2, .525, speed, FirstOrderFilter(0., 3., DT_MDL),
+                               FirstOrderFilter(0., .5, DT_MDL), False, fit)
+
+
+@pytest.mark.parametrize('accel', [-3.5, 0., 2.])
+def test_only_fit_output_skips_smoothing(accel):
+  previous = log.ModelDataV2.Action(desiredAcceleration=1.)
+  output = model_outputs(10., 0.)
+  assert model_action(output, previous, 10., accel).desiredAcceleration == pytest.approx(accel)
+  filtered = smooth_value(0., 1., SMOOTH_SECONDS)
+  assert model_action(output, previous, 10., None).desiredAcceleration == pytest.approx(filtered)
+  assert get_fit_input_action(output, previous, 10.).desiredAcceleration == pytest.approx(filtered)
+
+
+def test_fit_respects_plan_slowdown_and_stop():
+  previous = log.ModelDataV2.Action()
+  output = model_outputs(10., 0.)
+  output['plan'][0, :, Plan.POSITION.start] *= .8
+  assert model_action(output, previous, 10., 1.).desiredAcceleration < 0.
+  stopped = model_action(model_outputs(0., 0.), previous, 0., 1.)
+  assert stopped.shouldStop and stopped.desiredAcceleration <= 0.
+  braking = model_action(model_outputs(0., 1.), previous, 0., -.5)
+  assert braking.shouldStop and braking.desiredAcceleration == pytest.approx(-.5)
+
+
+@pytest.mark.parametrize('field,offset', [('frameId', 0), ('frameId', -1), ('frameId', 2),
+                                         ('timestampEof', 0), ('timestampEof', -1), ('timestampEof', MAX_FRAME_GAP_NS)])
+def test_live_restarts_history_on_discontinuity(models, field, offset):
+  fit = LongFit()
+  for model in models[:WARMUP + 1]:
+    accel = fit.update(model)
+  assert accel is not None
+  change = getattr(models[WARMUP], field) + offset - getattr(models[WARMUP + 1], field)
+  following = models[WARMUP + 1:]
+  for model in following:
+    setattr(model, field, getattr(model, field) + change)
+  results = [fit.update(model) for model in following]
+  assert results[:WARMUP] == [None] * WARMUP
+  assert np.isfinite(results[WARMUP])
+
+
+@pytest.mark.parametrize('fault', ['big', 'missing_timestamp', 'short_vector', 'nan_input', 'nan_prediction'])
+def test_live_rejects_bad_frame_and_recovers(models, fault):
+  fit = LongFit()
+  for model in models[:WARMUP + 1]:
+    accel = fit.update(model)
+  assert accel is not None
+  bad = models[WARMUP + 1]
+  coeff = fit.params['coeff'][0, HEAD]
+  if fault == 'big':
+    bad.big = True
+  elif fault == 'missing_timestamp':
+    bad.timestampEof = 0
+  elif fault == 'short_vector':
+    bad.laneLineStds = []
+  elif fault == 'nan_input':
+    bad.action.desiredAcceleration = float('nan')
+  elif fault == 'nan_prediction':
+    fit.params['coeff'][0, HEAD] = np.nan
+  assert fit.update(bad) is None
+  fit.params['coeff'][0, HEAD] = coeff
+  results = [fit.update(model) for model in models[WARMUP + 2:]]
+  assert results[:WARMUP] == [None] * WARMUP
+  assert np.isfinite(results[WARMUP])

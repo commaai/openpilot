@@ -1,6 +1,10 @@
 # Model Y longitudinal imitation experiment
 
-On this testing branch the wheel-supervised fit controls gas and brakes by default when the small model runs. `live.py` runs it in modeld on the 550 ms output, which covers the actuator delay plus the smoothing in modeld. Plan-long still slows down early for what the plan shows ahead, and it must agree before the car pulls away from a stop. Plan-long drives for the first second, after dropped frames and with the big model. There is no lead MPC in the command, it only runs for FCW. Cruise speed and the curve limiter still apply.
+On this experimental branch the wheel-supervised fit controls gas and brakes by default with the small model. `live.py` selects the 150 ms forecast after model publication. That horizon comes from the training route's configured actuator delay. The fit receives the same filtered action and model timing used for training. Modeld skips the final 300 ms acceleration filter while the fit is active.
+
+Plan-long still slows down early for what the plan shows ahead, and it must agree before the car pulls away from a stop. The filtered plan-long path handles the big model, missing actions and warm-up. The fit needs 23 consecutive usable frames. A frame ID discontinuity, invalid timestamp or capture gap of at least 85 ms restarts the history. A malformed feature width or nonfinite feature or prediction clears the history. Cruise speed and the curve limiter still apply. Lead MPC runs for FCW and does not constrain acceleration.
+
+This is an experiment for evaluation. The recorded drive used a different controller. Replaying its observations cannot establish how the fit responds when its own commands change the gap. The following-distance simulations exercise an independent lead response with synthetic acceleration requests and currently fail on this branch.
 
 The rest of this page describes the offline fit and a read-only observer for the small driving model. The prediction goes directly to the review tool or stdout, with only the platform acceleration bounds of −3.5 and +2.0 m/s². No lead MPC, cruise, curve limiter, boost, jerk limiter or output filter alters the test signal. The observer has no publisher.
 
