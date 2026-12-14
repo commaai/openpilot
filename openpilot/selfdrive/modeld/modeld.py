@@ -45,18 +45,21 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+from openpilot.tools.longitudinal_maneuvers.revanced.live import LongFit
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
 LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
+FIT_PULL_AWAY_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float,
-                          plan_offset: FirstOrderFilter, lane_offset: FirstOrderFilter, lane_change: bool) -> log.ModelDataV2.Action:
+                          plan_offset: FirstOrderFilter, lane_offset: FirstOrderFilter, lane_change: bool,
+                          fit_accel: float | None) -> log.ModelDataV2.Action:
   plan, plan_stds = model_output['plan'][0], model_output['plan_stds'][0]
   action_accel = model_output['action'][0,1] if 'action' in model_output else None
   a_plan = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0], plan[:,Plan.ACCELERATION][:,0], ModelConstants.T_IDXS, action_t=long_action_t)
@@ -64,14 +67,19 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
     # the plan is off-policy, so it drifts above the speed the road needs. keep its changes, but the action's level
     a_plan -= plan_offset.update(a_plan - action_accel)
   # long uses the whole plan to slow down early, also for models with an action
-  desired_accel = get_accel_from_plan_horizon(a_plan,
-                                              plan[:,Plan.VELOCITY][:,0],
-                                              plan[:,Plan.ACCELERATION][:,0],
-                                              plan[:,Plan.POSITION][:,0],
-                                              plan[:,Plan.POSITION][:,1],
-                                              plan_stds[:,Plan.POSITION][:,0],
-                                              np.array(ModelConstants.T_IDXS),
-                                              long_action_t)
+  horizon = (plan[:,Plan.VELOCITY][:,0],
+             plan[:,Plan.ACCELERATION][:,0],
+             plan[:,Plan.POSITION][:,0],
+             plan[:,Plan.POSITION][:,1],
+             plan_stds[:,Plan.POSITION][:,0],
+             np.array(ModelConstants.T_IDXS),
+             long_action_t)
+  desired_accel = get_accel_from_plan_horizon(a_plan, *horizon)
+  if fit_accel is not None:
+    # the fit to human driving replaces the near-term accel. without it (big model, dropped frames) plan long drives
+    a_fit = get_accel_from_plan_horizon(fit_accel, *horizon)
+    # the fit sometimes wants to go too early while stopped, so the plan must agree to pull away
+    desired_accel = min(a_fit, desired_accel) if v_ego < FIT_PULL_AWAY_SPEED else a_fit
   if 'action' not in model_output:
     desired_curvature = get_curvature_from_plan(plan[:,Plan.T_FROM_CURRENT_EULER][:,2],
                                                 plan[:,Plan.ORIENTATION_RATE][:,2],
@@ -97,6 +105,15 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                 desiredAcceleration=float(desired_accel),
                                 shouldStop=bool(stop),
                                 actionAcceleration=float(action_accel if action_accel is not None else float('nan')))
+
+
+def get_fit_input_action(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action, v_ego: float) -> log.ModelDataV2.Action:
+  # same action as on master, the fit was trained on logs from master
+  accel = model_output['action'][0,1]
+  curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2 if v_ego > MIN_LAT_CONTROL_SPEED else prev_action.desiredCurvature
+  return log.ModelDataV2.Action(desiredCurvature=float(curvature),
+                                desiredAcceleration=float(smooth_value(accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)),
+                                shouldStop=should_stop(v_ego, accel))
 
 
 class ChestnutGpuState:
@@ -366,6 +383,8 @@ def main(demo=False):
   # TODO Move smooth seconds to action function
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
+  prev_fit_action = log.ModelDataV2.Action()
+  long_fit = LongFit()
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
 
@@ -476,14 +495,25 @@ def main(demo=False):
 
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
-      lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
-                                     lane_change)
-      prev_action = action
-      fill_model_msg(modelv2_send, model_output, action,
+        prev_fit_action.desiredCurvature = sm['controlsState'].curvature
+      # fill the message with the action from master first, the fit reads its inputs from the message
+      if 'action' in model_output:
+        prev_fit_action = get_fit_input_action(model_output, prev_fit_action, v_ego)
+      fill_model_msg(modelv2_send, model_output, prev_fit_action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
       modelv2_send.modelV2.big = model.chestnut
+
+      # the fit only knows the small model, and it needs frames without gaps
+      if model.chestnut or vipc_dropped_frames > 0:
+        long_fit.reset()
+      fit_accel = None if model.chestnut else long_fit.update(modelv2_send.modelV2)
+
+      lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
+      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
+                                     lane_change, fit_accel)
+      prev_action = action
+      modelv2_send.modelV2.action = action
 
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]

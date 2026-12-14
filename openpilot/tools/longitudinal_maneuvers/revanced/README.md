@@ -1,10 +1,12 @@
 # Model Y longitudinal imitation experiment
 
-This is an offline fit and a read-only observer for the small driving model. The prediction goes directly to the review tool or stdout, with only the platform acceleration bounds of −3.5 and +2.0 m/s². No lead MPC, cruise, curve limiter, boost, jerk limiter or output filter alters the test signal. The branch's separate vehicle command path keeps lead MPC and runs plan-long without the old acceleration boost. The observer has no publisher.
+On this testing branch the wheel-supervised fit controls gas and brakes by default when the small model runs. `live.py` runs it in modeld on the 550 ms output, which covers the actuator delay plus the smoothing in modeld. Plan-long still slows down early for what the plan shows ahead, and it must agree before the car pulls away from a stop. Plan-long drives for the first second, after dropped frames and with the big model. There is no lead MPC in the command, it only runs for FCW. Cruise speed and the curve limiter still apply.
+
+The rest of this page describes the offline fit and a read-only observer for the small driving model. The prediction goes directly to the review tool or stdout, with only the platform acceleration bounds of −3.5 and +2.0 m/s². No lead MPC, cruise, curve limiter, boost, jerk limiter or output filter alters the test signal. The observer has no publisher.
 
 ## Wheel-supervised fit
 
-Use `wheel_fit.npz` from Git LFS for the current offline fit. It contains the numeric regression parameters and four exported tree ensembles. The older `weights.npz` belongs to the standalone observer. Neither file is loaded by the vehicle controller.
+Use `wheel_fit.npz` from Git LFS for the current offline fit. It contains the numeric regression parameters and four exported tree ensembles. The older `weights.npz` belongs to the standalone observer. modeld loads `wheel_fit.npz` to control the car.
 
 For offline inference, start from the repository root with the openpilot Python environment. Set `WORK` to a persistent, private directory and `ROUTE` to a route recorded with the original small model. Use a fresh directory for new data.
 

@@ -17,6 +17,32 @@ SPEED_SCALES = (0.2, 3., 12.)
 WARMUP = max(SPEED_LAGS) + WINDOW - 1
 
 
+def features(model):
+  # Retain every published trajectory and spread. Exclude timestamps, IDs and runtime diagnostics.
+  values = [model.action.desiredAcceleration, model.action.desiredCurvature, float(model.action.shouldStop)]
+  for trajectory in (model.position, model.velocity, model.acceleration, model.orientation, model.orientationRate):
+    for axis in ('x', 'y', 'z', 'xStd', 'yStd', 'zStd'):
+      values.extend(getattr(trajectory, axis))
+  for lead in model.leadsV3:
+    values.append(lead.prob)
+    for axis in ('x', 'y', 'v', 'a', 'xStd', 'yStd', 'vStd', 'aStd'):
+      values.extend(getattr(lead, axis))
+  for boundary in (*model.laneLines, *model.roadEdges):
+    values.extend(boundary.y)
+    values.extend(boundary.z)
+  values.extend(model.laneLineProbs)
+  values.extend(model.laneLineStds)
+  values.extend(model.roadEdgeStds)
+  meta = model.meta
+  values.extend([meta.engagedProb, float(meta.hardBrakePredicted)])
+  values.extend(meta.desireState)
+  values.extend(meta.desirePrediction)
+  for key, probabilities in sorted(meta.disengagePredictions.to_dict().items()):
+    if key != 't':
+      values.extend(probabilities)
+  return values
+
+
 def splits(clock, segments, eligible):
   # The reference drive used 15-minute blocks with the remaining tail in the last block.
   width = min(15, (int(segments.max()) + 1) // FOLDS)
