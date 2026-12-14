@@ -94,9 +94,10 @@ def model_outputs(speed, action_accel):
           'lane_lines_prob': np.zeros((1, 2 * ModelConstants.NUM_LANE_LINES))}
 
 
-def model_action(output, previous, speed, fit):
+def model_action(output, previous, speed, fit, slowdown=None):
+  slowdown = slowdown or FirstOrderFilter(0., .05, DT_MDL, initialized=False)
   return get_action_from_model(output, previous, .2, .525, speed, FirstOrderFilter(0., 3., DT_MDL),
-                               FirstOrderFilter(0., .5, DT_MDL), False, fit)
+                               FirstOrderFilter(0., .5, DT_MDL), False, fit, slowdown)
 
 
 @pytest.mark.parametrize('accel', [-3.5, 0., 2.])
@@ -107,6 +108,23 @@ def test_only_fit_output_skips_smoothing(accel):
   filtered = smooth_value(0., 1., SMOOTH_SECONDS)
   assert model_action(output, previous, 10., None).desiredAcceleration == pytest.approx(filtered)
   assert get_fit_input_action(output, previous, 10.).desiredAcceleration == pytest.approx(filtered)
+
+
+def test_slowdown_is_filtered_but_fit_is_not():
+  previous = log.ModelDataV2.Action()
+  clear, slow = model_outputs(10., 0.), model_outputs(10., 0.)
+  slow['plan'][0, :, Plan.POSITION.start] *= .8
+  slowdown = FirstOrderFilter(0., .05, DT_MDL, initialized=False)
+  full = model_action(slow, previous, 10., 1.).desiredAcceleration
+  assert full < 0.
+  assert model_action(clear, previous, 10., 1., slowdown).desiredAcceleration == pytest.approx(1.)
+  assert full < model_action(slow, previous, 10., 1., slowdown).desiredAcceleration < 1.
+  for _ in range(20):
+    action = model_action(slow, previous, 10., 1., slowdown)
+  assert action.desiredAcceleration == pytest.approx(full, abs=1e-3)
+  # plan long drives in between, so the next slow down starts at full strength
+  model_action(clear, previous, 10., None, slowdown)
+  assert model_action(slow, previous, 10., 1., slowdown).desiredAcceleration == pytest.approx(full)
 
 
 def test_fit_respects_plan_slowdown_and_stop():

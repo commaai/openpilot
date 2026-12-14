@@ -59,7 +59,7 @@ BIG_MODEL_TIMEOUT = 60
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float,
                           plan_offset: FirstOrderFilter, lane_offset: FirstOrderFilter, lane_change: bool,
-                          fit_accel: float | None) -> log.ModelDataV2.Action:
+                          fit_accel: float | None, fit_slowdown: FirstOrderFilter) -> log.ModelDataV2.Action:
   plan, plan_stds = model_output['plan'][0], model_output['plan_stds'][0]
   action_accel = model_output['action'][0,1] if 'action' in model_output else None
   a_plan = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0], plan[:,Plan.ACCELERATION][:,0], ModelConstants.T_IDXS, action_t=long_action_t)
@@ -75,9 +75,12 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
              np.array(ModelConstants.T_IDXS),
              long_action_t)
   desired_accel = get_accel_from_plan_horizon(a_plan, *horizon)
-  if fit_accel is not None:
+  if fit_accel is None:
+    fit_slowdown.initialized = False
+  else:
     # the fit to human driving replaces the near-term accel. without it (big model, dropped frames) plan long drives
-    a_fit = get_accel_from_plan_horizon(fit_accel, *horizon)
+    # the early slow down can switch on and off between frames, so filter only that part
+    a_fit = fit_accel + fit_slowdown.update(get_accel_from_plan_horizon(fit_accel, *horizon) - fit_accel)
     # the fit sometimes wants to go too early while stopped, so the plan must agree to pull away
     desired_accel = min(a_fit, desired_accel) if v_ego < FIT_PULL_AWAY_SPEED else a_fit
   if 'action' not in model_output:
@@ -388,6 +391,7 @@ def main(demo=False):
   prev_fit_action = log.ModelDataV2.Action()
   long_fit = LongFit()
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
+  fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
 
   DH = DesireHelper()
@@ -516,7 +520,7 @@ def main(demo=False):
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
-                                     lane_change, fit_accel)
+                                     lane_change, fit_accel, fit_slowdown)
       prev_action = action
       modelv2_send.modelV2.action = action
 
