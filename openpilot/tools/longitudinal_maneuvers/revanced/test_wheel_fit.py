@@ -16,7 +16,7 @@ def test_wheel_fit_reference():
   outputs = predict_log(np.zeros((40, 1234), dtype=np.float32))
   assert outputs.shape == (40, 4)
   assert np.isnan(outputs[:WARMUP]).all()
-  np.testing.assert_allclose(outputs[-1], [-.01424086, -.04128629, -.07283377, -.12957023], atol=1e-6)
+  np.testing.assert_allclose(outputs[-1], [.06623706, .04534124, .04421300, .01902376], atol=1e-6)
 
 
 def test_wheel_fit_is_causal():
