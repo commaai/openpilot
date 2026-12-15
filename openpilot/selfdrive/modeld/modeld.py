@@ -449,6 +449,7 @@ def main(demo=False):
       cloudlog.exception("big model failed, fall back to small")
       params.put_bool("ChestnutActive", False)
       model = small_model
+      action_offset.x = 0.0
       assert model is not None
       if chestnut_state is not None:
         chestnut_state.big = False
