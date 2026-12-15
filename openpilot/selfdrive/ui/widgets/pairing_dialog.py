@@ -1,10 +1,8 @@
 import raylib_nb as rl
 import time
 
-from openpilot.common.api import Api
 from openpilot.common.qrcode import make_texture
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -21,26 +19,16 @@ class PairingDialog(Widget):
 
   def __init__(self):
     super().__init__()
-    self.params = Params()
     self.qr_texture: rl.Texture | None = None
     self.last_qr_generation = float('-inf')
     self._close_btn = IconButton(gui_app.texture("icons/close.png", 80, 80))
     self._close_btn.set_click_callback(gui_app.pop_widget)
 
-  def _get_pairing_url(self) -> str:
-    try:
-      dongle_id = self.params.get("DongleId") or ""
-      token = Api(dongle_id).get_token({'pair': True})
-    except Exception:
-      cloudlog.exception("Failed to get pairing token")
-      token = ""
-    return f"https://connect.comma.ai/?pair={token}"
-
   def _generate_qr_code(self) -> None:
     try:
       if self.qr_texture and self.qr_texture.id != 0:
         rl.unload_texture(self.qr_texture)
-      self.qr_texture = make_texture(self._get_pairing_url())
+      self.qr_texture = make_texture(ui_state.prime_state.get_pairing_url())
     except Exception:
       cloudlog.exception("QR code generation failed")
       self.qr_texture = None

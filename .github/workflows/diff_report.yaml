@@ -13,7 +13,18 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SHA: ${{ github.event.pull_request.head.sha }}
     steps:
+    - uses: actions/checkout@v7
+      with:
+        path: openpilot-base
+        sparse-checkout: openpilot/tools/lib/pr_comment.py
+        sparse-checkout-cone-mode: false
+    - name: Mark the checks as running on this commit
+      continue-on-error: true
+      run: python3 openpilot-base/openpilot/tools/lib/pr_comment.py --pr ${{ github.event.number }}
     - name: Wait for process replay
       id: wait
       continue-on-error: true
@@ -27,8 +38,6 @@ jobs:
     - name: Get tests run ID
       if: steps.wait.outcome == 'success'
       id: tests-run
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         run_id=$(gh api \
           "repos/${{ github.repository }}/actions/workflows/tests.yaml/runs?event=pull_request&head_sha=${{ github.event.pull_request.head.sha }}&per_page=1" \
@@ -49,10 +58,11 @@ jobs:
         name: diff_report_${{ github.event.number }}
         path: .
     - name: Comment on PR
-      if: steps.wait.outcome == 'success' && hashFiles('diff_report.txt') != ''
-      uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b
-      with:
-        file-path: diff_report.txt
-        comment-tag: diff_report
-        pr-number: ${{ github.event.number }}
-        github-token: ${{ secrets.GITHUB_TOKEN }}
+      if: steps.wait.outcome == 'success'
+      run: |
+        if [ -f diff_report.json ]; then
+          jq --arg sha "$SHA" '.sha = $sha' diff_report.json > section.json
+        else
+          jq -n --arg sha "$SHA" '{key: "process_replay", title: "Process replay", status: "error", summary: "no report, see the process replay logs", $sha}' > section.json
+        fi
+        python3 openpilot-base/openpilot/tools/lib/pr_comment.py --pr ${{ github.event.number }} section.json

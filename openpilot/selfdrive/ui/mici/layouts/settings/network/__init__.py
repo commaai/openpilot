@@ -99,7 +99,7 @@ class WifiNetworkButton(BigButton):
   def _draw_content(self, btn_y: float):
     super()._draw_content(btn_y)
     # Render lock icon at lower right of wifi icon if secured
-    if self._draw_lock:
+    if self._draw_lock and self._txt_icon is not None:
       icon_x = self._rect.x + self._rect.width - 30 - self._txt_icon.width
       icon_y = btn_y + 30
       lock_x = icon_x + self._txt_icon.width - self._lock_txt.width + 7

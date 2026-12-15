@@ -112,6 +112,9 @@ class HardwareBase(ABC):
   def get_network_metered(self, network_type) -> bool:
     return network_type not in (NetworkType.none, NetworkType.wifi, NetworkType.ethernet)
 
+  def get_voltage(self):
+    return 0
+
   def get_current_power_draw(self):
     return 0
 

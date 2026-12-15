@@ -75,7 +75,7 @@ if __name__ == '__main__':
       execute_and_process_notifications(lpa, lambda: lpa.delete_profile(iccid))
     else:
       print('cancelled')
-      exit(0)
+      sys.exit(0)
   elif args.cmd == 'download':
     execute_and_process_notifications(lpa, lambda: lpa.download_profile(args.qr, args.name))
   elif args.cmd == 'nickname':

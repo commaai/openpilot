@@ -50,7 +50,7 @@ def decompress_stream(data: bytes):
 
 
 class CachedEventReader:
-  __slots__ = ('_evt', '_enum')
+  __slots__ = ('_enum', '_evt')
 
   def __init__(self, evt: capnp._DynamicStructReader, _enum: str | None = None):
     """All capnp attribute accesses are expensive, and which() is often called multiple times"""
@@ -184,7 +184,7 @@ def auto_source(identifier: str, sources: list[Source], default_mode: ReadMode) 
           raise FileNotFoundError(f"Did not find {fn} for seg idxs {needed_seg_idxs} of {sr.route_name}")
 
       except Exception as e:
-        exceptions[source.__name__] = e
+        exceptions[getattr(source, '__name__', repr(source))] = e
 
     if fn == try_fns[0]:
       missing_logs = len(needed_seg_idxs)

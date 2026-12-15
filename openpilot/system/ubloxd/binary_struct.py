@@ -176,16 +176,6 @@ class BinaryStruct:
     fields = list(getattr(cls, '__annotations__', {}).items())
     cls.__binary_fields__ = fields
 
-    @classmethod
-    def _read(inner_cls, reader: BinaryReader):
-      obj = inner_cls.__new__(inner_cls)
-      for name, spec in inner_cls.__binary_fields__:
-        value = _parse_field(spec, reader, obj)
-        setattr(obj, name, value)
-      return obj
-
-    cls._read = _read  # ty: ignore[invalid-assignment]  # installed dynamically for each subclass
-
   @classmethod
   def from_bytes(cls: type[T], data: bytes) -> T:
     """Parse struct from bytes."""
@@ -194,8 +184,11 @@ class BinaryStruct:
 
   @classmethod
   def _read(cls: type[T], reader: BinaryReader) -> T:
-    """Override in subclasses to implement parsing."""
-    raise NotImplementedError
+    obj = cls.__new__(cls)
+    for name, spec in cls.__binary_fields__:
+      value = _parse_field(spec, reader, obj)
+      setattr(obj, name, value)
+    return obj
 
 
 def _resolve_path(obj: Any, path: str) -> Any:

@@ -133,6 +133,7 @@ def main():
 
     if complete_cnt > 0:
       complete_cnt -= 1
+      assert maneuver is not None
       alert_msg.alertDebug.alertText1 = 'Completed'
       alert_msg.alertDebug.alertText2 = maneuver.description
     elif maneuver is not None:
@@ -193,6 +194,7 @@ def main():
 
     plan_send.valid = maneuver is not None and maneuver.active and complete_cnt == 0
     if plan_send.valid:
+      assert maneuver is not None
       plan_send.lateralManeuverPlan.desiredCurvature = maneuver._baseline_curvature + accel / max(v_ego, MIN_SPEED) ** 2
     pm.send('lateralManeuverPlan', plan_send)
 

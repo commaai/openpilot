@@ -56,14 +56,14 @@ class TestAthenadPing(OpenpilotTestCase):
       self.athenad.join()
 
   def assertTimeout(self, reconnect_time: float, subtests, mocker) -> None:
+    # each connection attempt is a forked session process
+    mock_fork = mocker.patch.object(athenad, "fork", wraps=athenad.fork)
+    def sessions() -> int:
+      return sum(call.args[0] is athenad.run_session for call in mock_fork.call_args_list)
+
     self.athenad.start()
-
-    mock_create_connection = mocker.patch('openpilot.system.athena.athenad.create_connection',
-                                          new_callable=lambda: mocker.MagicMock(wraps=athenad.create_connection))
-
     time.sleep(1)
-    mock_create_connection.assert_called_once()
-    mock_create_connection.reset_mock()
+    assert sessions() == 1
 
     # check normal behavior, server pings on connection
     with subtests.test("Wi-Fi: receives ping"), Timeout(70, "no ping received"):
@@ -71,7 +71,7 @@ class TestAthenadPing(OpenpilotTestCase):
         time.sleep(0.1)
       print("ping received")
 
-    mock_create_connection.assert_not_called()
+    assert sessions() == 1
 
     # websocket should attempt reconnect after short time
     with subtests.test("LTE: attempt reconnect"):
@@ -79,7 +79,7 @@ class TestAthenadPing(OpenpilotTestCase):
       print("waiting for reconnect attempt")
       start_time = time.monotonic()
       with Timeout(reconnect_time, "no reconnect attempt"):
-        while not mock_create_connection.called:
+        while sessions() == 1:
           time.sleep(0.1)
         print(f"reconnect attempt after {time.monotonic() - start_time:.2f}s")
 

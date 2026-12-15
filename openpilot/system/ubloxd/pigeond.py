@@ -99,7 +99,6 @@ class TTYPigeon:
     while True:
       dat += self.receive()
       if ack in dat:
-        cloudlog.debug("Received ACK from ublox")
         return True
       elif nack in dat:
         cloudlog.error("Received NACK from ublox")

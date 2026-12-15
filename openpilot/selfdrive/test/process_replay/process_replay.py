@@ -25,6 +25,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.timeout import Timeout
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.selfdrive.test.process_replay.vision_meta import meta_from_camera_state, available_streams
 from openpilot.selfdrive.test.process_replay.capture import ProcessOutputCapture
 from openpilot.tools.lib.logreader import LogIterable
@@ -165,6 +166,7 @@ class ProcessContainer:
     return self.cfg.subs
 
   def _clean_env(self):
+    assert self.environ_config is not None
     for k in self.environ_config.keys():
       if k in os.environ:
         del os.environ[k]
@@ -214,7 +216,8 @@ class ProcessContainer:
 
   def _start_process(self):
     if self.capture is not None:
-      self.process.launcher = LauncherWithCapture(self.capture, self.process.launcher)  # ty: ignore[invalid-assignment]  # intentional wrapper
+      assert isinstance(self.process, NativeProcess | PythonProcess)
+      self.process.launcher = LauncherWithCapture(self.capture, self.process.launcher)
     self.process.start()
 
   def start(
@@ -253,6 +256,7 @@ class ProcessContainer:
     with self.prefix:
       self.process.signal(signal.SIGKILL)
       self.process.stop()
+      assert self.rc is not None
       self.rc.close_context()
       self.prefix.clean_dirs()
       self._clean_env()
@@ -357,7 +361,7 @@ def get_car_params_callback(rc, pm, msgs, fingerprint):
     can_msgs = ([CanData(can.address, can.dat, can.src) for can in m.can] for m in msgs if m.which() == "can")
     cached_params_raw = params.get("CarParamsCache")
     assert next(can_msgs, None), "CAN messages are required for fingerprinting"
-    assert os.environ.get("SKIP_FW_QUERY", False) or cached_params_raw is not None, \
+    assert os.environ.get("SKIP_FW_QUERY") or cached_params_raw is not None, \
             "CarParamsCache is required for fingerprinting. Make sure to keep carParams msgs in the logs."
 
     def can_recv(wait_for_one: bool = False) -> list[list[CanData]]:

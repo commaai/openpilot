@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys
 import os
 import subprocess
 
@@ -61,7 +62,7 @@ def build() -> None:
     if not os.getenv("CI"):
       with TextWindow("openpilot failed to build\n \n" + error_s) as t:
         t.wait_for_exit()
-    exit(1)
+    sys.exit(1)
 
 if __name__ == "__main__":
   build()

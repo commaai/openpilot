@@ -4,6 +4,7 @@ import inspect
 import os
 import subprocess
 import unittest
+from collections.abc import Callable
 from unittest import mock
 
 from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
@@ -26,6 +27,7 @@ class OpenpilotTestCase(unittest.TestCase):
 
   COMMA_HARDWARE_TEST = False
   SHARED_DOWNLOAD_CACHE = False
+  openpilot_setup_method: Callable[[], None]  # a subclass's setup_method, moved here by __init_subclass__
 
   def __init_subclass__(cls, **kwargs):
     super().__init_subclass__(**kwargs)

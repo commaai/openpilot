@@ -27,7 +27,7 @@ class TestCommaCarSegments(OpenpilotTestCase):
 
     url = get_url(sr.route_name, sr.slice)
 
-    resp = requests.get(url)
+    resp = requests.get(url, timeout=30)
     assert resp.status_code == 200
 
     lr = LogReader(url)

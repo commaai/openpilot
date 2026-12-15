@@ -111,7 +111,10 @@ class ManagerProcess(ABC):
       return
 
     cloudlog.info(f"sending signal {sig} to {self.name}")
-    os.kill(self.proc.pid, sig)
+    if os.getpgid(self.proc.pid) == self.proc.pid:
+      os.killpg(self.proc.pid, sig)
+    else:
+      os.kill(self.proc.pid, sig)
 
   def get_process_state_msg(self):
     state = log.ManagerState.ProcessState.new_message()
@@ -125,6 +128,8 @@ class ManagerProcess(ABC):
 
 
 class NativeProcess(ManagerProcess):
+  launcher: Callable[..., None]
+
   def __init__(self, name, cwd, cmdline, should_run, enabled=True):
     self.name = name
     self.cwd = cwd
@@ -149,6 +154,8 @@ class NativeProcess(ManagerProcess):
 
 
 class PythonProcess(ManagerProcess):
+  launcher: Callable[..., None]
+
   def __init__(self, name, module, should_run, enabled=True):
     self.name = name
     self.module = module
@@ -173,16 +180,13 @@ class PythonProcess(ManagerProcess):
 class DaemonProcess(ManagerProcess):
   """Python process that has to stay running across manager restart.
   This is used for athena so you don't lose SSH access when restarting manager."""
-  def __init__(self, name, module, param_name, enabled=True):
+  def __init__(self, name, module, param_name, should_run, enabled=True):
     self.name = name
     self.module = module
     self.param_name = param_name
     self.enabled = enabled
     self.params = None
-
-  @staticmethod
-  def should_run(started, params, CP):
-    return True
+    self.should_run = should_run
 
   def start(self) -> None:
     if self.params is None:
@@ -205,7 +209,7 @@ class DaemonProcess(ManagerProcess):
                                stdin=open('/dev/null'),
                                stdout=open('/dev/null', 'w'),
                                stderr=open('/dev/null', 'w'),
-                               preexec_fn=os.setpgrp)
+                               process_group=0)
 
     self.params.put(self.param_name, proc.pid, block=True)
 

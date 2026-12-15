@@ -1,6 +1,7 @@
 import os
 import random
 from pathlib import Path
+from unittest import mock
 
 
 from openpilot.common.test import OpenpilotTestCase
@@ -64,10 +65,10 @@ class UploaderTestCase(OpenpilotTestCase):
   seg_dir: str
 
   def set_ignore(self):
-    uploader.Api = MockApiIgnore  # ty: ignore[invalid-assignment]  # test double
+    self.enterContext(mock.patch.object(uploader, "Api", MockApiIgnore))
 
   def setup_method(self):
-    uploader.Api = MockApi  # ty: ignore[invalid-assignment]  # test double
+    self.enterContext(mock.patch.object(uploader, "Api", MockApi))
     uploader.fake_upload = True
     uploader.force_wifi = True
     uploader.allow_sleep = False

@@ -102,7 +102,7 @@ class RouteEngine:
       lang = lang.replace('main_', '')
 
     token = self.mapbox_token
-    if token is None:
+    if self.api is not None:
       token = self.api.get_token()
 
     params = {

@@ -1,8 +1,13 @@
+import json
 import os
 from collections import defaultdict
-from opendbc.car.tests.car_diff import format_diff, format_numeric_diffs, format_report
+from dataclasses import asdict
+from opendbc.car.tests.car_diff import format_diff, format_numeric_diffs
 from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs
 from openpilot.selfdrive.test.process_replay.process_replay import PROC_REPLAY_DIR
+from openpilot.tools.lib.pr_comment import Section
+
+MAX_BODY = 50000  # leaves room in the PR comment for the other checks
 
 
 class MsgWrap:
@@ -77,7 +82,27 @@ def diff_report(replay_diffs, segments) -> None:
       lines.extend(diff_format(fd, ref, new, field))
     changes.append((f"{plat} - {seg} [{proc}]", lines))
 
-  report = format_report("Process replay diff report", "Replays driving segments through this PR and compares the behavior to master.",
-                         changes, n_passed, [f"{plat} - {seg} [{proc}]: {err}" for plat, seg, proc, err in errors])
-  with open(os.path.join(PROC_REPLAY_DIR, "diff_report.txt"), "w") as f:
-    f.write(report)
+  errors = [f"{plat} - {seg} [{proc}]: {err}" for plat, seg, proc, err in errors]
+  lines = []
+  if errors:
+    lines += ["**Errors**", "```", *dict.fromkeys(errors), "```"]
+  if changes:
+    lines += ["Replays driving segments through this PR and compares the behavior to master. Review these changes carefully.", "", "```"]
+    size = sum(len(line) + 1 for line in lines)
+    for i, (name, change) in enumerate(changes):
+      size += len(name) + 2 + sum(len(line) + 1 for line in change)
+      if size > MAX_BODY:
+        lines.append(f"\n(... {len(changes) - i} more)")
+        break
+      lines += [f"\n{name}", *change]
+    lines.append("```")
+
+  section = Section(
+    key="process_replay",
+    title="Process replay",
+    status="diff" if changes else "error" if errors else "ok",
+    summary=f"{len(changes)} changed, {n_passed} passed, {len(errors)} errors",
+    body="\n".join(lines),
+  )
+  with open(os.path.join(PROC_REPLAY_DIR, "diff_report.json"), "w") as f:
+    json.dump(asdict(section), f)

@@ -195,7 +195,7 @@ class Segment:
   def events(self):
     if not self._events:
       try:
-        resp = requests.get(f'{self.url}/events.json')
+        resp = requests.get(f'{self.url}/events.json', timeout=30)
         resp.raise_for_status()
         self._events = resp.json()
       except Exception as e:

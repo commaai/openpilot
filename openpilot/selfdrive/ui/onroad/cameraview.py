@@ -114,7 +114,7 @@ class CameraView(Widget):
     if self._switching:
       self._handle_switch()
 
-    if not self._ensure_connection():
+    if self.client is None or not self._ensure_connection():
       self._draw_placeholder(rect)
       return
 
@@ -165,6 +165,8 @@ class CameraView(Widget):
     return FRAME_COLOR
 
   def _ensure_connection(self) -> bool:
+    if self.client is None:
+      return False
     if not self.client.is_connected():
       self.frame = None
       self.available_streams.clear()

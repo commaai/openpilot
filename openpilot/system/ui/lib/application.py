@@ -14,17 +14,17 @@ from collections.abc import Callable
 from collections import deque
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from importlib.resources import as_file, files
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.multilang import FONT_FALLBACK_LANGUAGES, TRANSLATIONS_DIR, multilang
 from openpilot.common.realtime import Ratekeeper
 
+if TYPE_CHECKING:
+  from openpilot.system.ui.widgets import Widget
+
 _DEFAULT_FPS = int(os.getenv("FPS", {'tizi': 20}.get(HARDWARE.get_device_type(), 60)))
-FPS_LOG_INTERVAL = 5  # Seconds between logging FPS drops
-FPS_DROP_THRESHOLD = 0.9  # FPS drop threshold for triggering a warning
-FPS_CRITICAL_THRESHOLD = 0.5  # Critical threshold for triggering strict actions
 MOUSE_THREAD_RATE = 140  # touch controller runs at 140Hz
 MAX_TOUCH_SLOTS = 2
 TOUCH_HISTORY_TIMEOUT = 3.0  # Seconds before touch points fade out
@@ -33,7 +33,6 @@ BIG_UI = os.getenv("BIG", "0") == "1"
 ENABLE_VSYNC = os.getenv("ENABLE_VSYNC", "0") == "1"
 SHOW_FPS = os.getenv("SHOW_FPS") == "1"
 SHOW_TOUCHES = os.getenv("SHOW_TOUCHES") == "1"
-STRICT_MODE = os.getenv("STRICT_MODE") == "1"
 SCALE = float(os.getenv("SCALE", "1.0"))
 GRID_SIZE = int(os.getenv("GRID", "0"))
 PROFILE_RENDER = int(os.getenv("PROFILE_RENDER", "0"))
@@ -217,10 +216,9 @@ class GuiApplication:
     self._ffmpeg_stop_event: threading.Event | None = None
     self._textures: dict[str, rl.Texture] = {}
     self._target_fps: int = _DEFAULT_FPS
-    self._last_fps_log_time: float = time.monotonic()
     self._frame = 0
     self._window_close_requested = False
-    self._nav_stack: list[object] = []
+    self._nav_stack: list[Widget] = []
     self._nav_stack_ticks: list[Callable[[], None]] = []
     self._nav_stack_widgets_to_render = 1 if self.big_ui() else 2
 
@@ -280,6 +278,9 @@ class GuiApplication:
         rl.set_config_flags(rl.ConfigFlags.FLAG_VSYNC_HINT)
 
       rl.init_window(self._scaled_width, self._scaled_height, title)
+      # past window setup, raylib logs every file, image and texture it loads at INFO (~450 lines, 330 kB per UI start).
+      # keep the setup lines, forward only warnings and errors from here on
+      rl.set_trace_log_level(rl.TraceLogLevel.LOG_WARNING)
 
       if self._scale != 1.0:
         rl.set_mouse_scale(1 / self._scale, 1 / self._scale)
@@ -359,6 +360,8 @@ class GuiApplication:
 
   def _ffmpeg_writer_thread(self):
     """Background thread that writes frames to ffmpeg."""
+    assert self._ffmpeg_queue is not None and self._ffmpeg_stop_event is not None
+    assert self._ffmpeg_proc is not None and self._ffmpeg_proc.stdin is not None
     while True:
       try:
         data = self._ffmpeg_queue.get(timeout=1.0)
@@ -372,7 +375,7 @@ class GuiApplication:
       except Exception:
         break
 
-  def push_widget(self, widget: object):
+  def push_widget(self, widget: "Widget"):
     if widget in self._nav_stack:
       cloudlog.warning("Widget already in stack, cannot push again!")
       return
@@ -447,7 +450,7 @@ class GuiApplication:
   def set_should_render(self, should_render: bool):
     self._should_render = should_render
 
-  def texture(self, asset_path: str, width: int | None = None, height: int | None = None,
+  def texture(self, asset_path: str, width: float | None = None, height: float | None = None,
               alpha_premultiply=False, keep_aspect_ratio=True, flip_x: bool = False) -> rl.Texture:
     if width is not None:
       width = round(width)
@@ -525,11 +528,13 @@ class GuiApplication:
   def close_ffmpeg(self):
     if self._ffmpeg_thread is not None:
       # Signal thread to stop, send sentinel, then wait for it to drain
+      assert self._ffmpeg_stop_event is not None and self._ffmpeg_queue is not None
       self._ffmpeg_stop_event.set()
       self._ffmpeg_queue.put(None)
       self._ffmpeg_thread.join(timeout=30)
 
     if self._ffmpeg_proc is not None:
+      assert self._ffmpeg_proc.stdin is not None
       self._ffmpeg_proc.stdin.flush()
       self._ffmpeg_proc.stdin.close()
       try:
@@ -626,7 +631,7 @@ class GuiApplication:
         if self._dim_color.a > 0:
           rl.draw_rectangle(0, 0, self._scaled_width, self._scaled_height, self._dim_color)
 
-        if RECORD:
+        if RECORD and self._ffmpeg_queue is not None:
           self._ffmpeg_queue.put(rl.cpu.screen().tobytes())  # Async write via background thread
 
         if BURN_IN_MODE:
@@ -644,7 +649,6 @@ class GuiApplication:
 
         rl.end_drawing()
 
-        self._monitor_fps()
         self._frame += 1
 
         if self._profile_render_frames > 0 and self._frame >= self._profile_render_frames:
@@ -703,28 +707,26 @@ class GuiApplication:
 
   def _patch_text_functions(self):
     # Wrap raylib text APIs to apply a global text size scale so our px sizes match Qt
-    if not hasattr(rl, "_orig_draw_text_ex"):
-      rl._orig_draw_text_ex = rl.draw_text_ex
+    orig_draw_text_ex = vars(rl).setdefault("_orig_draw_text_ex", rl.draw_text_ex)
 
     def _draw_text_ex_scaled(font, text, position, font_size, spacing, tint):
       font = font_fallback(font)
-      return rl._orig_draw_text_ex(font, text, position, font_size * FONT_SCALE, spacing, tint)
+      return orig_draw_text_ex(font, text, position, font_size * FONT_SCALE, spacing, tint)
 
-    rl.draw_text_ex = _draw_text_ex_scaled
+    vars(rl).update(draw_text_ex=_draw_text_ex_scaled)
 
   def _patch_scissor_mode(self):
     if self._scale == 1.0:
       return
 
-    if not hasattr(rl, "_orig_begin_scissor_mode"):
-      rl._orig_begin_scissor_mode = rl.begin_scissor_mode
+    orig_begin_scissor_mode = vars(rl).setdefault("_orig_begin_scissor_mode", rl.begin_scissor_mode)
 
     def _begin_scissor_mode_scaled(x, y, width, height):
-      return rl._orig_begin_scissor_mode(
+      return orig_begin_scissor_mode(
         int(x * self._scale), int(y * self._scale),
         int(math.ceil(width * self._scale)), int(math.ceil(height * self._scale)))
 
-    rl.begin_scissor_mode = _begin_scissor_mode_scaled
+    vars(rl).update(begin_scissor_mode=_begin_scissor_mode_scaled)
 
   def _set_log_callback(self):
     def trace_log_callback(log_level, text_str):
@@ -745,22 +747,6 @@ class GuiApplication:
     # Store callback reference
     self._trace_log_callback = trace_log_callback
     rl.set_trace_log_callback(self._trace_log_callback)
-
-  def _monitor_fps(self):
-    fps = rl.get_fps()
-
-    # Log FPS drop below threshold at regular intervals
-    if fps < self._target_fps * FPS_DROP_THRESHOLD:
-      current_time = time.monotonic()
-      if current_time - self._last_fps_log_time >= FPS_LOG_INTERVAL:
-        cloudlog.warning(f"FPS dropped below {self._target_fps}: {fps}")
-        self._last_fps_log_time = current_time
-
-    # Strict mode: terminate UI if FPS drops too much
-    if STRICT_MODE and fps < self._target_fps * FPS_CRITICAL_THRESHOLD:
-      cloudlog.error(f"FPS dropped critically below {fps}. Shutting down UI.")
-      self.close_ffmpeg()
-      os._exit(1)
 
   def _draw_touch_points(self):
     current_time = time.monotonic()
@@ -799,6 +785,7 @@ class GuiApplication:
     import io
     import pstats
 
+    assert self._render_profiler is not None
     self._render_profiler.disable()
     assert self._render_profile_start_time is not None
     elapsed_ms = (time.monotonic() - self._render_profile_start_time) * 1e3

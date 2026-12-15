@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys
 import argparse
 import threading
 import numpy as np
@@ -129,7 +130,7 @@ if __name__ == '__main__':
 
   if not PC and not Params().get_bool("IsOffroad"):
     print("The car must be off before running joystick_control.")
-    exit()
+    sys.exit()
 
   print()
   if args.keyboard:

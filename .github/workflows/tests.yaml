@@ -133,7 +133,7 @@ jobs:
       run: cat openpilot/selfdrive/test/process_replay/diff.txt
     - name: Print diff report
       if: always()
-      run: cat openpilot/selfdrive/test/process_replay/diff_report.txt
+      run: jq -r '.summary, .body' openpilot/selfdrive/test/process_replay/diff_report.json
     - uses: actions/upload-artifact@v7
       if: always()
       continue-on-error: true
@@ -146,7 +146,7 @@ jobs:
       continue-on-error: true
       with:
         name: diff_report_${{ github.event.number }}
-        path: openpilot/selfdrive/test/process_replay/diff_report.txt
+        path: openpilot/selfdrive/test/process_replay/diff_report.json
     - name: Checkout ci-artifacts
       if: github.repository == 'commaai/openpilot' && github.ref == 'refs/heads/master'
       uses: actions/checkout@v7

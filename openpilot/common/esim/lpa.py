@@ -137,6 +137,7 @@ class AtClient:
 
   def send_raw(self, data: bytes) -> None:
     self._ensure_serial()
+    assert self._serial is not None
     self._serial.reset_input_buffer()
     self._serial.write(data)
     self._serial.flush()
@@ -156,9 +157,11 @@ class AtClient:
   def _send(self, cmd: str) -> None:
     if DEBUG:
       print(f"SER >> {cmd}", file=sys.stderr)
+    assert self._serial is not None
     self._serial.write((cmd + "\r").encode("ascii"))
 
   def _expect(self) -> list[str]:
+    assert self._serial is not None
     lines: list[str] = []
     while True:
       raw = self._serial.readline()
