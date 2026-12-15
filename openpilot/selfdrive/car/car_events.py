@@ -92,9 +92,8 @@ class CarEvents:
       # if CC.eps_timer_soft_disable_alert:
       #   events.add(EventName.steerTimeLimit)
 
-    elif self.CP.brand == 'ford':
-      # TRON alpha longitudinal: the car code cancels cruise on a lost lead
-      if self.CP.openpilotLongitudinalControl and self.CP.flags & FordFlags.TRON.value and CS.longitudinalLost:
+    elif self.CP.brand == 'ford' and self.CP.flags & FordFlags.TRON.value:
+      if self.CP.openpilotLongitudinalControl and CS.longitudinalLost:
         events.add(EventName.cruiseDisabled)
 
     return events
