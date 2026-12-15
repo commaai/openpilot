@@ -181,8 +181,9 @@ def main() -> None:
   if os.getenv("PREPAREONLY") is not None:
     return
 
-  # SystemExit on sigterm
+  # SystemExit on SIGTERM or terminal hangup
   signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
+  signal.signal(signal.SIGHUP, lambda signum, frame: sys.exit(1))
 
   try:
     manager_thread()
