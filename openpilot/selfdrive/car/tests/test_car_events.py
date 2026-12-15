@@ -33,11 +33,9 @@ class TestFordTronLongitudinalEvents(OpenpilotTestCase):
     assert EventName.cruiseDisabled in events(self.CP, 20., enabled=True, longitudinal_lost=True)
     assert EventName.cruiseDisabled not in events(self.CP, 20., enabled=True)
 
-  def test_alert_on_both_options(self):
-    # the timed copy: TRON with openpilot longitudinal, without the radar silence flag
-    CP = ford_tron_params(True)
-    CP.flags = (FordFlags.TRON | FordFlags.CANFD).value
-    assert EventName.cruiseDisabled in events(CP, 20., enabled=True, longitudinal_lost=True)
+  def test_alert_after_cruise_drops(self):
+    assert EventName.cruiseDisabled in events(self.CP, 20., enabled=False, longitudinal_lost=True)
+    assert EventName.cruiseDisabled not in events(self.CP, 20., enabled=False)
 
   def test_nothing_with_toggle_off(self):
     CP = ford_tron_params(False)
