@@ -30,9 +30,14 @@ the two manual drives with the original coefficients frozen. With no accepted co
 On the Model Y, a directional blinker can prompt one turn or keep. The existing lane-change helper has priority.
 Two logistic heads read two seconds of speed and visual desire forecasts. Four successive scores must agree with
 the direction and maneuver of the strongest near-term nonempty visual prediction, which must exceed 0.35.
-Turn pulses require speed at or below 20 mph and no substantial deceleration. Keeps can occur at higher speeds.
+The original turn classifier waits for braking to ease below 20 mph. Keeps can occur at higher speeds.
 The helper checks for steering input, blind spots, four seconds of recent lane-change forecasts, valid controls
 and continuous model frames. It suppresses an existing signal on a loss of activation or a gap.
+
+On the supported big model, a second classifier can add a turn on approach when the original classifier
+is silent. It was fit to timing sweeps against wheel-speed and yaw paths. It requires a signal held
+for at least 0.8 s, speed below 8 m/s, consistent same-side forecasts, and no recent lane or keep evidence
+on that side. It cannot request a keep or a lane change. Timing can still be late or miss a turn entirely.
 
 The pulse goes to the driving model and fit on one frame. Its effect on the camera model can persist for 6.6 s
 after the indicator goes off. It can affect both steering and speed. This is experimental timing without route

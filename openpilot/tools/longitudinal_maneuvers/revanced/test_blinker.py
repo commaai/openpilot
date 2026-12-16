@@ -6,14 +6,14 @@ import pytest
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants as MC
-from openpilot.tools.longitudinal_maneuvers.revanced.blinker import BlinkerTiming, CONFIRM, LANE_HISTORY, PULSE_MEMORY
+from openpilot.tools.longitudinal_maneuvers.revanced.blinker import APPROACH_MIN_SIGNAL, BlinkerTiming, CONFIRM, LANE_HISTORY, PULSE_MEMORY
 from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import DesireTracker
 
 Desire = log.Desire
 
 
-def simulate(command, fault='', force=True):
-  timing = BlinkerTiming()
+def simulate(command, fault='', force=True, approach=False):
+  timing = BlinkerTiming(big=approach)
   tracker = DesireTracker()
   left = command in (Desire.turnLeft, Desire.keepLeft)
   keep = command in (Desire.keepLeft, Desire.keepRight)
@@ -24,6 +24,13 @@ def simulate(command, fault='', force=True):
   model = log.ModelDataV2.new_message()
   pred = np.zeros((MC.DESIRE_PRED_LEN, MC.DESIRE_LEN))
   pred[:, command] = .8 if keep else [.45, .8, .85, .9]
+  if approach:
+    timing.weights.fill(0.)
+    timing.approach_weights.fill(0.)
+    timing.approach_weights[0, -1] = 10.
+    pred[:, command] = .85
+    if fault == 'ambiguous':
+      pred[:, 3-command] = .1
   if fault == 'lane':
     pred[:, Desire.laneChangeLeft if left else Desire.laneChangeRight] = .25
   elif fault == 'wrong':
@@ -78,6 +85,13 @@ def test_veto(command, fault):
 
 def test_lane_change_wins():
   assert simulate(Desire.keepRight, 'helper') == [(3, Desire.laneChangeRight, Desire.laneChangeRight, 0)]
+
+
+@pytest.mark.parametrize('command', [Desire.turnLeft, Desire.turnRight])
+def test_big_approach(command):
+  assert simulate(command, approach=True) == [(APPROACH_MIN_SIGNAL, command, command, 0)]
+  for fault in ('ambiguous', 'weak', 'wrong', 'fast', 'slowing', 'cancel', 'nudge', 'hazards', 'blocked', 'drop', 'invalid', 'lane', 'inactive'):
+    assert not simulate(command, fault, approach=True)
 
 
 def test_approach():

@@ -406,7 +406,7 @@ def main(demo=False):
   small_fits = load_fits(model_y, big=False)
   long_fit, lateral_fit = load_fits(model_y, big=True, checkpoint=model.checkpoint) if model.chestnut else small_fits
   desire_tracker = DesireTracker()
-  blinker = BlinkerTiming() if lateral_fit is not None else None
+  blinker = BlinkerTiming(big=model.chestnut) if lateral_fit is not None else None
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
