@@ -29,7 +29,7 @@ class TestOp(unittest.TestCase):
             args = [arg for option in options for arg in option]
             result = run_op(cwd, *args, "docs", "--build")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("python docs/serve.py --build", result.stdout)
+            assert "python docs/serve.py --build" in result.stdout, result.stdout
 
   def test_missing_dir_argument(self):
     with TemporaryDirectory() as cwd:
@@ -43,13 +43,13 @@ class TestOp(unittest.TestCase):
         with self.subTest(args=args):
           result = run_op(cwd, *args)
           self.assertEqual(result.returncode, 1, result.stdout)
-          self.assertIn("requires a directory", result.stderr)
+          assert "requires a directory" in result.stderr, result.stderr
 
   def test_no_command_after_global_options(self):
     with TemporaryDirectory() as cwd:
       result = run_op(cwd, "--dry", "-n")
       self.assertEqual(result.returncode, 0, result.stderr)
-      self.assertIn("Usage:", result.stdout)
+      assert "Usage:" in result.stdout, result.stdout
 
   def test_hyphenated_dir_argument(self):
     with TemporaryDirectory() as cwd:
@@ -59,4 +59,4 @@ class TestOp(unittest.TestCase):
         with self.subTest(value=value):
           result = run_op(cwd, "--dry", "--no-verify", "--dir", value, "docs", "--build")
           self.assertEqual(result.returncode, 0, result.stderr)
-          self.assertIn("python docs/serve.py --build", result.stdout)
+          assert "python docs/serve.py --build" in result.stdout, result.stdout
