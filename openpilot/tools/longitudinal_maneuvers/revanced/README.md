@@ -24,7 +24,20 @@ Five features per desire family capture direction, elapsed time, disagreement be
 recent yaw changes and the longer plan shape. Left and right share mirrored weights. The predicted desire state
 scales these features, which enter the same bounded regression as the base features. The weights were estimated on
 the two manual drives with the original coefficients frozen. With no accepted command the base result is unchanged.
-The live helper emits lane changes only. The turn and keep weights were evaluated with replayed commands.
+
+### Turn and keep timing
+
+On the Model Y, a directional blinker can prompt one turn or keep. The existing lane-change helper has priority.
+Two logistic heads read two seconds of speed and visual desire forecasts. Four successive scores must agree with
+the direction and maneuver of the strongest near-term nonempty visual prediction, which must exceed 0.35.
+Turn pulses require speed at or below 20 mph and no substantial deceleration. Keeps can occur at higher speeds.
+The helper checks for steering input, blind spots, four seconds of recent lane-change forecasts, valid controls
+and continuous model frames. It suppresses an existing signal on a loss of activation or a gap.
+
+The pulse goes to the driving model and fit on one frame. Its effect on the camera model can persist for 6.6 s
+after the indicator goes off. It can affect both steering and speed. This is experimental timing without route
+guidance. The classifier misses most maneuvers and can be several seconds early or late. The replay checks measure
+trigger timing on recorded observations. They do not establish that a maneuver is clear or that the car completes it.
 
 The steering fit is enabled for the Tesla Model Y fingerprint.
 The existing lane-center correction, lane-change state machine, control limits and longitudinal policy remain in place.
