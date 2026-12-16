@@ -23,20 +23,35 @@ NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
 
 
-def affine_irq(val, action):
+def _write_if_exists(val: str, path: str) -> None:
+  if os.path.exists(path):
+    sudo_write(val, path)
+
+
+def affine_irq(val, action, quiet: bool = False):
   irqs = get_irqs_for_action(action)
   if len(irqs) == 0:
-    print(f"No IRQs found for '{action}'")
-    return
+    if not quiet:
+      print(f"No IRQs found for '{action}'")
+    return 0
 
   # power save takes the big cores offline; their IRQs stay where the kernel moved them until the cores come back
   # and the IRQs are affined again
   online = Path(f"/sys/devices/system/cpu/cpu{val}/online")
   if online.exists() and online.read_text().strip() == "0":
-    return
+    return 0
 
   for i in irqs:
     sudo_write(str(val), f"/proc/irq/{i}/smp_affinity_list")
+  return len(irqs)
+
+
+def affine_irqs(val, actions: tuple[str, ...]) -> None:
+  found = 0
+  for action in actions:
+    found += affine_irq(val, action, quiet=True)
+  if found == 0:
+    print(f"No IRQs found for {actions}")
 
 _hwmon: dict[str, tuple[Path | None, float]] = {}
 def hwmon(name: str) -> Path | None:
@@ -127,6 +142,16 @@ class HardwareComma(HardwareBase):
 
   def set_ir_power(self, percent: int):
     if self.get_device_type() == "tizi":
+      return
+
+    if os.path.exists("/sys/class/leds/ir:torch/brightness"):
+      try:
+        with open("/sys/class/leds/ir:torch/max_brightness") as f:
+          max_b = int(f.read().strip())
+      except OSError:
+        max_b = 255
+      value = int((percent / 100) * max_b)
+      _write_if_exists(f"{value}\n", "/sys/class/leds/ir:torch/brightness")
       return
 
     value = int((percent / 100) * 300)
@@ -280,6 +305,28 @@ class HardwareComma(HardwareBase):
       intake = ThermalZone("intake")
       exhaust = ThermalZone("exhaust")
       bottomSoc = ThermalZone("bottom_soc")
+
+    zone_types = set()
+    try:
+      for p in glob.glob("/sys/devices/virtual/thermal/thermal_zone*/type"):
+        zone_types.add(Path(p).read_text().strip())
+    except OSError:
+      pass
+
+    if "cpu0-thermal" in zone_types:
+      pmic_zones = [ThermalZone("pm8998-thermal")]
+      if "pm8005-thermal" in zone_types:
+        pmic_zones.append(ThermalZone("pm8005-thermal"))
+      return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-thermal") for i in range(8)],
+                           gpu=[ThermalZone("gpu-top-thermal"), ThermalZone("gpu-bottom-thermal")],
+                           dsp=ThermalZone("q6-hvx-thermal"),
+                           memory=ThermalZone("mem-thermal"),
+                           pmic=pmic_zones,
+                           intake=intake,
+                           exhaust=exhaust,
+                           gnss=gnss,
+                           bottomSoc=bottomSoc)
+
     return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-silver-usr") for i in range(4)] +
                              [ThermalZone(f"cpu{i}-gold-usr") for i in range(4)],
                          gpu=[ThermalZone("gpu0-usr"), ThermalZone("gpu1-usr")],
@@ -336,29 +383,50 @@ class HardwareComma(HardwareBase):
     for n in ('0', '4'):
       if powersave_enabled and n == '4':
         continue
-      gov = 'ondemand' if powersave_enabled else 'performance'
-      sudo_write(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
+      avail_path = f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_available_governors'
+      avail = Path(avail_path).read_text().split() if os.path.exists(avail_path) else []
+      if powersave_enabled:
+        gov = 'ondemand' if ('ondemand' in avail or not avail) else ('schedutil' if 'schedutil' in avail else avail[0])
+      else:
+        gov = 'performance' if ('performance' in avail or not avail) else avail[0]
+      _write_if_exists(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
       if not powersave_enabled:
         # cap max core freq to 1689 Mhz
-        sudo_write('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
+        _write_if_exists('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
+
+    if os.path.exists('/sys/class/devfreq/5000000.gpu/governor'):
+      _write_if_exists('simple_ondemand' if powersave_enabled else 'performance',
+                       '/sys/class/devfreq/5000000.gpu/governor')
 
     # *** IRQ config ***
 
     # GPU, modeld core
-    affine_irq(7, "kgsl-3d0")
+    affine_irqs(7, ("kgsl-3d0", "gpu-irq"))
 
     # camerad core
-    camera_irqs = ("a5", "cci", "cpas_camnoc", "cpas-cdm", "csid", "ife", "csid-lite", "ife-lite")
-    for n in camera_irqs:
-      affine_irq(6, n)
+    camera_irqs = (
+      "a5", "cci", "cpas_camnoc", "cpas-cdm", "csid", "ife", "csid-lite", "ife-lite",
+      "camss", "csid0", "csid1", "csid2", "vfe0", "vfe1", "vfe_lite",
+      "ac4a000.cci",
+      "acb3000.camss_msm_csiphy0", "acb3000.camss_msm_csiphy1", "acb3000.camss_msm_csiphy2",
+      "acb3000.camss_msm_vfe0", "acb3000.camss_msm_vfe1", "acb3000.camss_msm_vfe2",
+      "acb3000.camss_msm_csid0", "acb3000.camss_msm_csid1", "acb3000.camss_msm_csid2",
+    )
+    affine_irqs(6, camera_irqs)
 
   def get_gpu_usage_percent(self):
     try:
-      with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
-        used, total = f.read().strip().split()
-      return 100.0 * int(used) / int(total)
+      if os.path.exists('/sys/class/kgsl/kgsl-3d0/gpubusy'):
+        with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
+          used, total = f.read().strip().split()
+        return 100.0 * int(used) / int(total)
+      if os.path.exists('/sys/class/devfreq/5000000.gpu/cur_freq'):
+        cur_f = int(Path('/sys/class/devfreq/5000000.gpu/cur_freq').read_text().strip())
+        max_f = int(Path('/sys/class/devfreq/5000000.gpu/max_freq').read_text().strip())
+        return 100.0 * cur_f / max_f if max_f > 0 else 0
     except Exception:
-      return 0
+      pass
+    return 0
 
   def initialize_hardware(self):
     if self.amplifier is not None:
@@ -374,33 +442,34 @@ class HardwareComma(HardwareBase):
     # *** IRQ config ***
 
     # move these off the default core, and off the cores AGNOS keeps for everything but openpilot
-    affine_irq(2, "msm_vidc")  # encoders
-    affine_irq(2, "i2c_geni")  # sensors
+    affine_irqs(2, ("msm_vidc", "venus"))                    # encoders
+    affine_irqs(2, ("i2c_geni", "890000.i2c", "894000.i2c")) # sensors
 
     # *** GPU config ***
     # https://github.com/commaai/agnos-kernel-sdm845/blob/master/arch/arm64/boot/dts/qcom/sdm845-gpu.dtsi#L216
-    affine_irq(5, "fts_ts")    # touch
-    affine_irq(5, "msm_drm")   # display
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/max_pwrlevel")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_bus_on")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_clk_on")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_rail_on")
-    sudo_write("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
-    sudo_write("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
-    sudo_write("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
+    affine_irqs(5, ("fts_ts", "ft6336u"))                    # touch
+    affine_irq(5, "msm_drm", quiet=True)                     # display
+    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")
+    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/max_pwrlevel")
+    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_bus_on")
+    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_clk_on")
+    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_rail_on")
+    _write_if_exists("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
+    _write_if_exists("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
+    _write_if_exists("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
+    _write_if_exists("performance", "/sys/class/devfreq/5000000.gpu/governor")
 
     # setup governors
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu0/governor")
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu4/governor")
+    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
+    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu0/governor")
+    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu4/governor")
 
     # *** VIDC (encoder) config ***
-    sudo_write("N", "/sys/kernel/debug/msm_vidc/clock_scaling")
-    sudo_write("Y", "/sys/kernel/debug/msm_vidc/disable_thermal_mitigation")
+    _write_if_exists("N", "/sys/kernel/debug/msm_vidc/clock_scaling")
+    _write_if_exists("Y", "/sys/kernel/debug/msm_vidc/disable_thermal_mitigation")
 
     # pandad core
-    affine_irq(3, "spi_geni")         # SPI
+    affine_irqs(3, ("spi_geni", "880000.spi"))                # SPI
     try:
       pid = subprocess.check_output(["pgrep", "-f", "spi0"], encoding='utf8').strip()
       subprocess.call(["sudo", "chrt", "-f", "-p", "1", pid])

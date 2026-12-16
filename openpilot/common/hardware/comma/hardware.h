@@ -34,6 +34,15 @@ public:
       return;
     }
 
+    if (util::file_exists("/sys/class/leds/ir:torch/brightness")) {
+      int max_b = 255;
+      std::string max_s = util::read_file("/sys/class/leds/ir:torch/max_brightness");
+      if (!max_s.empty()) max_b = std::stoi(max_s);
+      int value = util::map_val(std::clamp(percent, 0, 100), 0, 100, 0, max_b);
+      std::ofstream("/sys/class/leds/ir:torch/brightness") << value << "\n";
+      return;
+    }
+
     int value = util::map_val(std::clamp(percent, 0, 100), 0, 100, 0, 300);
     std::ofstream("/sys/class/leds/led:switch_2/brightness") << 0 << "\n";
     std::ofstream("/sys/class/leds/led:torch_2/brightness") << value << "\n";
@@ -41,10 +50,14 @@ public:
   }
 
   static std::map<std::string, std::string> get_init_logs(bool route_log = false) {
+    std::string som_id = util::read_file("/sys/devices/platform/vendor/vendor:gpio-som-id/som_id");
+    if (som_id.empty() && get_name() == "mici") {
+      som_id = "1\n";
+    }
     std::map<std::string, std::string> ret = {
       {"/BUILD", util::read_file("/BUILD")},
       {"lsblk", util::check_output("lsblk -o NAME,SIZE,STATE,VENDOR,MODEL,REV,SERIAL")},
-      {"SOM ID", util::read_file("/sys/devices/platform/vendor/vendor:gpio-som-id/som_id")},
+      {"SOM ID", som_id},
     };
 
     std::string bs = util::check_output("abctl --boot_slot");

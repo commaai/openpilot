@@ -85,13 +85,18 @@ class Mic:
     Logged A-weighted equivalents are rough approximations of the human-perceived loudness.
     """
     msg = messaging.new_message('rawAudioData', valid=True)
-    audio_data_int_16 = (indata[:, 0] * 32767).astype(np.int16)
+    if indata.dtype == np.int16:
+      audio_data_int_16 = indata[:, 0]
+      samples_f32 = audio_data_int_16.astype(np.float32) * (1.0 / 32768.0)
+    else:
+      samples_f32 = indata[:, 0]
+      audio_data_int_16 = (samples_f32 * 32767).astype(np.int16)
     msg.rawAudioData.data = audio_data_int_16.tobytes()
     msg.rawAudioData.sampleRate = SAMPLE_RATE
     self.pm.send('rawAudioData', msg)
 
     with self.lock:
-      self.measurements = np.concatenate((self.measurements, indata[:, 0]))
+      self.measurements = np.concatenate((self.measurements, samples_f32))
 
       while self.measurements.size >= FFT_SAMPLES:
         measurements = self.measurements[:FFT_SAMPLES]
@@ -107,7 +112,7 @@ class Mic:
     # reload sounddevice to reinitialize portaudio
     sd._terminate()
     sd._initialize()
-    return sd.InputStream(channels=1, samplerate=SAMPLE_RATE, callback=self.callback, blocksize=SAMPLE_BUFFER)
+    return sd.InputStream(channels=1, samplerate=SAMPLE_RATE, dtype='int16', callback=self.callback, blocksize=SAMPLE_BUFFER)
 
   def micd_thread(self):
     # sounddevice must be imported after forking processes

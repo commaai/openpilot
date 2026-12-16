@@ -1,18 +1,61 @@
+import glob
 import os
 import fcntl
 import ctypes
 from functools import cache
 
+@cache
+def _tlmm_gpio_base() -> int:
+  for chip in sorted(glob.glob("/sys/class/gpio/gpiochip*")):
+    try:
+      with open(os.path.join(chip, "label")) as f:
+        label = f.read().strip()
+      if "pinctrl" in label or "3400000" in label:
+        with open(os.path.join(chip, "base")) as f:
+          return int(f.read().strip())
+    except OSError:
+      continue
+  return 0
+
+@cache
+def _tlmm_gpiochip_id() -> int:
+  for dev in sorted(glob.glob("/sys/bus/gpio/devices/gpiochip*")):
+    try:
+      compat_path = os.path.join(dev, "of_node", "compatible")
+      if os.path.exists(compat_path):
+        with open(compat_path, "rb") as f:
+          compat = f.read()
+        if b"sdm845-pinctrl" in compat or b"tlmm" in compat:
+          return int(os.path.basename(dev).removeprefix("gpiochip"))
+    except (OSError, ValueError):
+      continue
+  return 0
+
+def _resolve_sysfs_pin(pin: int) -> int:
+  if os.path.exists(f"/sys/class/gpio/gpio{pin}"):
+    return pin
+  base = _tlmm_gpio_base()
+  resolved = pin + base
+  if not os.path.exists(f"/sys/class/gpio/gpio{resolved}"):
+    try:
+      with open("/sys/class/gpio/export", "wb") as f:
+        f.write(str(resolved).encode())
+    except OSError:
+      pass
+  return resolved
+
 def gpio_init(pin: int, output: bool) -> None:
   try:
-    with open(f"/sys/class/gpio/gpio{pin}/direction", 'wb') as f:
+    rpin = _resolve_sysfs_pin(pin)
+    with open(f"/sys/class/gpio/gpio{rpin}/direction", 'wb') as f:
       f.write(b"out" if output else b"in")
   except Exception as e:
     print(f"Failed to set gpio {pin} direction: {e}")
 
 def gpio_set(pin: int, high: bool) -> None:
   try:
-    with open(f"/sys/class/gpio/gpio{pin}/value", 'wb') as f:
+    rpin = _resolve_sysfs_pin(pin)
+    with open(f"/sys/class/gpio/gpio{rpin}/value", 'wb') as f:
       f.write(b"1" if high else b"0")
   except Exception as e:
     print(f"Failed to set gpio {pin} value: {e}")
@@ -20,7 +63,8 @@ def gpio_set(pin: int, high: bool) -> None:
 def gpio_read(pin: int) -> bool | None:
   val = None
   try:
-    with open(f"/sys/class/gpio/gpio{pin}/value", 'rb') as f:
+    rpin = _resolve_sysfs_pin(pin)
+    with open(f"/sys/class/gpio/gpio{rpin}/value", 'rb') as f:
       val = bool(int(f.read().strip()))
   except Exception as e:
     print(f"Failed to set gpio {pin} value: {e}")
@@ -66,6 +110,9 @@ def gpiochip_get_ro_value_fd(label: str, gpiochip_id: int, pin: int) -> int:
   GPIOEVENT_REQUEST_BOTH_EDGES = 0x3
   GPIOHANDLE_REQUEST_INPUT = 0x1
   GPIO_GET_LINEEVENT_IOCTL = 0xc030b404
+
+  if gpiochip_id == 0:
+    gpiochip_id = _tlmm_gpiochip_id()
 
   rq = gpioevent_request()
   rq.lineoffset = pin
