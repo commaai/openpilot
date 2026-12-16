@@ -1,8 +1,13 @@
+import os
+
 Import('env', 'arch', 'messaging', 'common', 'visionipc')
 
 libs = [common, messaging, visionipc]
 
 if arch != "Darwin":
-  camera_obj = env.Object(['cameras/camera_qcom2.cc', 'cameras/camera_common.cc', 'cameras/spectra.cc',
-                           'cameras/cdm.cc', 'sensors/ox03c10.cc', 'sensors/os04c10.cc'])
+  if os.path.exists("/usr/include/media/cam_req_mgr.h"):
+    camera_obj = env.Object(['cameras/camera_qcom2.cc', 'cameras/camera_common.cc', 'cameras/spectra.cc',
+                             'cameras/cdm.cc', 'sensors/ox03c10.cc', 'sensors/os04c10.cc'])
+  else:
+    camera_obj = env.Object(['cameras/camera_camss.cc'])
   env.Program('camerad', ['main.cc', camera_obj], LIBS=libs)
