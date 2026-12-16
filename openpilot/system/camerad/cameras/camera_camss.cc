@@ -674,11 +674,11 @@ static void debayer_os04c10_neon_impl(const uint8_t *raw, uint32_t raw_stride,
       uint8x16_t r0 = vld1q_u8(r0t + x), r1 = vld1q_u8(r1t + x);
       uint8x16_t g0 = vld1q_u8(g0t + x), g1 = vld1q_u8(g1t + x);
       uint8x16_t b0 = vld1q_u8(b0t + x), b1 = vld1q_u8(b1t + x);
-      int16x8_t ra = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1)), 2));
-      int16x8_t ga = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1)), 2));
-      int16x8_t ba = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)), 2));
-      int16x8_t du = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(ra, -38), ga, -74), ba, 112);
-      int16x8_t dv = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(ra, 112), ga, -94), ba, -18);
+      int16x8_t r_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1)), 2));
+      int16x8_t g_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1)), 2));
+      int16x8_t b_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)), 2));
+      int16x8_t du = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r_avg, -38), g_avg, -74), b_avg, 112);
+      int16x8_t dv = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r_avg, 112), g_avg, -94), b_avg, -18);
       uint8x8_t u8 = vadd_u8(vreinterpret_u8_s8(vrshrn_n_s16(du, 8)), vdup_n_u8(128));
       uint8x8_t v8 = vadd_u8(vreinterpret_u8_s8(vrshrn_n_s16(dv, 8)), vdup_n_u8(128));
       uint8x8x2_t uv_pair = {{u8, v8}};

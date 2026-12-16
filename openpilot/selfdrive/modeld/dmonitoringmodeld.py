@@ -74,7 +74,7 @@ class ModelState:
         frame_tensor = import_qcom_dmabuf_tensor(self.DEV, buf, self.frame_buf_params[3])
         self._blob_cache[cache_key] = frame_tensor
     elif not self._supports_from_blob:
-      if self._staging_frame is None:
+      if self._staging_frame is None or self._staging_frame_np is None or self._staging_frame_host is None:
         self._staging_frame_np = np.zeros(self.frame_buf_params[3], dtype=np.uint8)
         self._staging_frame_host = Tensor(self._staging_frame_np, device='NPY')._buffer()
         self._staging_frame = Tensor(self._staging_frame_np, device=self.DEV).realize()
