@@ -102,7 +102,7 @@ def predict(regression, trees, params):
 
 
 def predict_log(inputs, weights=WEIGHTS):
-  """One contiguous recording of the original small model, in extract.features order."""
+  """One contiguous recording in extract.features order, with weights for the same driving model."""
   if inputs.ndim != 2 or not len(inputs) or not np.isfinite(inputs).all():
     raise ValueError('Expected a nonempty finite matrix of model outputs')
   inputs = inputs.astype(np.float32, copy=False)

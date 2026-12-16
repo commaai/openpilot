@@ -39,4 +39,6 @@ def wait_for_chestnut(timeout: float = 10.) -> None:
     time.sleep(0.1)
 
 def chestnut_compiled() -> bool:
-  return False
+  # A dev checkout can contain Git LFS pointers for the network or either warp.
+  paths = [modeld_pkl_path(True), *(MODELS_DIR / f'big_driving_warp_{size}_tinygrad.pkl' for size in ('1344x760', '1928x1208'))]
+  return all(path.is_file() and path.stat().st_size > 1024 for path in paths)

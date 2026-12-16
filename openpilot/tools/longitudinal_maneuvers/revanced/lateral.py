@@ -1,4 +1,4 @@
-"""Predict steering curvature 200 ms after publication from the original small model's outputs."""
+"""Predict steering curvature 200 ms after publication from the driving model's outputs."""
 from pathlib import Path
 
 import numpy as np
@@ -96,8 +96,8 @@ def predict(parts, speed, params):
 
 
 class LateralFit:
-  def __init__(self):
-    with np.load(WEIGHTS, allow_pickle=False) as archive:
+  def __init__(self, *, big=False):
+    with np.load(WEIGHTS.with_name('big_lateral.npz') if big else WEIGHTS, allow_pickle=False) as archive:
       self.params = dict(archive)
 
   def curvature(self, frames, speed: float) -> float | None:

@@ -23,9 +23,10 @@ def route():
   return inputs, speeds
 
 
-def test_streaming_matches_batch():
+@pytest.mark.parametrize('big', [False, True])
+def test_streaming_matches_batch(big):
   inputs, speeds = route()
-  fit = LateralFit()
+  fit = LateralFit(big=big)
   batch = predict(design(inputs, speeds), speeds, fit.params)
   frames = deque(maxlen=WARMUP+1)
   for i, (row, speed) in enumerate(zip(inputs, speeds, strict=True)):

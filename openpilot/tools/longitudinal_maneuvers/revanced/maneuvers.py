@@ -1,4 +1,4 @@
-"""Lane-change entry correction for the small Model Y steering fit."""
+"""Lane-change entry correction for the Model Y steering fits."""
 from math import hypot, isfinite
 
 from openpilot.cereal import log

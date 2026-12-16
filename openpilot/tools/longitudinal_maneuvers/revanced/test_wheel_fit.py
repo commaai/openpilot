@@ -8,8 +8,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.modeld import get_action_from_model, get_fit_input_action
 from openpilot.tools.longitudinal_maneuvers.revanced.baseline import SMOOTH_SECONDS
-from openpilot.tools.longitudinal_maneuvers.revanced.live import HEAD, INPUT_WIDTH, MAX_FRAME_GAP_NS, LongFit
-from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import WARMUP, features, predict_log, splits, tree_features
+from openpilot.tools.longitudinal_maneuvers.revanced.live import BIG_CHECKPOINT, HEAD, INPUT_WIDTH, MAX_FRAME_GAP_NS, LongFit, load_fits
+from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import WARMUP, WEIGHTS, features, predict_log, splits, tree_features
 
 
 def test_wheel_fit_reference():
@@ -83,6 +83,31 @@ def test_live_matches_offline(models):
   np.testing.assert_allclose(live[WARMUP:], offline[WARMUP:, 0], atol=1e-5)
   fit.reset()
   assert fit.update(models[0]) is None
+
+
+def test_chestnut_fit_and_fallback(models):
+  assert load_fits(True, True, 'other') == (None, None)
+  assert load_fits(False, True, BIG_CHECKPOINT) == (None, None)
+  assert load_fits(False, False, '')[1] is None
+  big, lateral = load_fits(True, True, BIG_CHECKPOINT)
+  small, fallback = load_fits(True, False, '')
+  assert big is not None and small is not None and lateral is not None and fallback is not None
+  assert not np.array_equal(lateral.params['coeff'], fallback.params['coeff'])
+  for model in models:
+    model.big = True
+  live = [big.update(model) for model in models]
+  inputs = np.asarray([features(model) for model in models], dtype=np.float32)
+  expected = predict_log(inputs, WEIGHTS.with_name('big_wheel_fit.npz'))
+  assert live[:WARMUP] == [None] * WARMUP
+  np.testing.assert_allclose(live[WARMUP:], expected[WARMUP:, HEAD], atol=1e-5)
+  assert np.isfinite(lateral.curvature(big.frames, 15.))
+  assert small.update(models[-1]) is None
+  for model in models:
+    model.big = False
+  assert big.update(models[-1]) is None
+  assert not big.frames
+  assert [small.update(model) for model in models[:WARMUP]] == [None] * WARMUP
+  assert np.isfinite(small.update(models[WARMUP]))
 
 
 def model_outputs(speed, action_accel):

@@ -46,8 +46,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
-from openpilot.tools.longitudinal_maneuvers.revanced.lateral import LateralFit
-from openpilot.tools.longitudinal_maneuvers.revanced.live import LongFit
+from openpilot.tools.longitudinal_maneuvers.revanced.live import load_fits
 from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import LaneEntry
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -82,7 +81,7 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
   if fit_accel is None:
     fit_slowdown.initialized = False
   else:
-    # the fit to human driving replaces the near-term accel. without it (big model, dropped frames) plan long drives
+    # the fit to human driving replaces the near-term accel. plan long handles warm-up and dropped frames
     # the early slow down can switch on and off between frames, so filter only that part
     a_fit = fit_accel + fit_slowdown.update(get_accel_from_plan_horizon(fit_accel, *horizon) - fit_accel)
     # the fit sometimes wants to go too early while stopped, so the plan must agree to pull away
@@ -204,6 +203,7 @@ class ModelState:
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    self.checkpoint = jits['metadata']['metadata'].get('model_checkpoint', '')
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
@@ -395,8 +395,10 @@ def main(demo=False):
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
   prev_fit_action = log.ModelDataV2.Action()
-  long_fit = LongFit()
-  lateral_fit = LateralFit() if CP.carFingerprint == TESLA.TESLA_MODEL_Y else None
+  model_y = CP.carFingerprint == TESLA.TESLA_MODEL_Y
+  # Preload the fallback so switching networks needs no file access and starts with an empty history.
+  small_fits = load_fits(model_y, big=False)
+  long_fit, lateral_fit = load_fits(model_y, big=True, checkpoint=model.checkpoint) if model.chestnut else small_fits
   lane_entry = LaneEntry() if lateral_fit is not None else None
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
@@ -495,6 +497,11 @@ def main(demo=False):
       params.put_bool("ChestnutActive", False)
       model = small_model
       assert model is not None
+      long_fit, lateral_fit = small_fits
+      lane_entry = LaneEntry() if lateral_fit is not None else None
+      prev_fit_action = log.ModelDataV2.Action()
+      plan_offset.x = lane_offset.x = 0.
+      fit_slowdown.initialized = False
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0
@@ -519,15 +526,16 @@ def main(demo=False):
       modelv2_send.modelV2.big = model.chestnut
 
       # Never pair a new plan with a stale action. LongFit checks camera continuity.
-      if not modelv2_send.valid or 'action' not in model_output or model.chestnut:
-        long_fit.reset()
+      if not modelv2_send.valid or 'action' not in model_output or long_fit is None:
+        if long_fit is not None:
+          long_fit.reset()
         prev_fit_action = log.ModelDataV2.Action()
         fit_accel = None
       else:
         fit_accel = long_fit.update(modelv2_send.modelV2)
 
       fit_curvature = None
-      if lateral_fit is not None and fit_accel is not None and v_ego > MIN_LAT_CONTROL_SPEED:
+      if lateral_fit is not None and long_fit is not None and fit_accel is not None and v_ego > MIN_LAT_CONTROL_SPEED:
         fit_curvature = lateral_fit.curvature(long_fit.frames, v_ego)
       if lane_entry is not None:
         active = sm['carControl'].latActive and sm.all_checks(['carState', 'carControl', 'controlsState'])

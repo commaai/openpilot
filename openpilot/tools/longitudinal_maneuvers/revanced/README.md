@@ -1,15 +1,30 @@
-# Model Y steering experiment
+# Model Y fits
 
-On `plan-long-revanced`, the Model Y small-model fit adds a correction during the first 2.5 s of a confirmed lane change.
+`plan-long-revanced` uses the Springbock network from openpilot master on Chestnut. The two big fits
+require vision checkpoint `f22e06e5/56320` and on-policy actor `96459b27/32768`. Both use the same
+architecture and targets as the small fits. Each pair has its own weights and camera history.
+
+The big network and both camera warps must be present as complete files. Without Chestnut or with
+LFS pointers, modeld uses the small model. A runtime switch to small clears the fit input and filter state.
+An unrecognized big checkpoint uses the existing plan-long and model steering paths without either fit.
+
+The big fits use paired camera replays from two drives. Training uses manual samples at least five seconds
+from engagement changes and wheel-derived acceleration. The offline xx turn and keep labels help align
+maneuvers during replay. They are unavailable at runtime. The separate evidence from route 3a uses
+recorded interventions and simulated longitudinal responses along a fixed lateral path.
+
+## Steering
+
+Both fits add a correction during the first 2.5 s of a confirmed lane change.
 It uses the initial difference between measured steering and the fit, the planned yaw rate 625 ms ahead and a measured
 steering term that fades out by 1 s. The correction is limited to 0.2 m/s² in speed-scaled curvature and preserves the
 existing 0.9 m/s² bound relative to the model action before lane centering. The lane-change helper still selects the desire.
 Losing the matching blinker, a blind-spot warning, opposing steering input or an interrupted fit stops the correction.
 A held blinker cannot restart it. Turn and keep timing are unchanged.
 
-On `plan-lat-revanced` the steering fit is the default for the Tesla Model Y fingerprint and the small model.
+The steering fit is enabled for the Tesla Model Y fingerprint.
 The existing lane-center correction, lane-change state machine, control limits and longitudinal policy remain in place.
-The big model, missing action, invalid frames and warm-up retain the parent steering path. At or below 0.3 m/s modeld
+Missing actions, invalid frames and warm-up retain the parent steering path. At or below 0.3 m/s modeld
 holds the previous curvature. The predictor uses the same 23 validated frames as LongFit and reads only the last 11.
 It never feeds the fitted action into either model's input history.
 
@@ -54,9 +69,9 @@ They cannot establish lane containment, recovery or closed-loop behavior on anot
 
 # Model Y longitudinal imitation experiment
 
-On this experimental branch the wheel-supervised fit controls gas and brakes by default with the small model. `live.py` selects the 150 ms forecast after model publication. That horizon comes from the training route's configured actuator delay. The fit receives the same filtered action and model timing used for training. Modeld skips the final 300 ms acceleration filter while the fit is active.
+On this experimental branch the wheel-supervised fit controls gas and brakes by default on both supported Model Y networks. `live.py` selects the 150 ms forecast after model publication. That horizon comes from the training route's configured actuator delay. The fit receives the same filtered action and model timing used for training. Modeld skips the final 300 ms acceleration filter while the fit is active.
 
-Plan-long still slows down early for what the plan shows ahead. Only that correction has a 50 ms filter, since it can switch on and off between frames. Plan-long must also agree before the car pulls away from a stop. The filtered plan-long path handles the big model, missing actions and warm-up. The fit needs 23 consecutive usable frames. A frame ID discontinuity, invalid timestamp or capture gap of at least 85 ms restarts the history. A malformed feature width or nonfinite feature or prediction clears the history. Cruise speed and the curve limiter still apply. Lead MPC runs for FCW and does not constrain acceleration.
+Plan-long still slows down early for what the plan shows ahead. Only that correction has a 50 ms filter, since it can switch on and off between frames. Plan-long must also agree before the car pulls away from a stop. The filtered plan-long path handles missing actions and warm-up. The fit needs 23 consecutive usable frames. A frame ID discontinuity, invalid timestamp or capture gap of at least 85 ms restarts the history. A malformed feature width or nonfinite feature or prediction clears the history. Cruise speed and the curve limiter still apply. Lead MPC runs for FCW and does not constrain acceleration.
 
 This is an experiment for evaluation. The recorded drive used a different controller. Replaying its observations cannot establish how the fit responds when its own commands change the gap. The following-distance simulations exercise an independent lead response with synthetic acceleration requests and currently fail on this branch.
 
