@@ -181,19 +181,13 @@ void ChartView::updatePlot(double cur, double min, double max) {
   }
 }
 
-void ChartView::appendCanEvents(const cabana::Signal *sig, const std::vector<const CanEvent *> &events,
-                                std::vector<ImPlotPoint> &vals, std::vector<ImPlotPoint> &step_vals) {
+void ChartView::appendCanEvents(const cabana::Signal *sig, const std::vector<const CanEvent *> &events, std::vector<ImPlotPoint> &vals) {
   vals.reserve(vals.size() + events.size());
-  step_vals.reserve(step_vals.size() + events.size() * 2);
 
   double value = 0;
   for (const CanEvent *e : events) {
     if (sig->getValue(e->dat, e->size, &value)) {
-      const double ts = can->toSeconds(e->mono_time);
-      vals.emplace_back(ts, value);
-      if (!step_vals.empty())
-        step_vals.emplace_back(ts, step_vals.back().y);
-      step_vals.emplace_back(ts, value);
+      vals.emplace_back(can->toSeconds(e->mono_time), value);
     }
   }
 }
@@ -203,22 +197,19 @@ void ChartView::updateSeries(const cabana::Signal *sig, const MessageEventsMap *
     if (!sig || s.sig == sig) {
       if (!msg_new_events) {
         s.vals.clear();
-        s.step_vals.clear();
       }
       auto events = msg_new_events ? msg_new_events : &can->eventsMap();
       auto it = events->find(s.msg_id);
       if (it == events->end() || it->second.empty()) continue;
 
       if (s.vals.empty() || can->toSeconds(it->second.back()->mono_time) > s.vals.back().x) {
-        appendCanEvents(s.sig, it->second, s.vals, s.step_vals);
+        appendCanEvents(s.sig, it->second, s.vals);
       } else {
-        std::vector<ImPlotPoint> vals, step_vals;
-        appendCanEvents(s.sig, it->second, vals, step_vals);
+        std::vector<ImPlotPoint> vals;
+        appendCanEvents(s.sig, it->second, vals);
         if (vals.empty()) continue;
         s.vals.insert(std::lower_bound(s.vals.begin(), s.vals.end(), vals.front().x, xLessThan),
                       vals.begin(), vals.end());
-        s.step_vals.insert(std::lower_bound(s.step_vals.begin(), s.step_vals.end(), step_vals.front().x, xLessThan),
-                           step_vals.begin(), step_vals.end());
       }
 
       if (!can->liveStreaming()) {
@@ -663,18 +654,23 @@ void ChartView::drawSeries() {
       spec.MarkerSize = radius;
       if (first != last) ImPlot::PlotScatter(label.c_str(), &first->x, &first->y, last - first, spec);
     } else {
-      const auto &points = series_type_ == SeriesType::StepLine ? s.step_vals : s.vals;
       // one sample beyond each edge so the line runs out of the plot
-      auto [begin, end] = visibleRange(points);
-      if (begin != points.cbegin()) --begin;
-      if (end != points.cend()) ++end;
+      auto begin = first, end = last;
+      if (begin != s.vals.cbegin()) --begin;
+      if (end != s.vals.cend()) ++end;
+
+      const int pixels = std::max(1, (int)layout_.plot_area.GetWidth());
+      std::vector<ImPlotPoint> envelope;
+      if (end - begin > pixels * 4) {
+        envelope = chart::pixelEnvelope(begin, end, x_min_, x_max_, pixels);
+        begin = envelope.cbegin();
+        end = envelope.cend();
+      }
       if (begin == end) continue;
 
       spec.LineWeight = 2;
-      const int pixels = std::max(1, (int)layout_.plot_area.GetWidth());
-      if (end - begin > pixels * 4) {
-        const auto envelope = chart::pixelEnvelope(begin, end, x_min_, x_max_, pixels);
-        ImPlot::PlotLine(label.c_str(), &envelope.front().x, &envelope.front().y, envelope.size(), spec);
+      if (series_type_ == SeriesType::StepLine) {
+        ImPlot::PlotStairs(label.c_str(), &begin->x, &begin->y, end - begin, spec);
       } else {
         ImPlot::PlotLine(label.c_str(), &begin->x, &begin->y, end - begin, spec);
       }
