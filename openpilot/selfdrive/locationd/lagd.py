@@ -258,11 +258,17 @@ class LateralLagEstimator:
   def handle_log(self, t: float, which: str, msg: capnp._DynamicStructReader):
     if which == "carControl":
       self.lat_active = msg.latActive
+      if not self.lat_active:
+        self.last_lat_inactive_t = t
     elif which == "carState":
       self.steering_pressed = msg.steeringPressed
+      if self.steering_pressed:
+        self.last_steering_pressed_t = t
       self.v_ego = msg.vEgo
     elif which == "controlsState":
       self.steering_saturated = getattr(msg.lateralControlState, msg.lateralControlState.which()).saturated
+      if self.steering_saturated:
+        self.last_steering_saturated_t = t
       self.desired_curvature = msg.desiredCurvature
     elif which == "extrinsicsCalibration":
       self.calibrator.feed_extrinsics_calibration(msg)
@@ -290,12 +296,6 @@ class LateralLagEstimator:
     la_valid = np.abs(la_actual_pose) <= self.max_lat_accel and np.abs(la_desired - la_actual_pose) <= self.max_lat_accel_diff
     calib_valid = self.calibrator.calib_valid
 
-    if not self.lat_active:
-      self.last_lat_inactive_t = self.t
-    if self.steering_pressed:
-      self.last_steering_pressed_t = self.t
-    if self.steering_saturated:
-      self.last_steering_saturated_t = self.t
     if not sensors_valid or not la_valid:
       self.last_pose_invalid_t = self.t
 
@@ -391,6 +391,8 @@ def main():
 
   pm = messaging.PubMaster(['lateralDelay'])
   sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState', 'controlsState', 'carControl'], poll='deviceMotion')
+  # separate sockets to not miss short steeringPressed/latActive/saturated events, SubMaster only keeps the latest message
+  car_sockets = {which: messaging.sub_sock(which) for which in ['carState', 'controlsState', 'carControl']}
 
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
@@ -402,11 +404,11 @@ def main():
 
   while True:
     sm.update()
+    msgs = [(msg.logMonoTime, which, getattr(msg, which)) for which, sock in car_sockets.items() for msg in messaging.drain_sock(sock)]
     if sm.all_checks():
-      for which in sorted(sm.updated.keys(), key=lambda x: sm.logMonoTime[x]):
-        if sm.updated[which]:
-          t = sm.logMonoTime[which] * 1e-9
-          lag_learner.handle_log(t, which, sm[which])
+      msgs += [(sm.logMonoTime[which], which, sm[which]) for which, updated in sm.updated.items() if updated and which not in car_sockets]
+      for log_mono_time, which, msg in sorted(msgs, key=lambda x: x[0]):
+        lag_learner.handle_log(log_mono_time * 1e-9, which, msg)
       lag_learner.update_points()
 
     # 4Hz driven by deviceMotion
