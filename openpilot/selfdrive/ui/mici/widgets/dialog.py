@@ -1,6 +1,7 @@
 import abc
 import math
 import re
+import numpy as np
 import raylib_nb as rl
 from typing import Union
 from collections.abc import Callable
@@ -104,7 +105,9 @@ class BigInputDialog(BigDialogBase):
                minimum_length: int = 1,
                confirm_callback: Callable[[str], None] | None = None,
                auto_return_to_letters: str = "",
-               text_validator: Callable[[str], bool] | None = None):
+               text_validator: Callable[[str], bool] | None = None,
+               scan_callback: Callable[[], None] | None = None):
+    """scan_callback: while nothing is typed, the top right shows a QR code button (where backspace goes) that calls it."""
     super().__init__()
     self._hint_label = UnifiedLabel(hint, font_size=35, text_color=rl.Color(255, 255, 255, int(255 * 0.35)),
                                     font_weight=FontWeight.MEDIUM)
@@ -117,6 +120,10 @@ class BigInputDialog(BigDialogBase):
 
     self._backspace_img = gui_app.texture("icons_mici/settings/keyboard/backspace.png", 42, 36)
     self._backspace_img_alpha = FirstOrderFilter(0, 0.05, 1 / gui_app.target_fps)
+
+    self._scan_callback = scan_callback
+    self._scan_img = qr_icon_texture(self._backspace_img.height + 4) if scan_callback else None
+    self._scan_icon_alpha = FirstOrderFilter(255 if scan_callback else 0, 0.05, 1 / gui_app.target_fps)
 
     self._enter_img = gui_app.texture("icons_mici/settings/keyboard/enter.png", 76, 62)
     self._enter_disabled_img = gui_app.texture("icons_mici/settings/keyboard/enter_disabled.png", 76, 62)
@@ -201,6 +208,12 @@ class BigInputDialog(BigDialogBase):
       color = rl.Color(255, 255, 255, int(self._backspace_img_alpha.x))
       rl.draw_texture_ex(self._backspace_img, rl.Vector2(self._rect.width - self._backspace_img.width - 27, self._rect.y + 14), 0.0, 1.0, color)
 
+    # the QR code button takes backspace's place while there's nothing to delete
+    self._scan_icon_alpha.update(255 * (self._scan_callback is not None and not text))
+    if self._scan_img is not None and self._scan_icon_alpha.x > 1:
+      pos = rl.Vector2(self._rect.width - (self._backspace_img.width + self._scan_img.width) / 2 - 27, self._rect.y + 12)
+      rl.draw_texture_ex(self._scan_img, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(self._scan_icon_alpha.x)))
+
     if not text and self._hint_label.text and not candidate_char:
       # draw description if no text entered yet and not drawing candidate char
       hint_rect = rl.Rectangle(text_field_rect.x, text_field_rect.y,
@@ -241,9 +254,31 @@ class BigInputDialog(BigDialogBase):
     # handle backspace icon click
     if rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._top_right_button_rect) and self._backspace_img_alpha.x > 254:
       self._keyboard.backspace()
+    elif (rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._top_right_button_rect) and
+          self._scan_callback is not None and not self._keyboard.text() and self._scan_icon_alpha.x > 254):
+      self._scan_callback()
     elif rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._top_left_button_rect) and self._enter_img_alpha.x > 254:
       # handle enter icon click
       self._confirm_callback()
+
+
+def qr_icon_texture(size: int) -> rl.Texture:
+  """A white QR code glyph on transparent: three finder patterns and a few data modules on a 7x7 grid."""
+  ss = 4  # supersampled for smooth edges
+  yy, xx = (np.mgrid[0:size * ss, 0:size * ss] + 0.5) * 7 / (size * ss)  # module coordinates
+
+  def box(x0, y0, x1, y1):
+    return (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+
+  mask = np.zeros_like(xx, dtype=bool)
+  for fx, fy in ((0, 0), (4, 0), (0, 4)):
+    mask |= box(fx, fy, fx + 3, fy + 3) & ~box(fx + 0.6, fy + 0.6, fx + 2.4, fy + 2.4)  # ring
+    mask |= box(fx + 1, fy + 1, fx + 2, fy + 2)  # center
+  for dx, dy in ((4, 4), (6, 4), (5, 5), (4, 6), (6, 6)):
+    mask |= box(dx, dy, dx + 1, dy + 1)
+  alpha = (mask.reshape(size, ss, size, ss).mean(axis=(1, 3)) * 255).astype(np.uint8)
+  img = np.ascontiguousarray(np.dstack((np.full_like(alpha, 255),) * 3 + (alpha,)))
+  return rl.load_texture_from_image(rl.Image(img, size, size, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
 
 
 class BigConfirmationCircleButton(BigCircleButton):
