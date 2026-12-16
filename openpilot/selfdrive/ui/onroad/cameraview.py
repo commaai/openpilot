@@ -6,7 +6,6 @@ from msgq.visionipc import VisionIpcClient, VisionBuf
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
-from openpilot.selfdrive.ui.ui_state import ui_state
 
 CONNECTION_RETRY_INTERVAL = 0.2  # seconds between connection attempts
 
@@ -29,7 +28,8 @@ FRAME_COLOR = (color_curve(_display_gamma), 1.0)
 
 
 class CameraView(Widget):
-  def __init__(self, name: str, stream_type: VisionStreamType):
+  def __init__(self, name: str, stream_type: VisionStreamType, follow_onroad: bool = True):
+    """follow_onroad=False skips ui_state, for apps that don't run openpilot's UI state (AGNOS setup)"""
     super().__init__()
     self._name = name
     # Reuse subscribers: destroying a VisionIpcClient doesn't reclaim its msgq reader slot.
@@ -49,17 +49,25 @@ class CameraView(Widget):
     self.frame: VisionBuf | None = None
     self._placeholder_color: rl.Color | None = None
 
-    ui_state.add_offroad_transition_callback(self._offroad_transition)
+    if follow_onroad:
+      from openpilot.selfdrive.ui.ui_state import ui_state
+      ui_state.add_offroad_transition_callback(self._offroad_transition)
 
   def _offroad_transition(self):
+    from openpilot.selfdrive.ui.ui_state import ui_state
     # Discard queued frames from the previous drive without recreating subscribers.
     if ui_state.is_onroad() and self.frame is not None:
-      self.frame = None
-      for client in self._clients.values():
-        client.recv(timeout_ms=0)
-      self._target_client = None
-      self._target_stream_type = None
-      self._switching = False
+      self.discard_frames()
+
+  def discard_frames(self) -> None:
+    """Drop the last frame and anything queued, e.g. before camerad restarts: a client only notices a new
+    camerad on its first frame, so until then the old buffer would keep being shown."""
+    self.frame = None
+    for client in self._clients.values():
+      client.recv(timeout_ms=0)
+    self._target_client = None
+    self._target_stream_type = None
+    self._switching = False
 
   def _set_placeholder_color(self, color: rl.Color):
     """Set a placeholder color to be drawn when no frame is available."""

@@ -1,19 +1,15 @@
-import threading
-
-import numpy as np
 import raylib_nb as rl
 from collections.abc import Callable
 from openpilot.cereal import log
 from openpilot.cereal.visionipc import VisionStreamType
 
-from openpilot.common import qrcode
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.onroad.cabin_camera_dialog import CabinCameraView
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.system.ui.widgets.nav_widget import NavWidget
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, LABEL_COLOR
+from openpilot.selfdrive.ui.mici.widgets.qr_scanner import QRScannerDialog as BaseQRScannerDialog
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog, BigConfirmationDialog
 from openpilot.common.esim.base import Profile
 from openpilot.common.esim.lpa import parse_lpa_activation_code
@@ -53,20 +49,18 @@ class ProfileActionButton(Widget):
       gui_label(self._rect, "Aa", 30, color=color, alignment=TextAlignment.CENTER)
 
 
-class QRScannerDialog(NavWidget):
-  SCAN_INTERVAL_S = 0.25
-  INVALID_CODE_DURATION_S = 1.0
+def _lpa_code(data: str) -> str | None:
+  try:
+    parse_lpa_activation_code(data)
+  except ValueError:
+    return None
+  return data
 
+
+class QRScannerDialog(BaseQRScannerDialog[str]):
   def __init__(self, on_qr_detected: Callable[[str], None]):
-    super().__init__()
-    self._on_qr_detected = on_qr_detected
-    self._camera_view = CabinCameraView("camerad", VisionStreamType.VISION_STREAM_CABIN)
-    self._detected = False
-    self._last_scan_time = 0.0
-    self._invalid_code_until = 0.0
-    self._scan_thread: threading.Thread | None = None
-    self._scan_result: str | None = None
-    self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
+    super().__init__(CabinCameraView("camerad", VisionStreamType.VISION_STREAM_CABIN), _lpa_code, on_qr_detected,
+                     "hold QR code to camera", "not an LPA code")
 
   def show_event(self):
     super().show_event()
@@ -77,62 +71,6 @@ class QRScannerDialog(NavWidget):
     super().hide_event()
     ui_state.params.put_bool("IsDriverViewEnabled", False)
     ui_state.params.put_bool("DisableDriverCameraIR", False)
-
-  def __del__(self):
-    self._camera_view.close()
-
-  def _update_state(self):
-    super()._update_state()
-
-    now = rl.get_time()
-    if self._detected or not self._camera_view.frame or now < self._invalid_code_until:
-      return
-
-    if self._scan_thread is not None:
-      if self._scan_thread.is_alive():
-        return
-      self._scan_thread = None
-      data = self._scan_result
-      if data is not None:
-        try:
-          parse_lpa_activation_code(data)
-        except ValueError:
-          self._invalid_code_until = now + self.INVALID_CODE_DURATION_S
-          self._last_scan_time = self._invalid_code_until
-        else:
-          self._detected = True
-          self.dismiss(lambda: self._on_qr_detected(data))
-        return
-
-    if now - self._last_scan_time < self.SCAN_INTERVAL_S:
-      return
-    self._last_scan_time = now
-
-    frame = self._camera_view.frame
-    y = np.frombuffer(frame.data, dtype=np.uint8, count=frame.height * frame.stride).reshape(frame.height, frame.stride)
-    gray = y[:, :frame.width].copy()  # the vision buffer is recycled under the scan thread
-    self._scan_thread = threading.Thread(target=self._scan, args=(gray,), daemon=True)
-    self._scan_thread.start()
-
-  def _scan(self, gray: np.ndarray):
-    self._scan_result = qrcode.decode(gray)
-
-  def _render(self, rect):
-    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
-    self._camera_view._render(rect)
-
-    if not self._camera_view.frame:
-      gui_label(rect, tr("camera starting"), font_size=54, font_weight=FontWeight.BOLD,
-                alignment=TextAlignment.CENTER)
-    else:
-      label_y = rect.y + rect.height * 3 / 4
-      label_rect = rl.Rectangle(rect.x, label_y + (rect.height - label_y) / 2 - 20, rect.width, 40)
-      text = "not an LPA code" if rl.get_time() < self._invalid_code_until else "hold QR code to camera"
-      gui_label(label_rect, text, font_size=32, font_weight=FontWeight.MEDIUM,
-                alignment=TextAlignment.CENTER,
-                color=rl.Color(255, 255, 255, int(255 * 0.9)))
-
-    rl.end_scissor_mode()
 
 
 class InstallingProfileDialog(BigDialog):
