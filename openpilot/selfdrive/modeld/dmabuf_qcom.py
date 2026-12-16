@@ -41,8 +41,8 @@ def supports_qcom_dmabuf(device: str) -> bool:
 
 
 def import_qcom_dmabuf_tensor(device: str, buf: Any, nbytes: int) -> Tensor:
-  dev = Device[device]
-  iface: Any = getattr(dev, 'iface')
+  dev: Any = Device[device]
+  iface = dev.iface
   from tinygrad.runtime.autogen import msm_drm
 
   fd = int(buf.fd)
