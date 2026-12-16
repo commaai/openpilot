@@ -212,7 +212,8 @@ class TestStopGoManeuvers(unittest.TestCase):
       sent, t_step = toyota_chain(sg.Launch('stopped', target))
       t, _, out = sent.T
       before = (t > t_step - 0.5) & (t < t_step - 0.05)
-      assert np.allclose(out[before], -2.0, atol=0.01), (target, out[before])
+      # a firm, steady hold while stopped: -2.0 on master-style controllers, ACCEL_MIN (-3.5) on the all-TSS2 controller
+      assert np.ptp(out[before]) < 0.01 and out[before].max() <= -2.0 + 0.01, (target, out[before])
       after = t >= t_step
       if target > 0:
         t_pos = first_positive(t, out, t_step)
@@ -225,8 +226,8 @@ class TestStopGoManeuvers(unittest.TestCase):
           # launches take seconds to come back from that
           assert 0.4 < t_pos < 2.5, (target, t_pos)
       elif skips_standstill_windup():
-        # a 0 request at a standstill isn't a launch: the car stays held at -2
-        assert np.allclose(out[after], -2.0, atol=0.01), out[after].max()
+        # a 0 request at a standstill isn't a launch: the car stays held (at -2, or ACCEL_MIN on the all-TSS2 controller)
+        assert np.allclose(out[after], out[before][-1], atol=0.01), out[after].max()  # keeps holding at the same level
       else:
         # a 0 launch never asks for positive accel, so it isn't skipped: the 4 m/s^3 rate limit ramps it up from -2. That
         # ramp is negative error for the Toyota PID, whose integrator winds to about -0.2 and then only unwinds slowly
