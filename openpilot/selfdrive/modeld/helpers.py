@@ -43,3 +43,11 @@ def chestnut_compiled() -> bool:
   # the big model is only built for releases, in a dev checkout it's a git LFS pointer
   return path.is_file() and path.stat().st_size > 1024 and all(
     (MODELS_DIR / f'big_driving_warp_{size}_tinygrad.pkl').is_file() for size in ('1344x760', '1928x1208'))
+
+def chestnut_after_load(loaded: bool, already_retried: bool) -> tuple[bool, bool]:
+  # ChestnutActive false is what raises bigModelFailed. The first failed load
+  # still has to set it, or that drive only shows commIssue and mtbf counts
+  # the miss against the four. One onroad cycle retries a crank that cut power.
+  if loaded:
+    return True, False
+  return False, not already_retried
