@@ -28,6 +28,110 @@ def _write_if_exists(val: str, path: str) -> None:
     sudo_write(val, path)
 
 
+class _DrmGpuUsageTracker:
+  def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 10.0):
+    self.proc_root = proc_root
+    self.full_rescan_s = full_rescan_s
+    self._drm_fds: set[tuple[str, str]] = set()
+    self._seen_fds: dict[str, set[str]] = {}
+    self._unreadable_pids: set[str] = set()
+    self._last_full_scan: float = -full_rescan_s
+    self._prev_clients: dict[str, int] = {}
+    self._prev_ns: int | None = None
+
+  def _scan_pid_fds(self, pid: str, force: bool = False) -> None:
+    fd_dir = f"{self.proc_root}/{pid}/fd"
+    try:
+      cur_fds = set(os.listdir(fd_dir))
+    except PermissionError:
+      self._unreadable_pids.add(pid)
+      return
+    except OSError:
+      self._seen_fds.pop(pid, None)
+      return
+
+    prev_fds = set() if force else self._seen_fds.get(pid, set())
+    for fd in cur_fds - prev_fds:
+      try:
+        if os.readlink(f"{fd_dir}/{fd}").startswith("/dev/dri/"):
+          self._drm_fds.add((pid, fd))
+      except OSError:
+        continue
+    closed_fds = prev_fds - cur_fds
+    for fd in closed_fds:
+      self._drm_fds.discard((pid, fd))
+    self._seen_fds[pid] = cur_fds
+
+  def _read_clients(self, now_s: float) -> dict[str, int]:
+    try:
+      cur_pids = {p for p in os.listdir(self.proc_root) if p.isdigit()}
+    except OSError:
+      return {}
+
+    force = (now_s - self._last_full_scan) >= self.full_rescan_s
+    if force:
+      self._drm_fds.clear()
+      self._seen_fds.clear()
+      self._unreadable_pids.clear()
+      self._last_full_scan = now_s
+    else:
+      self._unreadable_pids.intersection_update(cur_pids)
+      dead_pids = [pid for pid in self._seen_fds if pid not in cur_pids]
+      for pid in dead_pids:
+        del self._seen_fds[pid]
+      if dead_pids:
+        self._drm_fds = {(pid, fd) for pid, fd in self._drm_fds if pid in cur_pids}
+
+    for pid in cur_pids:
+      if pid in self._unreadable_pids:
+        continue
+      self._scan_pid_fds(pid, force=force)
+
+    clients: dict[str, int] = {}
+    stale: list[tuple[str, str]] = []
+    for pid, fd in self._drm_fds:
+      try:
+        with open(f"{self.proc_root}/{pid}/fdinfo/{fd}") as f:
+          cid = None
+          ns = None
+          for line in f:
+            if line.startswith("drm-client-id:"):
+              cid = line.split(":", 1)[1].strip()
+            elif line.startswith("drm-engine-gpu:"):
+              ns = int(line.split(":", 1)[1].strip().split()[0])
+          if cid is not None and ns is not None:
+            clients[cid] = max(clients.get(cid, 0), ns)
+          else:
+            stale.append((pid, fd))
+      except (OSError, ValueError):
+        stale.append((pid, fd))
+    for item in stale:
+      self._drm_fds.discard(item)
+    return clients
+
+  def sample(self) -> float:
+    now_ns = time.monotonic_ns()
+    clients = self._read_clients(now_ns * 1e-9)
+    if self._prev_ns is None:
+      self._prev_ns = now_ns
+      self._prev_clients = clients
+      return 0.0
+    dt_ns = now_ns - self._prev_ns
+    if dt_ns <= 0:
+      return 0.0
+    busy_ns = 0
+    for cid, ns in clients.items():
+      prev = self._prev_clients.get(cid)
+      if prev is None:
+        if ns <= dt_ns:
+          busy_ns += ns
+      elif ns > prev:
+        busy_ns += ns - prev
+    self._prev_ns = now_ns
+    self._prev_clients = clients
+    return min(100.0, max(0.0, 100.0 * busy_ns / dt_ns))
+
+
 def affine_irq(val, action, quiet: bool = False):
   irqs = get_irqs_for_action(action)
   if len(irqs) == 0:
@@ -420,10 +524,10 @@ class HardwareComma(HardwareBase):
         with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
           used, total = f.read().strip().split()
         return 100.0 * int(used) / int(total)
-      if os.path.exists('/sys/class/devfreq/5000000.gpu/cur_freq'):
-        cur_f = int(Path('/sys/class/devfreq/5000000.gpu/cur_freq').read_text().strip())
-        max_f = int(Path('/sys/class/devfreq/5000000.gpu/max_freq').read_text().strip())
-        return 100.0 * cur_f / max_f if max_f > 0 else 0
+      if os.path.exists('/sys/class/drm/renderD128'):
+        if not hasattr(self, '_drm_gpu_tracker'):
+          self._drm_gpu_tracker = _DrmGpuUsageTracker()
+        return self._drm_gpu_tracker.sample()
     except Exception:
       pass
     return 0
