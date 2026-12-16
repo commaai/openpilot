@@ -8,6 +8,7 @@ from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import PLAN_END, 
 
 WEIGHTS = Path(__file__).with_name('lateral.npz')
 SPEED_FLOOR = 4.  # Keep curvature errors visible at low speed.
+MAX_ACTION_DELTA = .9
 KNOTS = np.array([0, 4, 6, 8, 10, 12, 15, 19])
 TIMES = np.asarray(MC.T_IDXS, dtype=np.float32)
 LAGS = (1, 2, 5, 10)
@@ -91,7 +92,7 @@ def predict(parts, speed, params):
   # Bound the change from the original action in speed-scaled curvature units.
   # Retain some response to the model even when the plan disagrees with it.
   action = parts[0][:, 0]
-  return (action + .9 * np.tanh(estimate - action)) / scale(speed)
+  return (action + MAX_ACTION_DELTA * np.tanh(estimate - action)) / scale(speed)
 
 
 class LateralFit:

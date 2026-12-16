@@ -48,6 +48,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.tools.longitudinal_maneuvers.revanced.lateral import LateralFit
 from openpilot.tools.longitudinal_maneuvers.revanced.live import LongFit
+from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import LaneEntry
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -396,6 +397,7 @@ def main(demo=False):
   prev_fit_action = log.ModelDataV2.Action()
   long_fit = LongFit()
   lateral_fit = LateralFit() if CP.carFingerprint == TESLA.TESLA_MODEL_Y else None
+  lane_entry = LaneEntry() if lateral_fit is not None else None
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
@@ -527,6 +529,9 @@ def main(demo=False):
       fit_curvature = None
       if lateral_fit is not None and fit_accel is not None and v_ego > MIN_LAT_CONTROL_SPEED:
         fit_curvature = lateral_fit.curvature(long_fit.frames, v_ego)
+      if lane_entry is not None:
+        active = sm['carControl'].latActive and sm.all_checks(['carState', 'carControl', 'controlsState'])
+        fit_curvature = lane_entry.update(fit_curvature, sm['controlsState'].curvature, sm['carState'], modelv2_send.modelV2, DH.desire, active)
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,

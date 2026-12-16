@@ -1,5 +1,12 @@
 # Model Y steering experiment
 
+On `plan-long-revanced`, the Model Y small-model fit adds a correction during the first 2.5 s of a confirmed lane change.
+It uses the initial difference between measured steering and the fit, the planned yaw rate 625 ms ahead and a measured
+steering term that fades out by 1 s. The correction is limited to 0.2 m/s² in speed-scaled curvature and preserves the
+existing 0.9 m/s² bound relative to the model action before lane centering. The lane-change helper still selects the desire.
+Losing the matching blinker, a blind-spot warning, opposing steering input or an interrupted fit stops the correction.
+A held blinker cannot restart it. Turn and keep timing are unchanged.
+
 On `plan-lat-revanced` the steering fit is the default for the Tesla Model Y fingerprint and the small model.
 The existing lane-center correction, lane-change state machine, control limits and longitudinal policy remain in place.
 The big model, missing action, invalid frames and warm-up retain the parent steering path. At or below 0.3 m/s modeld
