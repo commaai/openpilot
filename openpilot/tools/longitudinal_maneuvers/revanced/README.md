@@ -15,12 +15,16 @@ recorded interventions and simulated longitudinal responses along a fixed latera
 
 ## Steering
 
-Both fits add a correction during the first 2.5 s of a confirmed lane change.
-It uses the initial difference between measured steering and the fit, the planned yaw rate 625 ms ahead and a measured
-steering term that fades out by 1 s. The correction is limited to 0.2 m/s² in speed-scaled curvature and preserves the
-existing 0.9 m/s² bound relative to the model action before lane centering. The lane-change helper still selects the desire.
-Losing the matching blinker, a blind-spot warning, opposing steering input or an interrupted fit stops the correction.
-A held blinker cannot restart it. Turn and keep timing are unchanged.
+The steering regression includes the active desire and the number of model frames since its rising edge.
+It uses the input sent to the driving model before the lane-change helper updates. The camera model receives one pulse.
+The fit continues to see the command while the helper keeps it active. Losing the matching blinker, a blind-spot warning,
+opposing steering input or an interrupted fit clears the command. A held blinker cannot restart it.
+
+Five features per desire family capture direction, elapsed time, disagreement between the plan and the action,
+recent yaw changes and the longer plan shape. Left and right share mirrored weights. The predicted desire state
+scales these features, which enter the same bounded regression as the base features. The weights were estimated on
+the two manual drives with the original coefficients frozen. With no accepted command the base result is unchanged.
+The live helper emits lane changes only. The turn and keep weights were evaluated with replayed commands.
 
 The steering fit is enabled for the Tesla Model Y fingerprint.
 The existing lane-center correction, lane-change state machine, control limits and longitudinal policy remain in place.
@@ -39,7 +43,7 @@ The starting estimate uses plan yaw rate at 352 ms and planned speed. A robust r
 with an additional loss on consecutive changes. The final correction from the original action is bounded by
 0.9 divided by max(speed, 4) squared in inverse meters, before the lane correction. There is no additional output filter.
 
-## Reproduce the lateral fit
+## Reproduce the original single-drive lateral fit
 
 Run from the repository root with `PYTHONPATH=.`. Use a private working directory with the route-aligned steering
 targets, intent index and paired replay histories. The extraction and audit scripts are archived with these inputs on

@@ -3,105 +3,102 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from openpilot.cereal import log
+from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
-from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import LaneEntry, LANE_FRAMES, MAX_ACTION_DELTA
+from openpilot.selfdrive.modeld.modeld import model_submaster
+from openpilot.tools.longitudinal_maneuvers.revanced.lateral import EDGE_END, MAX_ACTION_DELTA, LateralFit, design, predict, scale
+from openpilot.tools.longitudinal_maneuvers.revanced.live import INPUT_WIDTH
+from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import DesireTracker
+from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import WARMUP
+
+Desire = log.Desire
 
 
-def request(sign=-1, speed=20.):
-  return SimpleNamespace(vEgo=speed, leftBlinker=sign == -1, rightBlinker=sign == 1,
+def request(sign=-1):
+  return SimpleNamespace(vEgo=20., leftBlinker=sign == -1, rightBlinker=sign == 1,
                          leftBlindspot=False, rightBlindspot=False, steeringPressed=False, steeringTorque=0.)
 
 
-def test_lane_entry_direction_duration_and_bounds():
-  speed = 20.
-  velocity = SimpleNamespace(x=[speed]*33, y=[0.]*33)
-  for desire, sign in ((log.Desire.laneChangeLeft, -1), (log.Desire.laneChangeRight, 1)):
-    entry = LaneEntry()
-    model = SimpleNamespace(velocity=velocity, orientationRate=SimpleNamespace(z=[sign*.04]*33), action=SimpleNamespace(desiredCurvature=0.))
-    for i in range(LANE_FRAMES + 2):
-      model.frameId = i
-      result = entry.update(0., 0., request(sign, speed), model, desire, True)
-      if i < LANE_FRAMES:
-        assert 0. < result * speed**2 * sign <= .200001
-      else:
-        assert result == 0.
-    model.frameId += 1
-    assert entry.update(0., 0., request(0), model, log.Desire.none, True) == 0.
-    model.frameId += 1
-    fit = sign * MAX_ACTION_DELTA / speed**2
-    assert abs(entry.update(fit, fit, request(sign, speed), model, desire, True)) <= abs(fit)
-
-
-@pytest.mark.parametrize('fault', ['inactive', 'drop', 'missing', 'nan', 'slow', 'direction', 'cancel', 'opposed', 'blocked', 'hazards'])
-def test_lane_entry_requires_new_edge_after_fault(fault):
-  tracker = LaneEntry()
-  model = SimpleNamespace(velocity=SimpleNamespace(x=[20.]*33, y=[0.]*33), orientationRate=SimpleNamespace(z=[0.]*33),
-                          action=SimpleNamespace(desiredCurvature=0.))
-  for i in range(10):
-    model.frameId = i + int(fault == 'drop' and i >= 2)
-    fit = None if fault == 'missing' and i == 2 else 0.
-    measured = np.nan if fault == 'nan' and i == 2 else 0.
-    speed = 0. if fault == 'slow' and i == 2 else 20.
-    desire = log.Desire.laneChangeRight if fault == 'direction' and i >= 2 else log.Desire.laneChangeLeft
-    car = request(1 if desire == log.Desire.laneChangeRight else -1, speed)
+@pytest.mark.parametrize('fault', ['inactive', 'drop', 'nan', 'slow', 'direction', 'cancel', 'opposed', 'blocked', 'hazards'])
+def test_interruption_requires_new_edge(fault):
+  tracker = DesireTracker()
+  for i in range(8):
+    frame = i + int(fault == 'drop' and i >= 2)
+    desire = Desire.laneChangeRight if fault == 'direction' and i >= 2 else Desire.laneChangeLeft
+    car = request(1 if desire == Desire.laneChangeRight else -1)
     if i == 2:
+      if fault in ('slow', 'nan'):
+        car.vEgo = 0. if fault == 'slow' else np.nan
       car.leftBlinker = fault != 'cancel'
       car.rightBlinker = fault == 'hazards'
       car.leftBlindspot = fault == 'blocked'
       car.steeringPressed = fault == 'opposed'
       car.steeringTorque = -1.
-    result = tracker.update(fit, measured, car, model, desire, not (fault == 'inactive' and i == 2))
-    if i >= 2:
-      assert result == fit
-    else:
-      assert result < 0.
+    expected = (desire, i) if i < 2 else (Desire.none, 0)
+    assert tracker.update(desire, frame, car, not (fault == 'inactive' and i == 2)) == expected
 
 
-def test_confirmed_lane_change_uses_only_the_original_desire():
+def test_modeld_control_checks_at_camera_rate(monkeypatch):
+  monkeypatch.setenv('SIMULATION', '0')
+  monkeypatch.setattr(messaging, 'sub_sock', lambda *args, **kwargs: None)
+  sm = model_submaster()
+  services = ['carState', 'carControl', 'controlsState']
+  msgs = [messaging.new_message(s, valid=True).as_reader() for s in services]
+  assert not sm.all_checks(services)
+  for i in range(21):
+    sm.update_msgs(1. + i * DT_MDL, msgs)
+  assert sm.all_checks(services)
+  sm.update_msgs(2. + DT_MDL, [messaging.new_message('carState', valid=False).as_reader(), *msgs[1:]])
+  assert not sm.all_checks(services)
+  sm.update_msgs(2. + 2 * DT_MDL, msgs)
+  assert sm.all_checks(services)
+  sm.update_msgs(2. + 5 * DT_MDL, msgs[1:])
+  assert not sm.all_checks(services)
+
+
+def test_same_frame_as_model_input():
   helper = DesireHelper()
-  entry = LaneEntry()
-  car = SimpleNamespace(vEgo=20., leftBlindspot=False, rightBlindspot=False, standstill=False, canValid=True,
-                        rightBlinker=False, steeringTorque=0.)
-  model = log.ModelDataV2.new_message()
-  model.velocity.x = [20.] * 33
-  model.velocity.y = model.orientationRate.z = [0.] * 33
-  for i in range(-1, 25):
-    model.frameId = i + 100
-    model.timestampEof = round(model.frameId * DT_MDL * 1e9)
-    car.leftBlinker = i >= 0
-    car.steeringPressed = i == 1
+  tracker = DesireTracker()
+  for i in range(65):
+    car = request(-1 if i > 0 else 0)
+    car.steeringPressed = i == 2
     car.steeringTorque = float(car.steeringPressed)
-    desire = helper.desire
-    assert desire == (log.Desire.laneChangeLeft if i >= 2 else log.Desire.none)
-    curvature = entry.update(0., 0., car, model, desire, True)
-    if 2 <= i < 22:
-      assert curvature < 0.
-    else:
-      assert curvature == 0.
-    helper.update(car, True, 1.)
-
-
-def test_lane_feedback_fades_out():
-  entry = LaneEntry()
-  model = SimpleNamespace(velocity=SimpleNamespace(x=[15.]*33, y=[0.]*33), orientationRate=SimpleNamespace(z=[0.]*33),
-                          action=SimpleNamespace(desiredCurvature=0.))
-  for i in range(LANE_FRAMES):
-    model.frameId = i
-    result = entry.update(0., .001, request(1, 15.), model, log.Desire.laneChangeRight, True)
-    if i * DT_MDL >= 1.:
-      assert result == 0.
-    else:
-      assert result > 0.
+    # Model inference uses the previous update, including the final frame before completion.
+    expected = (Desire.laneChangeLeft, i - 3) if 3 <= i <= 60 else (Desire.none, 0)
+    assert tracker.update(helper.desire, i, car, True) == expected
+    helper.update(car, True, float(i < 60))
 
 
 def test_no_repeat_until_signal_clears():
-  entry = LaneEntry()
-  model = SimpleNamespace(velocity=SimpleNamespace(x=[20.]*33, y=[0.]*33), orientationRate=SimpleNamespace(z=[0.]*33),
-                          action=SimpleNamespace(desiredCurvature=0.))
+  tracker = DesireTracker()
   for i in range(5):
-    model.frameId = i
-    desire = log.Desire.laneChangeLeft if i % 2 == 0 else log.Desire.none
-    value = entry.update(0., 0., request(0 if i == 3 else -1), model, desire, True)
-    assert (value < 0.) == (i in (0, 4))
+    desire = Desire.laneChangeLeft if i % 2 == 0 else Desire.none
+    command, age = tracker.update(desire, i, request(0 if i == 3 else -1), True)
+    assert (command == Desire.laneChangeLeft) == (i in (0, 4))
+    assert age == 0
+
+
+@pytest.mark.parametrize('big', [False, True])
+@pytest.mark.parametrize('left', [Desire.turnLeft, Desire.laneChangeLeft, Desire.keepLeft])
+def test_desire_requires_matching_model_support(big, left):
+  fit = LateralFit(big=big)
+  frames = np.zeros((WARMUP + 1, INPUT_WIDTH), dtype=np.float32)
+  speed = 20.
+  reference = fit.curvature(frames, speed)
+  assert fit.curvature(frames, speed, left, 0) == reference
+  # Mirror the predicted and commanded directions together.
+  commands = []
+  for desire in (left, left + 1):
+    frames.fill(0.)
+    frames[:, EDGE_END+12+desire] = 1.
+    baseline = fit.curvature(frames, speed)
+    assert fit.curvature(frames, speed, 2*left+1-desire, 0) == baseline
+    value = fit.curvature(frames, speed, desire, 1)
+    assert value != baseline
+    assert abs(value) * scale(speed) <= MAX_ACTION_DELTA
+    speeds = np.full(len(frames), speed, dtype=np.float32)
+    batch = predict(design(frames, speeds), speeds, fit.params, desire, 1)
+    assert value == pytest.approx(batch[-1], abs=1e-7)
+    commands.append(value)
+  assert commands[0] == pytest.approx(-commands[1], abs=1e-7)

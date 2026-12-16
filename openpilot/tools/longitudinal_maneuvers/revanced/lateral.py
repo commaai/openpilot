@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
+from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants as MC
 from openpilot.tools.longitudinal_maneuvers.revanced.wheel_fit import PLAN_END, WARMUP
 
@@ -15,6 +16,10 @@ LAGS = (1, 2, 5, 10)
 LEAD_END = PLAN_END + len(MC.LEAD_T_OFFSETS) * (1 + 8 * MC.LEAD_TRAJ_LEN)
 EDGE_END = LEAD_END + 2 * (MC.NUM_LANE_LINES + MC.NUM_ROAD_EDGES) * MC.IDX_N
 NOMINAL = 4  # Scaled yaw rate at knot 6, 352 ms into the plan.
+DESIRE_DECAY = .65  # seconds
+DESIRE_FAMILIES = 3  # turn, lane change, keep
+DESIRE_STATE = -(1 + MC.DESIRE_PRED_LEN) * DESIRE_FAMILIES
+YAW_TREND = LAGS.index(5) * 16 + NOMINAL - 2  # Plan at 352 ms compared to five frames ago.
 
 
 def scale(speed):
@@ -86,9 +91,27 @@ def normalize(parts, center, spread):
   return matrix
 
 
-def predict(parts, speed, params):
+def desire_features(parts, desire, age):
+  motion, history, odd, _ = parts
+  # Each family shares weights for mirrored left/right maneuvers. The model
+  # reports left minus right, while positive curvature turns to the right.
+  family = (desire - 1) // 2
+  direction = -1 if desire % 2 else 1
+  support = np.clip(-direction * odd[:, DESIRE_STATE + family], 0., 1.)
+  gain = min(1., (age + 1) / 2.) * support
+  recent = np.exp(-age * DT_MDL / DESIRE_DECAY)
+  disagreement = np.tanh((motion[:, NOMINAL] - motion[:, 0]) / .45)
+  trend = np.tanh(history[:, YAW_TREND] / .35)
+  shape = np.tanh((motion[:, 9] - motion[:, 7]) / .6)  # 3.53 s versus 1.41 s
+  return np.column_stack([direction * gain * recent, disagreement * gain, disagreement * gain * recent,
+                          trend * gain * recent, shape * gain * recent]).astype(np.float32)
+
+
+def predict(parts, speed, params, desire=0, age=0):
   normalized = normalize(parts, params['center'], params['spread'])
   estimate = parts[0][:, NOMINAL] + normalized @ params['coeff']
+  if 1 <= desire <= 2 * DESIRE_FAMILIES:
+    estimate += desire_features(parts, desire, age) @ params['intent'][(desire - 1) // 2]
   # Bound the change from the original action in speed-scaled curvature units.
   # Retain some response to the model even when the plan disagrees with it.
   action = parts[0][:, 0]
@@ -100,11 +123,11 @@ class LateralFit:
     with np.load(WEIGHTS.with_name('big_lateral.npz') if big else WEIGHTS, allow_pickle=False) as archive:
       self.params = dict(archive)
 
-  def curvature(self, frames, speed: float) -> float | None:
+  def curvature(self, frames, speed: float, desire: int = 0, age: int = 0) -> float | None:
     # LongFit already checks width, finiteness and continuity, and clears its deque on every reset.
     if len(frames) <= WARMUP or not np.isfinite(speed):
       return None
     inputs = np.stack([frames[i] for i in range(-max(LAGS)-1, 0)])
     speeds = np.full(len(inputs), speed, dtype=np.float32)  # Only the current action depends on measured speed.
-    value = float(predict(design(inputs, speeds, latest=True), speeds[-1:], self.params)[0])
+    value = float(predict(design(inputs, speeds, latest=True), speeds[-1:], self.params, desire, age)[0])
     return value if np.isfinite(value) else None
