@@ -308,7 +308,7 @@ class TrainingGuideMaxSpeed(NavScroller):
       GreyBigButton("adaptive cruise control", "scroll to continue",
                     gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
       GreyBigButton("", "On your car, the stock cruise control system controls your speed."),
-      GreyBigButton("", "That means openpilot doesn't control the gas or brakes."),
+      GreyBigButton("", "That means openpilot does not control the gas or brakes."),
       GreyBigButton("", "Adjust the speed and following distance using your cruise control buttons."),
     ]
     op_long_cards = [
