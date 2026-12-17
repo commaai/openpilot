@@ -443,7 +443,11 @@ class BigMultiParamToggle(BigMultiToggle):
     self._load_value()
 
   def _load_value(self):
-    self.set_value(self._options[self._params.get(self._param) or 0])
+    value = self._params.get(self._param)
+    if value not in range(len(self._options)):
+      # not one of the options (e.g. saved by another branch): show the default
+      value = self._params.get_default_value(self._param) or 0
+    self.set_value(self._options[value])
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     super()._handle_mouse_release(mouse_pos)
