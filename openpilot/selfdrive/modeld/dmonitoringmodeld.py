@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
 import base64
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob, compile_copy
 from tinygrad.tensor import Tensor
 import time
 import pickle
@@ -39,8 +39,8 @@ class ModelState:
     self.warp_inputs_np = {'transform': np.zeros((3,3), dtype=np.float32)}
     self.warp_inputs = {k: Tensor(v, device='NPY') for k,v in self.warp_inputs_np.items()}
     self.frame_buf_params = get_nv12_info(cam_w, cam_h)
-    self.tensor_inputs = {k: Tensor(v, device=self.DEV).realize() for k,v in self.numpy_inputs.items()}
-    self.calib_host = Tensor(self.numpy_inputs['calib'], device='NPY')._buffer()
+    self.copy_calib = compile_copy(Tensor(self.numpy_inputs['calib'], device='NPY').to(self.DEV))
+    self.tensor_inputs = {'calib': self.copy_calib()}
     self._blob_cache : dict[int, Tensor] = {}
     self.model_run = jits['run']
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
@@ -51,7 +51,7 @@ class ModelState:
     self.numpy_inputs['calib'][0,:] = calib
 
     t1 = time.perf_counter()
-    self.tensor_inputs['calib']._buffer().copy_from(self.calib_host)
+    self.copy_calib()
 
     ptr = np.frombuffer(buf.data, dtype=np.uint8).ctypes.data
     # There is a ringbuffer of imgs, just cache tensors pointing to all of them
