@@ -1,0 +1,144 @@
+"""Original Parallax v3. Single-step NumPy inference with the three fixed 950-step predictors."""
+from functools import lru_cache
+import hashlib
+import io
+from pathlib import Path
+
+import numpy as np
+
+WEIGHTS = Path(__file__).with_name("parallax_v3.npz")
+SHA256 = "c7d82d26c3c9bbbee69d814a3bd7f598d4a99f8bf14a17ff3afa4b3d1e249353"
+SIGNATURE = "14c00ad9f1dae4cffd882a54aca03c555e6f470c64cdf9964fe1e7b00514d538"
+SEEDS = (11, 29, 43)
+OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
+INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
+SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
+
+
+@lru_cache(maxsize=1)
+def weights():
+  payload = WEIGHTS.read_bytes()
+  if hashlib.sha256(payload).hexdigest() != SHA256:
+    raise ValueError("Parallax v3 weights failed SHA-256 verification")
+  with np.load(io.BytesIO(payload), allow_pickle=False) as z:
+    p = dict(z)
+  if (p.pop("identity").tobytes().hex() != SIGNATURE or int(p.pop("step")) != 950
+      or tuple(p.pop("seeds")) != SEEDS or not np.array_equal(p["scale"], [1, 5, 1, 2, 2, 10])):
+    raise ValueError("Unexpected Parallax model identity")
+  for value in p.values():
+    if value.dtype != np.float32 or not np.isfinite(value).all():
+      raise ValueError("Invalid Parallax parameter")
+    value.flags.writeable = False
+  return p
+
+
+def _softmax(x):
+  y = np.exp(x - x.max(axis=-1, keepdims=True))
+  return y / y.sum(axis=-1, keepdims=True)
+
+
+def _silu(x):
+  with np.errstate(over="ignore"):
+    return x / (1. + np.exp(-x))
+
+
+def _inputs(args):
+  result = []
+  for name, value, shape in zip(INPUTS, args, SHAPES, strict=True):
+    x = np.asarray(value)
+    if x.shape == (1, *shape):
+      x = x[0]
+    if x.shape != shape:
+      raise ValueError(f"Expected one {name} tensor of shape {shape}, got {x.shape}")
+    if name in ("valid", "available", "history"):
+      if x.dtype != np.bool_:
+        raise ValueError(f"Expected boolean {name}")
+    else:
+      if x.dtype.kind != "f":
+        raise ValueError(f"Expected floating point {name}")
+      x = np.asarray(x, dtype=np.float32)
+      if not np.isfinite(x).all():
+        raise ValueError(f"Nonfinite {name}")
+    result.append(x)
+  if not result[1][0] or not result[-1][0]:
+    raise ValueError("Current motion and visual slots are required")
+  return result
+
+
+class Head:
+  """One observation per call. The leading dimension inside the network indexes ensemble seeds."""
+  def __init__(self):
+    p = weights()
+    self.scale = p["scale"]
+    self.params = p
+    self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items()
+                   if k.endswith(".weight") and v.ndim == 3}
+
+  def _fc(self, name, x):
+    w, b = self.linear[name]
+    y = x @ w
+    if b is not None:
+      y += b[:, None, :]
+    return y
+
+  def _norm(self, name, x):
+    y = x - x.mean(-1, keepdims=True)
+    y /= np.sqrt((y * y).mean(-1, keepdims=True) + 1.e-5)
+    return y * self.params[name+".weight"][:, None, :] + self.params[name+".bias"][:, None, :]
+
+  def _recent(self, prefix, x, valid, heads):
+    z = self._fc(prefix+".embed", x) + self.params[prefix+".position"][:, 0]
+    qkv = self._fc(prefix+".qkv", self._norm(prefix+".norm", z))
+    q, k, v = qkv.reshape(3, 4, 3, heads, -1).transpose(2, 0, 3, 1, 4)
+    score = (q[:, :, :1] @ k.swapaxes(-1, -2)) / np.float32(k.shape[-1]**.5)
+    score[..., ~valid] = -np.inf
+    prior = (_softmax(score) @ v).reshape(3, 1, -1)
+    return z[:, :1] + self._fc(prefix+".mix", prior)
+
+  def _decode(self, motion, signal):
+    fc = self._fc
+    pair = np.concatenate((motion, signal), axis=-1)
+    intent = signal + fc("intent.2", _silu(fc("intent.0", pair)))
+    features = np.concatenate((motion, intent), axis=-1)
+    result = []
+    for i in ("0", "1"):
+      branch = fc("branch."+i+".2", _silu(fc("branch."+i+".0", features)))
+      result.append(fc("read."+i, motion + branch))
+    return features, np.concatenate(result, axis=-1)
+
+  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history):
+    fc = self._fc
+    motion = self._recent("motion", x, valid, 3) + .18 * fc("summary.1", summary[None])
+    signal = self._recent("signal", sig, valid, 2)
+    request = self._norm("request.0", np.concatenate((motion, signal), axis=-1))
+    ask = _silu(fc("request.1", request))
+    content = fc("content", ask).reshape(3, 2, 512)
+    attention = (content @ grid.T) / np.float32(512.**.5)
+    image_scores = attention + fc("position", ask).reshape(3, 2, 32)
+    image = fc("gridout", fc("spatial.1", _softmax(image_scores) @ grid).reshape(3, 1, 32))
+
+    # An extra null key has zero logit and value, including when all remote slots are masked.
+    score = np.zeros((3, 1, 7), dtype=np.float32)
+    score[..., :6] = (ask @ fc("memoryk", older).swapaxes(-1, -2)) / 4.
+    score[..., :6][..., ~available] = -np.inf
+    remote = fc("memoryout", _softmax(score)[..., :6] @ fc("memoryv", older))
+
+    root = motion + .12 * image + .10 * remote
+    features, out = self._decode(root, signal)
+    spatial = cells.reshape(1024, 36)
+    missing = ~history
+    for _ in range(2):
+      query = _silu(fc("query.1", self._norm("query.0", features))) + fc("path", out)
+      rays = fc("look", query).reshape(3, 2, 36)
+      scores = (rays @ spatial.T) / 6.
+      scores.reshape(3, 2, 8, 128)[:, :, missing, :] = -np.inf
+      view = (_softmax(scores) @ spatial).reshape(3, 1, 72)
+      features, out = self._decode(root + .15 * fc("mix.1", view), signal)
+    if not np.isfinite(out).all():
+      raise ValueError("Nonfinite Parallax forecast")
+    return out[:, 0]
+
+  def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
+    """Return float32 [m/s², °/s, m/s², m, m/s, °]. Horizons are 0.5 s for the first three and 2 s otherwise."""
+    values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
+    return self._raw(*values).mean(axis=0) * self.scale

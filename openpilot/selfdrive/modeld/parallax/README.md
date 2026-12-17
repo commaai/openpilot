@@ -1,0 +1,72 @@
+# Parallax v3 offline replay
+
+This package measures the original three-seed Parallax v3 fit from a stream of Big model outputs. It returns an in-memory forecast or writes a diagnostic NPZ. It starts no services, publishes no messages, and makes no change to modeld or vehicle controls.
+
+## Quick start
+
+Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
+
+```sh
+python -m unittest openpilot.selfdrive.modeld.parallax.tests.test_head openpilot.selfdrive.modeld.parallax.tests.test_runner
+python -m openpilot.tools.replay.parallax_replay --help
+```
+
+This smoke check generates 36 synthetic inputs in a new directory. It exercises decoding, feature history, both heads and the local results file. Its values have no driving interpretation.
+
+```sh
+mkdir parallax-smoke
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+from openpilot.selfdrive.modeld.parallax.vision.taps import WIDTH
+
+folder = Path('parallax-smoke')
+frame = np.arange(36, dtype=np.int64)
+with (folder/'state.npz').open('xb') as stream:
+  np.savez(stream, frame_id=frame, timestamp_ns=frame*50_000_000, speed=np.full(36, 8.5),
+           curvature=np.zeros(36), left=frame > 27, right=np.zeros(36, bool))
+with (folder/'rows.npy').open('xb') as stream:
+  np.save(stream, np.zeros((36, WIDTH), np.float32))
+PY
+python -m openpilot.tools.replay.parallax_replay parallax-smoke/state.npz parallax-smoke/results.npz --rows parallax-smoke/rows.npy
+```
+
+Expect six ready forecasts. Use the `ready` mask when reading results. The first 30 consecutive motion samples after reset have no prediction. These rows use NaN for numeric requests and −1 for the source frame. The simulator supplies 100 ordinary warm-up exposures, so it has predictions before takeover. An optional contiguous, earlier `prefix` advances only visual and historical context.
+
+## Packed camera replay
+
+Obtain the original Big ONNX export for checkpoint
+`f22e06e5-3b3f-48d2-a6b9-2f32dc20e707/56320/96459b27-133d-440c-9c50-3eb0f95bcb58/32768`.
+The original source SHA-256 must be
+`566a4f637f27abb7aed1a952f30f713ff272d2662d2ace89dd924a7fe0e8a905`.
+This base graph is external. The standard small driving model and compiled Big binaries lack the required internal tensors. The exporter checks the pinned Big checkpoint, graph checksum, and packaged projection, then adds read-only taps without changing recurrent outputs.
+
+```sh
+python -m openpilot.selfdrive.modeld.parallax.vision.export big_driving_supercombo.onnx parallax.onnx
+python -m openpilot.tools.replay.parallax_replay state.npz results.npz --images packed.npy --graph parallax.onnx --inputs inputs.npz
+```
+
+The reference export has SHA-256 `de54189a3b502fb031ec12f36fa1421a4c5ffaacd9a9acebf5c2063a72fb018d`.
+Use a new filename for each export and results file. Keep one continuous stream per invocation. Supply NumPy numeric arrays without object data.
+
+| File | Fields |
+| --- | --- |
+| state.npz | Equal-length vectors `frame_id`, `timestamp_ns`, `speed` in m/s, `curvature` in 1/m positive right, `left` and `right` current blinker switches. Optional Boolean `prefix`. |
+| packed.npy | N × 2 × 6 × 128 × 256 uint8, one model-ready narrow and wide YUV pair per tick, in that order. |
+| inputs.npz | `pulse` N × 8, `action` N × 2, `traffic` N × 2. Omit this file if the fields are in state.npz. |
+| rows.npy | Alternative input of N × 22,040 float32 values, one unparsed, augmented Big row per tick. |
+
+Blinker switches feed causal signal history. Big receives the actual one-frame rising-edge desire pulse from the caller, or eight zeros. A held switch does not imply a pulse. Use the observed action times and traffic convention. The reference replay used lateral and longitudinal action times [0.37651372, 0.525] s and traffic [1, 0].
+
+## Stream contract
+
+- Instantiate `CameraRunner` from `pipeline` with a `vision.replay.Replay` instance for packed images. Call `reset()` at boundaries. Duplicate, decreasing or malformed samples clear both states and raise an error. A positive frame gap or an interval outside 35–65 ms clears both before that frame. For precomputed rows, the producer must reset the recurrent network at those same boundaries.
+- `ParallaxRunner.step_output` takes frame ID, timestamp, measured speed and curvature, the two current lamp states and the augmented row. Its plan and lane metadata are current. Visual features and the transformer summary are delayed by three exposures, nominally 150 ms. The packaged weights average seeds 11, 29 and 43 at step 950.
+- The six outputs are mean acceleration, yaw rate in degrees/s and lateral acceleration over 0.5 s, then rightward displacement, speed change and heading change in degrees over 2 s. The acceleration request uses the existing curve-speed limiter at zero roll followed by clipping to −3.5 through +2 m/s². Above 0.3 m/s the curvature request is yaw rate in radians/s divided by speed with a 1 m/s floor. Below or at that threshold it is zero. The stop bit comes from the existing `should_stop` helper, separate from any vehicle brake latch.
+- `Forecast.as_action()` returns a field mapping for an offline action builder. No automatic fallback or activation is installed. The caller owns the camera transforms, timestamps, raw signal observations and desire edge generation. Application startup, hardware compilation, compute scheduling, actuator delays and deployment safety are outside this replay. Row timings exclude Big inference. Packed timings include CPU inference and exclude image preparation.
+
+## Scope of the hardware measurement
+
+A separate isolated comma four benchmark used AGNOS 20.6. This branch targets AGNOS 20.8. It ran a compiled Big graph, a 1344 × 760 identity warp of synthetic NV12 fixtures, transfers, decoding, context, three heads and the curve limiter. The CLI above instead uses prepacked inputs and ONNX Runtime for its image mode.
+
+The compiled benchmark took 10.648 s to load and 1,237.318 ms on the first call. All 259 subsequent calls were under 50 ms. Across 160 frames after 100 warm-up ticks, median latency was 42.191 ms, p95 was 44.515 ms, p99 was 44.736 ms and the maximum was 44.825 ms. These figures exclude real camera acquisition, upstream signal processing, messaging and controls. They do not establish sustained live performance or compatibility with the target OS. No live driving service ran as part of the benchmark.
