@@ -41,7 +41,7 @@ Bridge the video streams from the device, then decode them with `compressed_vipc
 
 To actually display the stream, run `watch3` in separate terminal:
 
-```cd ~/openpilot/selfdrive/ui/ && ./watch3.py```
+```cd ~/openpilot/openpilot/selfdrive/ui/ && ./watch3.py```
 
 ## compressed_vipc.py usage
 ```
@@ -60,6 +60,6 @@ options:
 
 ## Example:
 ```
-cd ~/openpilot/tools/camerastream && ./compressed_vipc.py --cams 0
-cd ~/openpilot/selfdrive/ui/ && ./watch3.py
+cd ~/openpilot/openpilot/tools/camerastream && ./compressed_vipc.py --cams 0
+cd ~/openpilot/openpilot/selfdrive/ui/ && ./watch3.py
 ```
