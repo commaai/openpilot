@@ -68,15 +68,15 @@ def test_modeld_interrupted_history():
   for i in range(31):
     model, _ = frame_events(state, publish, row, i, 0., 0.)
   assert model.modelV2.action.shouldStop
-  # one invalid frame: the old action for that frame only, then v3 continues with its history
+  # one invalid frame: v3's last command is held, then v3 continues with its history
   invalid, _ = frame_events(state, publish, row, 31, 0., 0., valid=False)
-  assert not invalid.modelV2.action.shouldStop
+  assert invalid.modelV2.action.to_dict() == model.modelV2.action.to_dict()
   assert state.parallax_runner.context.last_frame_id == 30
   after, _ = frame_events(state, publish, row, 32, 0., 0.)
   assert after.modelV2.action.shouldStop
-  # three invalid frames in a row restart the warm-up
-  for i in (33, 34, 35):
-    frame_events(state, publish, row, i, 0., 0., valid=False)
+  # three invalid frames in a row: held for two, then the old action, and the warm-up restarts
+  held = [frame_events(state, publish, row, i, 0., 0., valid=False)[0].modelV2.action.shouldStop for i in (33, 34, 35)]
+  assert held == [True, True, False]
   restarted, _ = frame_events(state, publish, row, 36, 0., 0.)
   assert not restarted.modelV2.action.shouldStop
   assert state.parallax_runner.context.last_frame_id == 36

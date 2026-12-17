@@ -75,10 +75,14 @@ class ParallaxRunner:
     self.context = Context() if context is None else context
     self.heads = Head() if heads is None else heads
     self.curve = CurveSpeed(DT_MDL)
+    self.last_action = None  # the last forecast's controls, modeld holds them through short skips
+    self.held = 0
 
   def reset(self):
     self.context.reset()
     self.curve.reset()
+    self.last_action = None
+    self.held = 0
 
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, model, prefix=False):
     """Supply modelV2 or a CurvePlan. The first 30 motion frames and optional earlier prefix return None."""

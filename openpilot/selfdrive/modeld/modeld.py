@@ -234,26 +234,30 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   """Select both controls from the same exposure. Preserve the stock diagnostic action field."""
   if runner is None:
     return fallback
-  if not valid or row is None:
-    # a skipped frame: the context bridges short gaps and restarts after longer ones
-    return fallback
+  result = None
   # Tesla reports small negative speeds when stopped or rolling back
   speed = max(0., car_state.vEgo)
-  if not (math.isfinite(speed) and math.isfinite(curvature)):
+  # a skipped frame: the context bridges short gaps and restarts after longer ones
+  if valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
+    try:
+      result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
+                                  car_state.leftBlinker, car_state.rightBlinker, row)
+    except Exception:
+      runner.reset()
+      # a traceback every frame slows modeld down, log at most every 10 s
+      now = time.monotonic()
+      if now - PARALLAX_LOG_TIME[0] > 10.:
+        PARALLAX_LOG_TIME[0] = now
+        cloudlog.exception('Parallax replay frame rejected')
+  if result is not None:
+    runner.last_action, runner.held = result.as_action(), 0
+  elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
+    # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
+    runner.held += 1
+  else:
+    runner.last_action = None
     return fallback
-  try:
-    result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
-                                car_state.leftBlinker, car_state.rightBlinker, row)
-    if result is not None:
-      return log.ModelDataV2.Action(**result.as_action(), actionAcceleration=fallback.actionAcceleration)
-  except Exception:
-    runner.reset()
-    # a traceback every frame slows modeld down, log at most every 10 s
-    now = time.monotonic()
-    if now - PARALLAX_LOG_TIME[0] > 10.:
-      PARALLAX_LOG_TIME[0] = now
-      cloudlog.exception('Parallax replay frame rejected')
-  return fallback
+  return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 
 class ModelState:
