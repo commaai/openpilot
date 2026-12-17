@@ -52,6 +52,10 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
+def ui_exited(started: bool, params: Params, CP: car.CarParams) -> bool:
+  ui = managed_processes["ui"]
+  return ui.proc is not None and not ui.shutting_down and ui.proc.exitcode is not None
+
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
@@ -92,6 +96,8 @@ procs = [
 
   PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run),
+  NativeProcess("ui_error", "openpilot/system/ui", ["./text.py", "openpilot UI stopped unexpectedly", "--no-button"],
+                ui_exited, enabled=COMMA_HARDWARE),
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
