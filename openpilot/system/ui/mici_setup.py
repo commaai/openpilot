@@ -12,6 +12,7 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.cereal import log
+from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.filter_simple import BounceFilter
 from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
 from openpilot.common.realtime import config_realtime_process, set_core_affinity
@@ -19,6 +20,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.common.utils import run_cmd
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.qr_scan import (CameradProcess, NotInstallable, WifiCredentials, github_installer_url, parse_github_branch,
+                                             parse_software_qr, parse_wifi_qr)
 from openpilot.system.ui.lib.wifi_manager import WifiManager, ConnectStatus
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.nav_widget import NavWidget
@@ -27,8 +30,10 @@ from openpilot.system.ui.widgets.scroller import NavScroller, ITEM_SPACING
 from openpilot.system.ui.widgets.slider import LargerSlider
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton
-from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillButton
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton, qr_icon_texture
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton, BigPillButton
+from openpilot.selfdrive.ui.mici.widgets.qr_scanner import QRScannerDialog
+from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 
 NetworkType = log.DeviceState.NetworkType
 
@@ -98,6 +103,36 @@ class NetworkConnectivityMonitor:
 
       if self._stop_event.wait(timeout=1.0):
         break
+
+
+class SetupCameraView(CameraView):
+  """The cabin camera without openpilot's UI state, zoomed like the eSIM scanner's"""
+  ZOOM = 1.5
+
+  def __init__(self):
+    super().__init__("camerad", VisionStreamType.VISION_STREAM_CABIN, follow_onroad=False)
+
+  def _calc_frame_matrix(self, rect: rl.Rectangle):
+    base = super()._calc_frame_matrix(rect)
+    base[0, 0] *= self.ZOOM
+    base[1, 1] *= self.ZOOM
+    return base
+
+
+class SetupQRScannerDialog[T](QRScannerDialog[T]):
+  """The eSIM scanner, with camerad started by setup since openpilot's manager isn't running"""
+
+  def __init__(self, parse: Callable[[str], T | None], on_qr_detected: Callable[[T], None], hint: str, invalid_hint: str):
+    super().__init__(SetupCameraView(), parse, on_qr_detected, hint, invalid_hint)
+    self._camerad = CameradProcess()
+
+  def show_event(self):
+    super().show_event()
+    self._camerad.start()
+
+  def hide_event(self):
+    super().hide_event()
+    self._camerad.stop()
 
 
 class StartPage(Widget):
@@ -272,6 +307,10 @@ class NetworkSetupPageBase(NavScroller):
     self._wifi_button = WifiNetworkButton(self._wifi_manager)
     self._wifi_button.set_click_callback(lambda: gui_app.push_widget(self._wifi_ui))
 
+    self._scan_wifi_button = BigButton("scan wi-fi\nQR code", "", qr_icon_texture(64))
+    self._scan_wifi_button.set_click_callback(self._push_wifi_scanner)
+    self._wifi_scanner: SetupQRScannerDialog[WifiCredentials] | None = None
+
     self._prev_has_internet = False
     self._prev_wifi_connected = False
     self._pending_has_internet_scroll: float | None = None  # stores time to use as delay
@@ -292,11 +331,22 @@ class NetworkSetupPageBase(NavScroller):
     self._scroller.add_widgets([
       self._connect_button,
       self._wifi_button,
+      self._scan_wifi_button,
       self._continue_button,
       self._waiting_button,
     ])
 
     gui_app.add_nav_stack_tick(self._nav_stack_tick)
+
+  def _push_wifi_scanner(self):
+    if self._wifi_scanner is None:  # camera clients hold msgq reader slots, so make one and reuse it
+      self._wifi_scanner = SetupQRScannerDialog(parse_wifi_qr, self._connect_scanned_wifi,
+                                                "hold wi-fi QR code to camera", "not a wi-fi QR code")
+    gui_app.push_widget(self._wifi_scanner)
+
+  def _connect_scanned_wifi(self, creds: WifiCredentials):
+    cloudlog.info(f"connecting to scanned wi-fi network {creds.ssid!r} ({creds.security}, hidden={creds.hidden})")
+    self._wifi_manager.connect_to_network(creds.ssid, creds.password, hidden=creds.hidden)
 
   def show_event(self):
     super().show_event()
@@ -419,6 +469,8 @@ class Setup(Widget):
 
     self._custom_software_warning_page = CustomSoftwareWarningPage(lambda: self._push_network_setup(True), self._pop_to_software_selection)
 
+    self._software_scanner: SetupQRScannerDialog[str] | None = None
+
     self._downloading_page = DownloadingPage()
 
     gui_app.add_nav_stack_tick(self._nav_stack_tick)
@@ -451,13 +503,23 @@ class Setup(Widget):
     if not custom_software:
       self._download(OPENPILOT_URL)
     else:
-      def handle_keyboard_result(text):
-        url = text.strip()
-        if url:
-          self._download(url)
+      self._push_software_keyboard()
 
-      keyboard = BigInputDialog("custom software URL...", confirm_callback=handle_keyboard_result, auto_return_to_letters="./")
-      gui_app.push_widget(keyboard)
+  def _push_software_scanner(self):
+    if self._software_scanner is None:
+      self._software_scanner = SetupQRScannerDialog(parse_software_qr, self._download,
+                                                    "hold software QR code to camera", "not a software URL")
+    gui_app.push_widget(self._software_scanner)
+
+  def _push_software_keyboard(self):
+    def handle_keyboard_result(text):
+      url = text.strip()
+      if url:
+        self._download(url)
+
+    keyboard = BigInputDialog("custom software URL...", confirm_callback=handle_keyboard_result, auto_return_to_letters="./",
+                              scan_callback=self._push_software_scanner)
+    gui_app.push_widget(keyboard)
 
   def _download(self, url: str):
     # autocomplete incomplete URLs
@@ -476,6 +538,16 @@ class Setup(Widget):
     gui_app.push_widget(self._downloading_page)
 
   def _download_thread(self):
+    # a GitHub branch link, scanned or typed: install it through installer.comma.ai
+    try:
+      gh = parse_github_branch(self.download_url)
+      if gh is not None:
+        self.download_url = github_installer_url(gh)
+        cloudlog.info(f"GitHub branch {gh} -> {self.download_url}")
+    except NotInstallable as e:
+      self._download_failed_reason = str(e)
+      return
+
     try:
       import tempfile
 
