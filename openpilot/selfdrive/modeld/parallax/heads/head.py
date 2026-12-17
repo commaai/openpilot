@@ -1,4 +1,4 @@
-"""Parallax fleet 10 h. Seed 11 at step 950, no averaging. 250 ms steering-wheel target with lane-helper training."""
+"""Parallax V3 both. Personal V3 data, seed 43, 250 ms steering-wheel target, lane-change-only inputs."""
 from functools import lru_cache
 import hashlib
 import io
@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "563cfce3c8ad985b35c438d7103682cdd059d73d2584525c5525757dfbed7758"
-SIGNATURE = "2183b916721678c3ce7771ccfed37688ede3dfbd22699b2dbcc86f0fa2d9518f"
-SEEDS = (11,)
+SHA256 = "1bbeab6cc6f97ea9d150ecf917aaee9209701ca0a80a15edc1ef62ceb26751e8"
+SIGNATURE = "c930f74c591f9714784950247b9efe047f36e9ff31ab46c0403fbb18349eb804"
+SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
 SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
@@ -68,7 +68,7 @@ def _inputs(args):
 class Head:
   """One observation per call. The leading dimension inside the network indexes ensemble seeds.
 
-  seeds: which of SEEDS to run and average. This bundle contains only seed 11."""
+  seeds: which of SEEDS to run and average. This bundle contains only seed 43."""
   def __init__(self, seeds=SEEDS):
     p = weights()
     idx = [SEEDS.index(seed) for seed in seeds]

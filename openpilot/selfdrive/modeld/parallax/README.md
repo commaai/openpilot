@@ -1,6 +1,6 @@
-# Parallax fleet 10h
+# Parallax v3 offline replay
 
-This build uses the 10-hour fleet fit, seed 11 at step 950. Training targets the steering request implied by the measured wheel angle 250 ms later. The driving model receives lane-change requests from the stock helper. The fit also sees the raw blinker history. The standalone replay CLI writes diagnostic forecasts.
+This package measures the original three-seed Parallax v3 fit from a stream of Big model outputs. It returns an in-memory forecast or writes a diagnostic NPZ. The standalone CLI has no messaging. In an explicitly isolated replay the modeld integration selects the resulting acceleration, curvature and stop fields for both modelV2 and drivingModelData. Ordinary startup and the downstream planner, controls, car controller and safety limits are unchanged.
 
 ## Active modeld test
 
@@ -12,7 +12,7 @@ python -m pytest -q openpilot/selfdrive/modeld/parallax/tests/test_modeld.py
 
 The fast test uses generated Big output rows. It exercises the actual modeld parser, message builders and action selection and checks that both controls replace the fallback only after warm-up. It requires no recorded route, network model file, physical camera or vehicle.
 
-With Chestnut, modeld drives with Parallax fleet 10h by default. It loads `models/big_driving_parallax_tinygrad.pkl` (set `PARALLAX_V3_MODEL` to use another path) in place of the stock Big graph. The compiled graph must match SHA-256 `3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available. Missing or incompatible artifacts load the stock Big model and the old action path. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up, and the old action is used until it ends.
+With Chestnut, modeld drives with Parallax v3 by default. It loads `models/big_driving_parallax_tinygrad.pkl` (set `PARALLAX_V3_MODEL` to use another path) in place of the stock Big graph. The compiled graph must match SHA-256 `3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available. Missing or incompatible artifacts load the stock Big model and the old action path. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up, and the old action is used until it ends.
 
 ## Quick start
 
@@ -58,7 +58,7 @@ python -m openpilot.selfdrive.modeld.parallax.vision.export big_driving_supercom
 python -m openpilot.tools.replay.parallax_replay state.npz results.npz --images packed.npy --graph parallax.onnx --inputs inputs.npz
 ```
 
-The reference export has SHA-256 `b00fa8e1369f48e15d8e5205b0e2454078c8457e894539e76ce35545b484c9b3`.
+The reference export has SHA-256 `de54189a3b502fb031ec12f36fa1421a4c5ffaacd9a9acebf5c2063a72fb018d`.
 Use a new filename for each export and results file. Keep one continuous stream per invocation. Supply NumPy numeric arrays without object data.
 
 | File | Fields |
@@ -73,7 +73,7 @@ Blinker switches feed causal signal history. Big receives the actual one-frame r
 ## Stream contract
 
 - Instantiate `CameraRunner` from `pipeline` with a `vision.replay.Replay` instance for packed images. Call `reset()` at boundaries. Duplicate, decreasing or malformed samples clear both states and raise an error. A positive frame gap or an interval outside 35–65 ms clears both before that frame. For precomputed rows, the producer must reset the recurrent network at those same boundaries.
-- `ParallaxRunner.step_output` takes frame ID, timestamp, measured speed and curvature, the two current lamp states and the augmented row. Its plan and lane metadata are current. Visual features and the transformer summary are delayed by three exposures, nominally 150 ms. The packaged weights are the fleet 10 h fit, seed 11 at step 950, without averaging.
+- `ParallaxRunner.step_output` takes frame ID, timestamp, measured speed and curvature, the two current lamp states and the augmented row. Its plan and lane metadata are current. Visual features and the transformer summary are delayed by three exposures, nominally 150 ms. The packaged weights average seeds 11, 29 and 43 at step 950.
 - The six outputs are mean acceleration, yaw rate in degrees/s and lateral acceleration over 0.5 s, then rightward displacement, speed change and heading change in degrees over 2 s. The acceleration request uses the existing curve-speed limiter at zero roll followed by clipping to −3.5 through +2 m/s². Above 0.3 m/s the curvature request is yaw rate in radians/s divided by speed with a 1 m/s floor. Below or at that threshold it is zero. The stop bit comes from the existing `should_stop` helper, separate from any vehicle brake latch.
 - `Forecast.as_action()` returns a field mapping for an offline action builder. No automatic fallback or activation is installed. The caller owns the camera transforms, timestamps, raw signal observations and desire edge generation. Application startup, hardware compilation, compute scheduling, actuator delays and deployment safety are outside this replay. Row timings exclude Big inference. Packed timings include CPU inference and exclude image preparation.
 
