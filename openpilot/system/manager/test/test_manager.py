@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
@@ -25,6 +26,22 @@ class TestManager(OpenpilotTestCase):
 
   def test_duplicate_procs(self):
     assert len(procs) == len(managed_processes), "Duplicate process names"
+
+  def test_ui_error(self):
+    params, CP = Params(), Mock()
+    ui = managed_processes["ui"]
+    should_run = managed_processes["ui_error"].should_run
+    with patch.object(ui, "proc", None), patch.object(ui, "shutting_down", False):
+      assert not should_run(False, params, CP)
+      proc = Mock(exitcode=None)
+      ui.proc = proc
+      assert not should_run(True, params, CP)
+      for code in (0, 1, -11):
+        proc.exitcode = code
+        assert should_run(False, params, CP)
+        assert should_run(True, params, CP)
+      ui.shutting_down = True
+      assert not should_run(True, params, CP)
 
   def test_set_params_with_default_value(self):
     params = Params()
