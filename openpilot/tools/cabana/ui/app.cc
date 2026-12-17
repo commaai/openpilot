@@ -81,7 +81,8 @@ void glfwErrorCallback(int error, const char *description) {
 void paceFrame() {
   using clock = std::chrono::steady_clock;
   static clock::duration period = [] {
-    const GLFWvidmode *mode = glfwGetVideoMode(glfwGetPrimaryMonitor());
+    GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+    const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
     int hz = (mode != nullptr && mode->refreshRate > 0) ? mode->refreshRate : 60;
     return std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / hz));
   }();
@@ -172,7 +173,7 @@ public:
     ImPlot::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (glfwGetPrimaryMonitor()) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.ConfigViewportsNoDecoration = true;
     io.ConfigDockingTransparentPayload = true;
     io.IniFilename = nullptr;

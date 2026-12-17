@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tools/jotpluggler/cli.h"
 #include "tools/jotpluggler/common.h"
 #include "tools/jotpluggler/map.h"
 
@@ -72,7 +73,6 @@ struct UiMetrics {
 
 std::filesystem::path resolve_layout_path(const std::string &layout_arg);
 std::filesystem::path autosave_path_for_layout(const std::filesystem::path &layout_path);
-std::vector<std::string> available_layout_names();
 
 SketchLayout make_empty_layout();
 void cancel_rename_tab(UiState *state);

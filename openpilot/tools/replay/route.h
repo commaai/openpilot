@@ -44,6 +44,7 @@ public:
   Route(const std::string &route, const std::string &data_dir = {}, bool auto_source = false);
   bool load();
   RouteLoadError lastError() const { return err_; }
+  const std::string &originalName() const { return route_string_; }
   inline const std::string &name() const { return route_.str; }
   inline const std::time_t datetime() const { return date_time_; }
   inline const std::string &dir() const { return data_dir_; }
