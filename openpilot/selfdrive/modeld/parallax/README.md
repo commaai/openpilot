@@ -82,3 +82,24 @@ Blinker switches feed causal signal history. Big receives the actual one-frame r
 A separate isolated comma four benchmark used AGNOS 20.6. This branch targets AGNOS 20.8. It ran a compiled Big graph, a 1344 × 760 identity warp of synthetic NV12 fixtures, transfers, decoding, context, three heads and the curve limiter. The CLI above instead uses prepacked inputs and ONNX Runtime for its image mode.
 
 The compiled benchmark took 10.648 s to load and 1,237.318 ms on the first call. All 259 subsequent calls were under 50 ms. Across 160 frames after 100 warm-up ticks, median latency was 42.191 ms, p95 was 44.515 ms, p99 was 44.736 ms and the maximum was 44.825 ms. These figures exclude real camera acquisition, upstream signal processing, messaging and controls. They do not establish sustained live performance or compatibility with the target OS. No live driving service ran as part of the benchmark.
+
+## In-memory camera and controller checks
+
+The fast tests include generated model outputs and an A/B comparison of captured controller messages. They exercise the longitudinal planner, controls and the Model Y controller. The transport captures serialization in process. No interface to a physical car is opened.
+
+```sh
+python -m pytest -q openpilot/selfdrive/modeld/parallax/tests
+```
+
+For the optional camera test, use the augmented ONNX export described above and a CPU warp generated locally by the matching tinygrad checkout. Only use a trusted locally built warp file, since its format is a Python pickle. Set the environment in the shell used for this test.
+
+```sh
+export DEV=CPU:LLVM
+export PYTHONPATH="$PWD:$PWD/tinygrad_repo:$PWD/opendbc_repo:$PWD/msgq_repo"
+python tinygrad_repo/examples/openpilot/compile_warp.py --frame 1344,760,1408,768,384,1622016 --warp-to 512x256 --layout yuv420 --frames 2 --output cpu-warp.pkl --benchmark-runs 1 --retargetable
+python -m openpilot.selfdrive.modeld.parallax.tests.camera_replay parallax.onnx cpu-warp.pkl
+```
+
+The camera test generates 40 pairs of moving patterns by default. For an external test sequence, append `--images packed.npy --inputs inputs.npz`. Supply at least 40 pairs and include `speed`, `curvature`, `left`, `right`, `pulse`, `action` and `traffic` in the NPZ. This smoke check assumes a continuous 20 Hz sequence. The fixture embeds the packed pairs in full-size NV12 buffers, runs the identity warp and compares every recovered byte. The host adapter reuses ModelState input packing, recurrent queues, the production output parser and the action selection function. It substitutes CPU ONNX Runtime for the compiled AMD inference. This excludes physical camera acquisition and online calibration.
+
+The last ten frames must select V3. Any fallback after the first 30 fails the test. Expect 100 steering and 50 longitudinal messages captured in memory. The default generated pattern tests the connection between components. Evaluating driving behavior requires separate scenarios.
