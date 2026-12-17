@@ -201,7 +201,7 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 
 # Big with Chestnut uses the Parallax v2 weights by default. It accepts only the measured augmented Big artifact.
 # A missing or wrong artifact loads the stock Big model and the old action path.
-PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
+PARALLAX_AMD_SHA256 = '8902f2d9b2c62e558dbd5194a08f1c97b2d4b02c43a534ec3872fe9ac0567931'
 PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2

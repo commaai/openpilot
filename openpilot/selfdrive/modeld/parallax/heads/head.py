@@ -1,4 +1,4 @@
-"""Parallax v2. Seed 11 with a 250 ms steering-wheel target."""
+"""Parallax fleet 10 h. Seed 11 at step 950, no averaging. 250 ms steering-wheel target with lane-helper training."""
 from functools import lru_cache
 import hashlib
 import io
@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "5a394bd39d9fac289fa7c6c2e702dfd182453c823ee7552e3734dd74fbe11ab5"
-SIGNATURE = "c6cb564133eaf1f1e0c6d278f09b1deaf2c826a89e6a579df7ad90c999767053"
+SHA256 = "563cfce3c8ad985b35c438d7103682cdd059d73d2584525c5525757dfbed7758"
+SIGNATURE = "2183b916721678c3ce7771ccfed37688ede3dfbd22699b2dbcc86f0fa2d9518f"
 SEEDS = (11,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
