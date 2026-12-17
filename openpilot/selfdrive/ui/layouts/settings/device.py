@@ -23,8 +23,13 @@ DESCRIPTIONS = {
   'pair_device': tr_noop("Pair your device with comma connect (connect.comma.ai) and claim your comma prime offer."),
   'cabin_camera': tr_noop("Preview the cabin camera to ensure that driver monitoring has good visibility. (vehicle must be off)"),
   'reset_calibration': tr_noop("openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
+  'max_time_offroad': tr_noop("Device will automatically shutdown after set time once the engine is turned off. (30h is the default)"),
   'review_guide': tr_noop("Review the rules, features, and limitations of openpilot"),
 }
+
+
+# Max Time Offroad options in minutes, adapted from sunnypilot (0 = always on)
+MAX_TIME_OFFROAD_OPTIONS = [0, 5, 10, 15, 30, 60, 120, 180, 300, 600, 1440, 1800]
 
 
 class DeviceLayout(Widget):
@@ -33,6 +38,7 @@ class DeviceLayout(Widget):
 
     self._params = Params()
     self._select_language_dialog: MultiOptionDialog | None = None
+    self._max_time_offroad_dialog: MultiOptionDialog | None = None
     self._fcc_dialog: HtmlModal | None = None
     self._training_guide: TrainingGuide | None = None
 
@@ -64,6 +70,8 @@ class DeviceLayout(Widget):
                   self._on_review_training_guide, enabled=ui_state.is_offroad),
       button_item(lambda: tr("Regulatory"), lambda: tr("VIEW"), callback=self._on_regulatory, enabled=ui_state.is_offroad),
       button_item(lambda: tr("Change Language"), lambda: tr("CHANGE"), callback=self._show_language_dialog),
+      button_item(lambda: tr("Max Time Offroad"), self._max_time_offroad_label, lambda: tr(DESCRIPTIONS['max_time_offroad']),
+                  callback=self._show_max_time_offroad_dialog),
       self._power_off_btn,
     ]
     return items
@@ -90,6 +98,28 @@ class DeviceLayout(Widget):
     self._select_language_dialog = MultiOptionDialog(tr("Select a language"), multilang.languages, multilang.codes[multilang.language],
                                                      option_font_weight=FontWeight.UNIFONT, callback=handle_language_selection)
     gui_app.push_widget(self._select_language_dialog)
+
+  @staticmethod
+  def _format_max_time_offroad(value: int) -> str:
+    label = tr("Always On") if value == 0 else f"{value}" + tr("m") if value < 60 else f"{value // 60}" + tr("h")
+    label += tr(" (Default)") if value == 1800 else ""
+    return label
+
+  def _max_time_offroad_label(self) -> str:
+    return self._format_max_time_offroad(self._params.get("MaxTimeOffroad") or 0)
+
+  def _show_max_time_offroad_dialog(self):
+    options = [self._format_max_time_offroad(value) for value in MAX_TIME_OFFROAD_OPTIONS]
+
+    def handle_selection(result: DialogResult):
+      if result == DialogResult.CONFIRM and self._max_time_offroad_dialog:
+        selected = MAX_TIME_OFFROAD_OPTIONS[options.index(self._max_time_offroad_dialog.selection)]
+        self._params.put("MaxTimeOffroad", selected, block=True)
+      self._max_time_offroad_dialog = None
+
+    self._max_time_offroad_dialog = MultiOptionDialog(tr("Max Time Offroad"), options, self._max_time_offroad_label(),
+                                                      callback=handle_selection)
+    gui_app.push_widget(self._max_time_offroad_dialog)
 
   def _reset_calibration_prompt(self):
     if ui_state.engaged:
