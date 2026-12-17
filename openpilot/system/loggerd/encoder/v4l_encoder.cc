@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <sys/eventfd.h>
@@ -380,21 +381,68 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
   }
 }
 
+static int open_v4l_encoder_device(struct v4l2_capability *out_cap) {
+  // On mainline Linux qcom-venus, venus_enc and venus_dec are separate modules that
+  // probe asynchronously, so video-index0 vs video-index1 can swap across boots.
+  // Match explicitly by driver ("qcom-venus") + encoder bus_info/card instead of
+  // hardcoding video-index1.
+  const char *venus_candidates[] = {
+    "/dev/v4l/by-path/platform-aa00000.video-codec-video-index0",
+    "/dev/v4l/by-path/platform-aa00000.video-codec-video-index1",
+    "/dev/v4l/by-path/platform-aa00000.video-codec-video-index2",
+    "/dev/v4l/by-path/platform-aa00000.video-codec-video-index3",
+  };
+  for (const char *path : venus_candidates) {
+    int cfd = HANDLE_EINTR(open(path, O_RDWR | O_NONBLOCK));
+    if (cfd < 0) continue;
+    struct v4l2_capability cap = {};
+    if (HANDLE_EINTR(ioctl(cfd, VIDIOC_QUERYCAP, &cap)) == 0 &&
+        strcmp((const char *)cap.driver, "qcom-venus") == 0 &&
+        (strstr((const char *)cap.bus_info, ":enc") != nullptr ||
+         strstr((const char *)cap.card, "encoder") != nullptr)) {
+      if (out_cap) *out_cap = cap;
+      LOGW("opened Venus encoder at %s (%s / %s)", path, cap.card, cap.bus_info);
+      return cfd;
+    }
+    close(cfd);
+  }
+
+  for (int i = 0; i < 64; i++) {
+    char path[32];
+    snprintf(path, sizeof(path), "/dev/video%d", i);
+    int cfd = HANDLE_EINTR(open(path, O_RDWR | O_NONBLOCK));
+    if (cfd < 0) continue;
+    struct v4l2_capability cap = {};
+    if (HANDLE_EINTR(ioctl(cfd, VIDIOC_QUERYCAP, &cap)) == 0 &&
+        strcmp((const char *)cap.driver, "qcom-venus") == 0 &&
+        (strstr((const char *)cap.bus_info, ":enc") != nullptr ||
+         strstr((const char *)cap.card, "encoder") != nullptr)) {
+      if (out_cap) *out_cap = cap;
+      LOGW("opened Venus encoder at %s (%s / %s)", path, cap.card, cap.bus_info);
+      return cfd;
+    }
+    close(cfd);
+  }
+
+  // Downstream 4.9 msm_vidc fallback
+  int cfd = HANDLE_EINTR(open("/dev/v4l/by-path/platform-aa00000.qcom_vidc-video-index1", O_RDWR | O_NONBLOCK));
+  if (cfd >= 0 && out_cap) {
+    util::safe_ioctl(cfd, VIDIOC_QUERYCAP, out_cap, "VIDIOC_QUERYCAP failed");
+  }
+  return cfd;
+}
+
 V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_height)
     : V4LEncoder(encoder_info, in_width, in_height, Options{}) {}
 
 V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_height, Options options)
     : VideoEncoder(encoder_info, in_width, in_height), packet_callback(std::move(options.packet_callback)),
       input_done_callback(std::move(options.input_done_callback)) {
-  fd = HANDLE_EINTR(open("/dev/v4l/by-path/platform-aa00000.video-codec-video-index1", O_RDWR | O_NONBLOCK));
-  if (fd < 0) {
-    fd = HANDLE_EINTR(open("/dev/v4l/by-path/platform-aa00000.qcom_vidc-video-index1", O_RDWR | O_NONBLOCK));
-  }
+  struct v4l2_capability cap = {};
+  fd = open_v4l_encoder_device(&cap);
   assert(fd >= 0);
   wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 
-  struct v4l2_capability cap = {};
-  util::safe_ioctl(fd, VIDIOC_QUERYCAP, &cap, "VIDIOC_QUERYCAP failed");
   LOGD("opened encoder device %s %s = %d", cap.driver, cap.card, fd);
 
   is_venus = (strcmp((const char *)cap.driver, "qcom-venus") == 0);
