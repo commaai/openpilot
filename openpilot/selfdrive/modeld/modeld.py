@@ -205,6 +205,7 @@ PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f10
 PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
+PARALLAX_LOG_TIME = [-1e9]
 
 
 def replay_graph(chestnut: bool):
@@ -233,14 +234,22 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   if not valid or row is None:
     # a skipped frame: the context bridges short gaps and restarts after longer ones
     return fallback
+  # Tesla reports small negative speeds when stopped or rolling back
+  speed = max(0., car_state.vEgo)
+  if not (math.isfinite(speed) and math.isfinite(curvature)):
+    return fallback
   try:
-    result = runner.step_output(model_v2.frameId, model_v2.timestampEof, car_state.vEgo, curvature,
+    result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
                                 car_state.leftBlinker, car_state.rightBlinker, row)
     if result is not None:
       return log.ModelDataV2.Action(**result.as_action(), actionAcceleration=fallback.actionAcceleration)
   except Exception:
     runner.reset()
-    cloudlog.exception('Parallax replay frame rejected')
+    # a traceback every frame slows modeld down, log at most every 10 s
+    now = time.monotonic()
+    if now - PARALLAX_LOG_TIME[0] > 10.:
+      PARALLAX_LOG_TIME[0] = now
+      cloudlog.exception('Parallax replay frame rejected')
   return fallback
 
 

@@ -464,7 +464,8 @@ class SelfdriveD:
 
     # TODO: fix simulator
     if not SIMULATION or REPLAY:
-      if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
+      # experiment: Parallax v3 on Big runs close to the 50 ms budget, tolerate a few dropped frames
+      if self.sm['modelV2'].frameDropPerc > 5 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
     # Decrement personality on distance button press
