@@ -52,7 +52,6 @@ from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, 
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
-from openpilot.tools.longitudinal_maneuvers.revanced.blinker import BlinkerTiming
 from openpilot.tools.longitudinal_maneuvers.revanced.live import load_fits
 from openpilot.tools.longitudinal_maneuvers.revanced.maneuvers import DesireTracker
 
@@ -495,7 +494,6 @@ def main(demo=False):
   small_fits = load_fits(model_y, big=False)
   long_fit, lateral_fit = load_fits(model_y, big=True, checkpoint=model.checkpoint) if model.chestnut else small_fits
   desire_tracker = DesireTracker()
-  blinker = BlinkerTiming(big=model.chestnut) if lateral_fit is not None else None
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
@@ -536,12 +534,9 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
+    # The driving model gets lane changes only. Parallax reads the blinkers directly.
     desire = DH.desire
     controls_valid = sm['carControl'].latActive and sm.all_checks(['carState', 'carControl', 'controlsState'])
-    if blinker is not None:
-      desire = blinker.select(sm['carState'], desire, controls_valid, meta_main.frame_id, meta_main.timestamp_eof)
-      if desire != DH.desire:
-        cloudlog.info("Revanced blinker desire %d at frame %d", desire, meta_main.frame_id)
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -612,7 +607,6 @@ def main(demo=False):
       assert model is not None
       long_fit, lateral_fit = small_fits
       desire_tracker = DesireTracker()
-      blinker = BlinkerTiming() if lateral_fit is not None else None
       prev_fit_action = log.ModelDataV2.Action()
       plan_offset.x = lane_offset.x = 0.
       fit_slowdown.initialized = False
@@ -647,9 +641,6 @@ def main(demo=False):
         fit_accel = None
       else:
         fit_accel = long_fit.update(modelv2_send.modelV2)
-
-      if blinker is not None:
-        blinker.observe(modelv2_send.modelV2, v_ego, fit_accel is not None)
 
       fit_curvature = None
       if lateral_fit is not None and long_fit is not None:

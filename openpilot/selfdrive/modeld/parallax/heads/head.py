@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "8394ff25f40754bf1fd3759a2974cdf0b23c7694a937f456dc2da3d9ba1b37e7"
-SIGNATURE = "92776f5b3bbff6cf823d4f6ce0ed1ecd6f0b07c52219048fb59bbbe5c0b58da7"
+SHA256 = "0f61f068e07178d19618b005ac097f3c2e60fbfb68776f71ccd555c459ba3b42"
+SIGNATURE = "b6def6e1f3da13e4940f5a9dd2e1ef6836b2e69b66192489ef2798a5650bc864"
 SEEDS = (11, 29, 43)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
