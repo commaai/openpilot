@@ -176,7 +176,8 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
 
 def fill_pose_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, np.ndarray],
                   vipc_frame_id: int, vipc_dropped_frames: int, timestamp_eof: int, extrinsics_calibration_seen: bool) -> None:
-  msg.valid = extrinsics_calibration_seen & (vipc_dropped_frames < 1)
+  # experiment: Parallax v3 runs modeld close to its frame budget, one dropped frame in a row is ok
+  msg.valid = extrinsics_calibration_seen & (vipc_dropped_frames < 2)
   cameraOdometry = msg.cameraOdometry
 
   cameraOdometry.frameId = vipc_frame_id
