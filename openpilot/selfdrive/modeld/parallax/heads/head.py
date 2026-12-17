@@ -1,4 +1,4 @@
-"""Original Parallax v3. Single-step NumPy inference with the three fixed 950-step predictors."""
+"""Original Parallax v2. Single-step NumPy inference with the three fixed 950-step predictors."""
 from functools import lru_cache
 import hashlib
 import io
@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-WEIGHTS = Path(__file__).with_name("parallax_v3.npz")
-SHA256 = "c7d82d26c3c9bbbee69d814a3bd7f598d4a99f8bf14a17ff3afa4b3d1e249353"
-SIGNATURE = "14c00ad9f1dae4cffd882a54aca03c555e6f470c64cdf9964fe1e7b00514d538"
+WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
+SHA256 = "8394ff25f40754bf1fd3759a2974cdf0b23c7694a937f456dc2da3d9ba1b37e7"
+SIGNATURE = "92776f5b3bbff6cf823d4f6ce0ed1ecd6f0b07c52219048fb59bbbe5c0b58da7"
 SEEDS = (11, 29, 43)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
@@ -19,7 +19,7 @@ SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), 
 def weights():
   payload = WEIGHTS.read_bytes()
   if hashlib.sha256(payload).hexdigest() != SHA256:
-    raise ValueError("Parallax v3 weights failed SHA-256 verification")
+    raise ValueError("Parallax v2 weights failed SHA-256 verification")
   with np.load(io.BytesIO(payload), allow_pickle=False) as z:
     p = dict(z)
   if (p.pop("identity").tobytes().hex() != SIGNATURE or int(p.pop("step")) != 950

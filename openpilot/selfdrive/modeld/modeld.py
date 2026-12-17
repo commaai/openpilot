@@ -200,7 +200,7 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
-# Big with Chestnut drives with Parallax v3 by default. It accepts only the measured augmented Big artifact.
+# Big with Chestnut uses the Parallax v2 weights by default. It accepts only the measured augmented Big artifact.
 # A missing or wrong artifact loads the stock Big model and the old action path.
 PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
 PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
@@ -208,7 +208,7 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
-PARALLAX_SEEDS = (43,)
+PARALLAX_SEEDS = (11,)
 
 
 def replay_graph(chestnut: bool):
@@ -226,7 +226,7 @@ def replay_graph(chestnut: bool):
       raise ValueError('Incompatible Parallax replay graph')
     return jits, ParallaxRunner(context=ParallaxContext(max_bridge=PARALLAX_MAX_BRIDGE), heads=ParallaxHead(PARALLAX_SEEDS))
   except Exception:
-    cloudlog.exception('Parallax v3 unavailable, using the stock Big model')
+    cloudlog.exception('Parallax v2 unavailable, using the stock Big model')
     return None
 
 
