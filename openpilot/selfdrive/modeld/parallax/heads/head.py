@@ -1,4 +1,4 @@
-"""Original Parallax v2. Single-step NumPy inference with the three fixed 950-step predictors."""
+"""Parallax v2. Seed 11 with a 250 ms steering-wheel target."""
 from functools import lru_cache
 import hashlib
 import io
@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "0f61f068e07178d19618b005ac097f3c2e60fbfb68776f71ccd555c459ba3b42"
-SIGNATURE = "b6def6e1f3da13e4940f5a9dd2e1ef6836b2e69b66192489ef2798a5650bc864"
-SEEDS = (11, 29, 43)
+SHA256 = "5a394bd39d9fac289fa7c6c2e702dfd182453c823ee7552e3734dd74fbe11ab5"
+SIGNATURE = "c6cb564133eaf1f1e0c6d278f09b1deaf2c826a89e6a579df7ad90c999767053"
+SEEDS = (11,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
 SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
@@ -68,7 +68,7 @@ def _inputs(args):
 class Head:
   """One observation per call. The leading dimension inside the network indexes ensemble seeds.
 
-  seeds: which of SEEDS to run and average. All three by default; modeld runs one to fit its frame budget."""
+  seeds: which of SEEDS to run and average. This bundle contains only seed 11."""
   def __init__(self, seeds=SEEDS):
     p = weights()
     idx = [SEEDS.index(seed) for seed in seeds]
@@ -143,6 +143,8 @@ class Head:
     return out[:, 0]
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
-    """Return float32 [m/s², °/s, m/s², m, m/s, °]. Horizons are 0.5 s for the first three and 2 s otherwise."""
+    """Return float32 [m/s², °/s, m/s², m, m/s, °].
+
+    Yaw is the wheel-equivalent rate at 250 ms. Other near targets cover 0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
     return self._raw(*values).mean(axis=0) * self.scale
