@@ -1,6 +1,18 @@
 # Parallax v3 offline replay
 
-This package measures the original three-seed Parallax v3 fit from a stream of Big model outputs. It returns an in-memory forecast or writes a diagnostic NPZ. It starts no services, publishes no messages, and makes no change to modeld or vehicle controls.
+This package measures the original three-seed Parallax v3 fit from a stream of Big model outputs. It returns an in-memory forecast or writes a diagnostic NPZ. The standalone CLI has no messaging. In an explicitly isolated replay the modeld integration selects the resulting acceleration, curvature and stop fields for both modelV2 and drivingModelData. Ordinary startup and the downstream planner, controls, car controller and safety limits are unchanged.
+
+## Active modeld test
+
+Run the focused regression in an openpilot development checkout with its normal submodules and native libraries built.
+
+```sh
+python -m pytest -q openpilot/selfdrive/modeld/parallax/tests/test_modeld.py
+```
+
+The fast test uses generated Big output rows. It exercises the actual modeld parser, message builders and action selection and checks that both controls replace the fallback only after warm-up. It requires no recorded route, network model file, physical camera or vehicle.
+
+For an isolated Chestnut process replay only, set `PARALLAX_V3_MODEL` to the approved augmented AMD artifact in the replay process environment. The replay harness supplies `REPLAY=1` and a nonempty `OPENPILOT_PREFIX`. The compiled graph must match SHA-256 `3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available for ordinary model loading. Missing or incompatible artifacts leave the old action path active. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up. Do not use this option for on-road operation.
 
 ## Quick start
 

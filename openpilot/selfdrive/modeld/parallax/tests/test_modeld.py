@@ -1,0 +1,94 @@
+"""Real modeld parsing and action publication, in memory only."""
+from types import SimpleNamespace
+
+import numpy as np
+
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld import modeld
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.vision.taps import WIDTH
+from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+
+SLICES = {'lane_lines': (0, 528), 'lane_lines_prob': (528, 536), 'road_edges': (536, 800), 'meta': (800, 855),
+          'desire_pred': (855, 887), 'pose': (887, 899), 'wide_from_device_euler': (899, 905), 'road_transform': (905, 917),
+          'plan': (917, 1907), 'lead': (1907, 2051), 'lead_prob': (2051, 2054), 'desire_state': (2054, 2062),
+          'action': (2062, 2066), 'hidden_state': (2066, 18450), 'off_policy_action': (18450, 18454), 'pad': (18454, 18456)}
+
+
+def model_state(parallax=True):
+  state = modeld.ModelState.__new__(modeld.ModelState)
+  state.output_slices = {key: slice(*bounds) for key, bounds in SLICES.items()}
+  state.parser = Parser()
+  state.parallax_runner = ParallaxRunner() if parallax else None
+  return state
+
+
+def frame_events(state, publish, row, index, speed, curvature, left=False, right=False, valid=True):
+  outputs = state._decode_output(row.copy())
+  model = log.Event.new_message()
+  model.init('modelV2')
+  driving = log.Event.new_message()
+  driving.init('drivingModelData')
+  fallback = log.ModelDataV2.Action(desiredAcceleration=0., desiredCurvature=0., shouldStop=False, actionAcceleration=0.)
+  t = index * 50_000_000
+  model.logMonoTime = driving.logMonoTime = t
+  modeld.fill_model_msg(model, outputs, fallback, publish, index, index, index, 0., t, 0., valid)
+  model.modelV2.big = True
+  car = SimpleNamespace(vEgo=speed, leftBlinker=left, rightBlinker=right)
+  model.modelV2.action = modeld.parallax_action(state.parallax_runner, model.modelV2, state.parallax_row, car, curvature, fallback, valid)
+  modeld.fill_driving_model_data(driving, model)
+  return model, driving
+
+
+def simulated_messages(parallax=True):
+  state, publish = model_state(parallax), modeld.PublishState()
+  row = np.zeros(WIDTH, np.float32)
+  plan = row[917:917 + ModelConstants.IDX_N * ModelConstants.PLAN_WIDTH].reshape(ModelConstants.IDX_N, -1)
+  plan[:, Plan.POSITION.start] = np.array(ModelConstants.T_IDXS) * 8.5
+  plan[:, Plan.VELOCITY.start] = 8.5
+  for i in range(40):
+    yield frame_events(state, publish, row, i, 8.5, 0., right=i >= 20)
+
+
+def test_modeld_selects_both_actions():
+  actions = list(simulated_messages())
+  for i, (model, driving) in enumerate(actions):
+    output = model.modelV2.action
+    assert output.to_dict() == driving.drivingModelData.action.to_dict()
+    assert (output.desiredAcceleration != 0.) == (i >= 30)
+    assert (output.desiredCurvature != 0.) == (i >= 30)
+  assert all(event.modelV2.action.desiredAcceleration == 0. for event, _ in simulated_messages(False))
+
+
+def test_modeld_interrupted_history():
+  state, publish = model_state(), modeld.PublishState()
+  row = np.zeros(WIDTH, np.float32)
+  for i in range(31):
+    model, _ = frame_events(state, publish, row, i, 0., 0.)
+  assert model.modelV2.action.shouldStop
+  invalid, _ = frame_events(state, publish, row, 31, 0., 0., valid=False)
+  assert not invalid.modelV2.action.shouldStop
+  assert state.parallax_runner.context.last_frame_id is None
+  after, _ = frame_events(state, publish, row, 32, 0., 0.)
+  assert after.modelV2.action.desiredAcceleration == 0.
+
+
+def test_no_graph_in_live_mode(monkeypatch):
+  monkeypatch.setenv('PARALLAX_V3_MODEL', 'not-a-graph')
+  monkeypatch.delenv('REPLAY', raising=False)
+  assert modeld.replay_graph(True) is None
+  monkeypatch.setenv('REPLAY', '1')
+  monkeypatch.delenv('OPENPILOT_PREFIX', raising=False)
+  assert modeld.replay_graph(True) is None
+  assert modeld.replay_graph(False) is None
+
+
+def test_bad_graph_falls_back(monkeypatch, tmp_path):
+  path = tmp_path / 'not-a-model.pkl'
+  path.write_bytes(b'bad graph')
+  monkeypatch.setenv('PARALLAX_V3_MODEL', str(path))
+  monkeypatch.setenv('REPLAY', '1')
+  monkeypatch.setenv('OPENPILOT_PREFIX', 'isolated_modeld_test')
+  monkeypatch.setattr(modeld.cloudlog, 'exception', lambda *_: None)
+  assert modeld.replay_graph(True) is None

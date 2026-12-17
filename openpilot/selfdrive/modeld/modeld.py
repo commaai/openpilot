@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, cast
 import base64
 import ctypes
 import gc
+import hashlib
+from pathlib import Path
 from functools import cached_property
 import os
 os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
@@ -43,6 +45,8 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_accel_from_plan_horizon, \
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -194,11 +198,58 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
+# The isolated replay accepts only the measured augmented Big artifact. Ordinary startup is unchanged.
+PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
+
+
+def replay_graph(chestnut: bool):
+  path = os.environ.get('PARALLAX_V3_MODEL')
+  if not (chestnut and path and os.environ.get('REPLAY') == '1' and os.environ.get('OPENPILOT_PREFIX')):
+    return None
+  try:
+    with Path(path).open('rb') as graph:
+      if hashlib.file_digest(graph, 'sha256').hexdigest() != PARALLAX_AMD_SHA256:
+        raise ValueError('Unrecognized Parallax replay graph')
+    jits = load_oob(Path(path), True)
+    metadata = jits['metadata']['metadata']
+    if (metadata['model_checkpoint'] != CHECKPOINT or metadata['parallax_schema'] != SCHEMA or
+        tuple(jits['output_specs']['outputs'][0]) != (1, WIDTH)):
+      raise ValueError('Incompatible Parallax replay graph')
+    return jits, ParallaxRunner()
+  except Exception:
+    cloudlog.exception('Parallax replay unavailable, using original model')
+    return None
+
+
+def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid):
+  """Select both controls from the same exposure. Preserve the stock diagnostic action field."""
+  if runner is None:
+    return fallback
+  if not valid or row is None:
+    runner.reset()
+    return fallback
+  try:
+    result = runner.step_output(model_v2.frameId, model_v2.timestampEof, car_state.vEgo, curvature,
+                                car_state.leftBlinker, car_state.rightBlinker, row)
+    if result is not None:
+      return log.ModelDataV2.Action(**result.as_action(), actionAcceleration=fallback.actionAcceleration)
+  except Exception:
+    runner.reset()
+    cloudlog.exception('Parallax replay frame rejected')
+  return fallback
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
   def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
-    jits = load_oob(modeld_pkl_path(chestnut), chestnut)
+    replay = replay_graph(chestnut)
+    self.parallax_row = None
+    self.parallax_runner = None
+    if replay is None:
+      jits = load_oob(modeld_pkl_path(chestnut), chestnut)
+    else:
+      jits, self.parallax_runner = replay
     self.model_device = jits['input_specs']['new_img'][2]
     self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
@@ -267,10 +318,17 @@ class ModelState:
     if after_enqueue is not None:
       after_enqueue()
     model_output = self.copy_outputs().numpy()[0]
-    if self.chestnut and not np.all(np.isfinite(model_output)):
+    if self.chestnut and not np.all(np.isfinite(model_output[:STOCK])):
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    return self._decode_output(model_output)
+
+  def _decode_output(self, model_output: np.ndarray) -> dict[str, np.ndarray]:
+    # Preserve raw taps before Parser modifies views in place. Never append them to rawPredictions.
+    self.parallax_row = model_output.copy() if self.parallax_runner is not None and model_output.shape == (WIDTH,) else None
+    if self.parallax_runner is not None:
+      model_output = model_output[:STOCK]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 
     if SEND_RAW_PRED:
@@ -283,6 +341,12 @@ class ModelState:
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
     self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
     self.packed_input[:] = 0
+    self.reset_queues()
+
+  def reset_queues(self) -> None:
+    self.parallax_row = None
+    if self.parallax_runner is not None:
+      self.parallax_runner.reset()
     for key in self.state_pairs:
       self.input_queues[key].assign(0).realize()
     self.prev_desire[:] = 0
@@ -496,6 +560,18 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    parallax_valid = False
+    if model.parallax_runner is not None:
+      parallax_valid = (use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
+                        and extrinsics_calibration_seen and not vipc_dropped_frames and sm.all_checks(['carState', 'controlsState'])
+                        and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
+      try:
+        if not parallax_valid or model.parallax_runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
+          model.reset_queues()
+      except ValueError:
+        model.reset_queues()
+        parallax_valid = False
+
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -562,6 +638,11 @@ def main(demo=False):
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
                                      lane_change, fit_accel, fit_slowdown, fit_curvature)
+      if model.parallax_runner is not None:
+        action = parallax_action(model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'],
+                                 sm['controlsState'].curvature, action, parallax_valid and modelv2_send.valid)
+        if not parallax_valid or model.parallax_runner.context.last_frame_id is None:
+          model.reset_queues()
       prev_action = action
       modelv2_send.modelV2.action = action
 
