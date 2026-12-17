@@ -260,13 +260,16 @@ class RadarD:
       return
 
     track = self.tracks[lead['radarTrackId']]
-    lead_track = next((t for t in (self.lead_tracks[i], self.lead_tracks[1 - i]) if t is not None and self.same_object(t, track)), None)
-    if lead_track is None:
-      lead_track = copy.deepcopy(track)
-    else:
-      if lead_track is self.lead_tracks[1 - i]:
-        lead_track = copy.deepcopy(lead_track)
+    prev, other = self.lead_tracks[i], self.lead_tracks[1 - i]
+    if prev is not None and self.same_object(prev, track):
+      lead_track = prev
       lead_track.update(track.dRel, track.yRel, track.vRel, track.vLead)
+    elif other is not None and self.same_object(other, track):
+      # e.g. leadTwo's car becomes leadOne
+      lead_track = copy.deepcopy(other)
+      lead_track.update(track.dRel, track.yRel, track.vRel, track.vLead)
+    else:
+      lead_track = copy.deepcopy(track)
     self.lead_tracks[i] = lead_track
     lead.update(vLeadK=lead_track.vLeadK, aLeadK=lead_track.aLeadK, aLeadTau=float(lead_track.aLeadTau.x))
 
