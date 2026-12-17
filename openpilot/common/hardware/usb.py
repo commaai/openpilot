@@ -5,6 +5,7 @@ CHESTNUT_FW_VERSION = "8516b768"
 CHESTNUT_USB_IDS = ((0xADD1, 0x0001), (0x3801, 0x0001))
 CHESTNUT_ROM_USB_IDS = ((0x174C, 0x2464), (0x174C, 0x2463))
 CHESTNUT_USB_PRODUCT = f"custom {CHESTNUT_FW_VERSION}-CLEAN"
+LINUX_ROOT_HUB_VENDOR = 0x1d6b
 USB_DEVICES_PATH = Path("/sys/bus/usb/devices")
 TYPEC_CC_ORIENTATION_PATH = Path("/sys/class/power_supply/usb/typec_cc_orientation")
 UDC_PATH = Path("/sys/class/udc")
@@ -63,6 +64,24 @@ def controller(device: Path) -> Path | None:
     return next((parent for parent in device.resolve().parents if parent.name.endswith(".ssusb")), None)
   except OSError:
     return None
+
+
+def other_usb_device_connected() -> bool:
+  """True when the USB-C port has a device that is not a chestnut or its bootloader.
+
+  The root hub lives on that controller too, and is not something plugged in.
+  """
+  for device in usb_devices():
+    ctrl = controller(device)
+    if ctrl is None or ctrl.name != PRIMARY_USB_CONTROLLER:
+      continue
+    vendor_id = read_int(device / "idVendor", 16)
+    product_id = read_int(device / "idProduct", 16)
+    if vendor_id in (0, LINUX_ROOT_HUB_VENDOR):
+      continue
+    if not is_chestnut_usb_id(vendor_id, product_id, include_bootloader=True):
+      return True
+  return False
 
 
 def get_usb_state() -> list[dict]:
