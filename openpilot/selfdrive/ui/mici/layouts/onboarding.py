@@ -304,15 +304,31 @@ class TrainingGuideMaxSpeed(NavScroller):
     continue_button = BigPillButton("next")
     continue_button.set_click_callback(continue_callback)
 
-    self._scroller.add_widgets([
+    stock_long_cards = [
+      GreyBigButton("adaptive cruise control", "scroll to continue",
+                    gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
+      GreyBigButton("", "On your car, the stock cruise control system controls your speed."),
+      GreyBigButton("", "That means openpilot doesn't control the gas or brakes."),
+      GreyBigButton("", "Adjust the speed and following distance using your cruise control buttons."),
+    ]
+    op_long_cards = [
       GreyBigButton("openpilot adaptive cruise control", "scroll to continue",
                     gui_app.texture("icons_mici/longitudinal/speed_dial.png", 75, 64)),
       GreyBigButton("", "On certain supported cars, openpilot controls your speed."),
       GreyBigButton("", "openpilot uses your set speed as a maximum, not a target speed to drive."),
       GreyBigButton("", "It can slow for curves, stop for stop signs, stop for red lights, and more."),
       GreyBigButton("", "Adjust the max speed using your cruise control buttons."),
-      continue_button,
-    ])
+    ]
+
+    def stock_long() -> bool:
+      return ui_state.CP is not None and not ui_state.has_longitudinal_control
+
+    for card in stock_long_cards:
+      card.set_visible(stock_long)
+    for card in op_long_cards:
+      card.set_visible(lambda: not stock_long())
+
+    self._scroller.add_widgets([*stock_long_cards, *op_long_cards, continue_button])
 
 
 class TrainingGuide(NavWidget):
