@@ -3,6 +3,7 @@ import numpy as np
 import raylib_nb as rl
 from collections.abc import Callable
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.hardware import PC
 from openpilot.selfdrive.ui.mici.widgets.qr import QR
 from openpilot.system.ui.lib.application import FontWeight, gui_app, TextAlignment
 from openpilot.system.ui.widgets import Widget
@@ -315,14 +316,28 @@ class TrainingGuideMaxSpeed(NavScroller):
     ])
 
 
+def can_skip_dm_setup(is_pc: bool, dm_received: bool) -> bool:
+  """A PC without a driver camera feed (e.g. a replay without --dcam) can't finish the driver monitoring setup, so let it skip it."""
+  return is_pc and not dm_received
+
+
 class TrainingGuide(NavWidget):
   def __init__(self, completed_callback: Callable[[], None], skip_dm: bool = False):
     super().__init__()
 
     def next_step(i: int) -> Callable[[], None]:
-      return lambda: gui_app.push_widget(self._steps[i]) if i < len(self._steps) else completed_callback()
+      def advance():
+        # the driver monitoring steps come last, so skipping them finishes the guide
+        if i >= dm_start and can_skip_dm_setup(PC, ui_state.received_since_started("driverMonitoringState")):
+          completed_callback()
+        elif i < len(self._steps):
+          gui_app.push_widget(self._steps[i])
+        else:
+          completed_callback()
+      return advance
 
     steps: list[Callable[..., Widget]] = [TrainingGuideAttentionNotice, TrainingGuideEngage, TrainingGuideMaxSpeed, TrainingGuideLaneChange]
+    dm_start = len(steps)
     if not skip_dm:
       steps += [TrainingGuidePreDMTutorial, TrainingGuideDMTutorial, TrainingGuideRecordFront]
     self._steps: list[Widget] = [step(continue_callback=next_step(i + 1)) for i, step in enumerate(steps)]
