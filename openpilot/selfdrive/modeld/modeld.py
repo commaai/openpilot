@@ -345,10 +345,14 @@ class ModelState:
     self.packed_input[:] = 0
     self.reset_queues()
 
-  def reset_queues(self) -> None:
+  def reset_parallax(self) -> None:
+    # Parallax v3 context only. Big keeps its recurrent state, like the drives v3 was trained on
     self.parallax_row = None
     if self.parallax_runner is not None:
       self.parallax_runner.reset()
+
+  def reset_queues(self) -> None:
+    self.reset_parallax()
     for key in self.state_pairs:
       self.input_queues[key].assign(0).realize()
     self.prev_desire[:] = 0
@@ -569,9 +573,9 @@ def main(demo=False):
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
       try:
         if not parallax_valid or model.parallax_runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
-          model.reset_queues()
+          model.reset_parallax()
       except ValueError:
-        model.reset_queues()
+        model.reset_parallax()
         parallax_valid = False
 
     mt1 = time.perf_counter()
@@ -644,7 +648,7 @@ def main(demo=False):
         action = parallax_action(model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'],
                                  sm['controlsState'].curvature, action, parallax_valid and modelv2_send.valid)
         if not parallax_valid or model.parallax_runner.context.last_frame_id is None:
-          model.reset_queues()
+          model.reset_parallax()
       prev_action = action
       modelv2_send.modelV2.action = action
 
