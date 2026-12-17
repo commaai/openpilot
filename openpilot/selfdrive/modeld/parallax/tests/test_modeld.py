@@ -74,12 +74,9 @@ def test_modeld_interrupted_history():
   assert after.modelV2.action.desiredAcceleration == 0.
 
 
-def test_no_graph_in_live_mode(monkeypatch):
+def test_missing_graph_falls_back(monkeypatch):
   monkeypatch.setenv('PARALLAX_V3_MODEL', 'not-a-graph')
-  monkeypatch.delenv('REPLAY', raising=False)
-  assert modeld.replay_graph(True) is None
-  monkeypatch.setenv('REPLAY', '1')
-  monkeypatch.delenv('OPENPILOT_PREFIX', raising=False)
+  monkeypatch.setattr(modeld.cloudlog, 'exception', lambda *_: None)
   assert modeld.replay_graph(True) is None
   assert modeld.replay_graph(False) is None
 
@@ -88,7 +85,5 @@ def test_bad_graph_falls_back(monkeypatch, tmp_path):
   path = tmp_path / 'not-a-model.pkl'
   path.write_bytes(b'bad graph')
   monkeypatch.setenv('PARALLAX_V3_MODEL', str(path))
-  monkeypatch.setenv('REPLAY', '1')
-  monkeypatch.setenv('OPENPILOT_PREFIX', 'isolated_modeld_test')
   monkeypatch.setattr(modeld.cloudlog, 'exception', lambda *_: None)
   assert modeld.replay_graph(True) is None

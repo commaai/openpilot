@@ -198,13 +198,15 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
-# The isolated replay accepts only the measured augmented Big artifact. Ordinary startup is unchanged.
+# Big with Chestnut drives with Parallax v3 by default. It accepts only the measured augmented Big artifact.
+# A missing or wrong artifact loads the stock Big model and the old action path.
 PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
+PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 
 
 def replay_graph(chestnut: bool):
-  path = os.environ.get('PARALLAX_V3_MODEL')
-  if not (chestnut and path and os.environ.get('REPLAY') == '1' and os.environ.get('OPENPILOT_PREFIX')):
+  path = os.environ.get('PARALLAX_V3_MODEL', str(PARALLAX_MODEL_PATH))
+  if not (chestnut and path):
     return None
   try:
     with Path(path).open('rb') as graph:
@@ -217,7 +219,7 @@ def replay_graph(chestnut: bool):
       raise ValueError('Incompatible Parallax replay graph')
     return jits, ParallaxRunner()
   except Exception:
-    cloudlog.exception('Parallax replay unavailable, using original model')
+    cloudlog.exception('Parallax v3 unavailable, using the stock Big model')
     return None
 
 
