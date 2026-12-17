@@ -11,6 +11,7 @@ from typing import Union
 
 from openpilot.cereal import log
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.common.time_helpers import nanos_since_boot
 from openpilot.common.utils import MovingAverage
 
 __all__ = (
@@ -67,7 +68,7 @@ def log_from_bytes(dat: bytes, struct: capnp.lib.capnp._StructModule = log.Event
 def new_message(service: str | None, size: int | None = None, **kwargs) -> capnp.lib.capnp._DynamicStructBuilder:
   args = {
     'valid': False,
-    'logMonoTime': int(time.monotonic() * 1e9),
+    'logMonoTime': nanos_since_boot(),
     **kwargs
   }
   dat = log.Event.new_message(**args)

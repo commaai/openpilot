@@ -1,6 +1,6 @@
-import time
 import raylib_nb as rl
 import openpilot.cereal.messaging as messaging
+from openpilot.common.time_helpers import seconds_since_boot
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
@@ -27,7 +27,7 @@ class MiciMainLayout(Scroller):
     self._prev_standstill = False
     self._onroad_time_delay: float | None = None
     self._prev_ignition = False
-    self._ignition_off_time = time.monotonic()  # home already greets on boot
+    self._ignition_off_time = seconds_since_boot()  # home already greets on boot
 
     # Initialize widgets
     self._home_layout = MiciHomeLayout()
@@ -94,8 +94,8 @@ class MiciMainLayout(Scroller):
     if ui_state.ignition != self._prev_ignition:
       self._prev_ignition = ui_state.ignition
       if not ui_state.ignition:
-        self._ignition_off_time = time.monotonic()
-      elif time.monotonic() - self._ignition_off_time > GREET_IGNITION_OFF_TIME:
+        self._ignition_off_time = seconds_since_boot()
+      elif seconds_since_boot() - self._ignition_off_time > GREET_IGNITION_OFF_TIME:
         self._home_layout.play_wake_animation()
 
     # Don't pop if onboarding
