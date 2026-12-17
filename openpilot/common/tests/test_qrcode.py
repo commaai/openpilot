@@ -156,6 +156,34 @@ class TestQRCode(OpenpilotTestCase):
     _, img = make(LPA)
     assert qr.decode(img[:, ::-1]) == LPA
 
+  def test_stylized(self):
+    """A stylized code: ring-and-dot finders, dark modules as dots smaller than the
+    module, faint dots on light modules, on a light card, then seen at 3 px per module and blurred by a camera.
+    Its module centers alone don't separate dark from light: the binary sampling alone fails these."""
+    matrix, _ = make(LPA)
+    dim, px = matrix.shape[0], 12  # drawn at 12 px per module, then shrunk to 3
+    size = (dim + 8) * px
+    yy, xx = (np.mgrid[0:size, 0:size] + 0.5) / px - 4  # module coordinates
+    img = np.full((size, size), 235.0)
+    in_finder = np.zeros((size, size), dtype=bool)
+    for cx, cy in [(3.5, 3.5), (dim - 3.5, 3.5), (3.5, dim - 3.5)]:
+      r = np.hypot(xx - cx, yy - cy)
+      in_finder |= np.maximum(abs(xx - cx), abs(yy - cy)) < 3.5
+      img[(r > 2.9) & (r < 3.5)] = 95  # thin ring
+      img[r < 1.6] = 95  # dot, inside a wide gap
+    row, col = np.clip(yy.astype(int), 0, dim - 1), np.clip(xx.astype(int), 0, dim - 1)
+    inside = (xx >= 0) & (xx < dim) & (yy >= 0) & (yy < dim) & ~in_finder
+    d = np.hypot(xx - col - 0.5, yy - row - 0.5)
+    dark = matrix[row, col]
+    img[inside & dark & (d < 0.3)] = 95
+    img[inside & ~dark & (d < 0.18)] = 205
+    small = img.reshape(size // 4, 4, size // 4, 4).mean(axis=(1, 3))
+    for _ in range(2):  # camera blur
+      small = (small + np.roll(small, 1, 0) + np.roll(small, 1, 1) + np.roll(small, (1, 1), (0, 1))) / 4
+    for seed in range(3):
+      noise = np.random.default_rng(seed).normal(0, 4, small.shape)
+      assert qr.decode(np.clip(small * 0.6 + 40 + noise, 0, 255).astype(np.uint8)) == LPA
+
   def test_perspective_and_noise(self):
     _, img = make(LPA, box=10, border=8)
     h, w = img.shape
