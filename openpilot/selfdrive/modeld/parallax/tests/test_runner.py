@@ -3,6 +3,7 @@ import unittest
 
 import numpy as np
 
+from ..context.runtime import Context
 from ..pipeline import CameraRunner
 from ..runner import CurvePlan, ParallaxRunner, decode_plan
 from ..vision.taps import WIDTH
@@ -57,6 +58,19 @@ class TestRunner(unittest.TestCase):
       self.runner.step(*sample(33, timestamp=35 * TICK_NS))
     self.assertEqual(self.camera.frames, 0)
     self.assertIsNone(self.runner.policy.context.last_frame_id)
+
+  def test_bridge(self):
+    # modeld keeps Big running through short gaps, so the context bridges up to max_bridge skipped frames
+    self.runner.policy = ParallaxRunner(context=Context(max_bridge=2))
+    for i in range(31):
+      self.runner.step(*sample(i))
+    for i in (33, 34, 37):  # two skipped, none, two skipped
+      self.assertIsNotNone(self.runner.step(*sample(i)))
+      self.assertEqual(self.runner.policy.context.last_frame_id, i)
+    self.assertEqual(self.camera.frames, 34)
+    self.assertIsNone(self.runner.step(*sample(41)))  # three skipped restarts the warm-up
+    self.assertEqual(self.camera.frames, 1)
+    self.assertIsNone(self.runner.step(*sample(43, timestamp=46 * TICK_NS)))  # timestamps must match the skip
 
   def test_bad_data(self):
     for field in (0, 1, 2, 3, 4, 5, 7, 8, 9):

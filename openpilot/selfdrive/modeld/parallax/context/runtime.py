@@ -66,10 +66,14 @@ class History:
 
 
 class Context:
-  """One instance per camera stream. Feed each consecutive Big inference exactly once."""
+  """One instance per camera stream. Feed each consecutive Big inference exactly once.
 
-  def __init__(self):
+  max_bridge: skipped frames filled with the last inputs instead of a reset (0 for offline replay,
+  where Big restarts with the context)."""
+
+  def __init__(self, max_bridge=0):
     self.stats = statistics()
+    self.max_bridge = max_bridge
     self.reset()
 
   def reset(self):
@@ -83,6 +87,7 @@ class Context:
     self.side = self.lamp_ticks = 0
     self.lamp_distance = self.previous_speed = 0.
     self.source_frame = self.source_timestamp_ns = None
+    self.last_inputs = None
 
   def _observe(self, v, k, left, right, lanes, poly):
     side = int(right) - int(left)
@@ -131,7 +136,9 @@ class Context:
       return False
     if frame_id <= self.last_frame_id or timestamp_ns <= self.timestamp_ns:
       raise ValueError('Duplicate or out-of-order camera sample')
-    return frame_id != self.last_frame_id + 1 or not 35_000_000 <= timestamp_ns - self.timestamp_ns <= 65_000_000
+    step = frame_id - self.last_frame_id
+    bridge = self.max_bridge if self.last_inputs is not None else 0
+    return not (step <= bridge + 1 and 35_000_000 * step <= timestamp_ns - self.timestamp_ns <= 65_000_000 * step)
 
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False):
     """Use frame IDs for continuity and the nominal 20 Hz step for all historical cutoffs.
@@ -156,12 +163,21 @@ class Context:
     if not (np.isfinite([v, k]).all() and np.isfinite(stage).all() and np.isfinite(grid).all() and np.isfinite(summary).all()):
       self.reset()
       raise ValueError('Nonfinite motion or image taps')
+    poly = lines = None
     if not prefix:
       poly = np.asarray(path, dtype=float).reshape(2, 5)
       lines = np.asarray(lanes, dtype=float).reshape(4)
       if left not in (0, 1) or right not in (0, 1) or not np.isfinite(poly).all() or not np.isfinite(lines).all():
         self.reset()
         raise ValueError('Invalid lane, path or signal data')
+    if self.last_frame_id is not None and frame_id > self.last_frame_id + 1:
+      # a short gap: repeat the last inputs on the 20 Hz grid so the history keeps going
+      first_id, first_ts, missing = self.last_frame_id, self.timestamp_ns, frame_id - self.last_frame_id
+      for j in range(1, missing):
+        self._advance(first_id + j, first_ts + (timestamp_ns - first_ts) * j // missing, *self.last_inputs, False)
+    return self._advance(frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix)
+
+  def _advance(self, frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix):
     self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
     self.history.update(v, summary)
     i = self.history.tick
@@ -171,5 +187,6 @@ class Context:
     self.views.append((frame_id, timestamp_ns, grid, summary, item))
     if prefix:
       return None
+    self.last_inputs = (v, k, left, right, lines, poly, grid, summary, stage)
     self._observe(v, k, left, right, lines, poly)
     return self._inputs() if len(self.tokens) == 31 else None

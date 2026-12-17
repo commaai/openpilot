@@ -45,6 +45,7 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_accel_from_plan_horizon, \
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -202,6 +203,8 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 # A missing or wrong artifact loads the stock Big model and the old action path.
 PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
 PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
+# up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
+PARALLAX_MAX_BRIDGE = 2
 
 
 def replay_graph(chestnut: bool):
@@ -217,7 +220,7 @@ def replay_graph(chestnut: bool):
     if (metadata['model_checkpoint'] != CHECKPOINT or metadata['parallax_schema'] != SCHEMA or
         tuple(jits['output_specs']['outputs'][0]) != (1, WIDTH)):
       raise ValueError('Incompatible Parallax replay graph')
-    return jits, ParallaxRunner()
+    return jits, ParallaxRunner(context=ParallaxContext(max_bridge=PARALLAX_MAX_BRIDGE))
   except Exception:
     cloudlog.exception('Parallax v3 unavailable, using the stock Big model')
     return None
@@ -228,7 +231,7 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   if runner is None:
     return fallback
   if not valid or row is None:
-    runner.reset()
+    # a skipped frame: the context bridges short gaps and restarts after longer ones
     return fallback
   try:
     result = runner.step_output(model_v2.frameId, model_v2.timestampEof, car_state.vEgo, curvature,
@@ -569,10 +572,10 @@ def main(demo=False):
     parallax_valid = False
     if model.parallax_runner is not None:
       parallax_valid = (use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
-                        and extrinsics_calibration_seen and not vipc_dropped_frames and sm.all_checks(['carState', 'controlsState'])
+                        and extrinsics_calibration_seen and sm.all_checks(['carState', 'controlsState'])
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
       try:
-        if not parallax_valid or model.parallax_runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
+        if model.parallax_runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
           model.reset_parallax()
       except ValueError:
         model.reset_parallax()
@@ -647,8 +650,6 @@ def main(demo=False):
       if model.parallax_runner is not None:
         action = parallax_action(model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'],
                                  sm['controlsState'].curvature, action, parallax_valid and modelv2_send.valid)
-        if not parallax_valid or model.parallax_runner.context.last_frame_id is None:
-          model.reset_parallax()
       prev_action = action
       modelv2_send.modelV2.action = action
 

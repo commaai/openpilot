@@ -6,6 +6,7 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld import modeld
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.parallax.context.runtime import Context
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import WIDTH
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -20,7 +21,7 @@ def model_state(parallax=True):
   state = modeld.ModelState.__new__(modeld.ModelState)
   state.output_slices = {key: slice(*bounds) for key, bounds in SLICES.items()}
   state.parser = Parser()
-  state.parallax_runner = ParallaxRunner() if parallax else None
+  state.parallax_runner = ParallaxRunner(context=Context(max_bridge=modeld.PARALLAX_MAX_BRIDGE)) if parallax else None
   return state
 
 
@@ -67,11 +68,18 @@ def test_modeld_interrupted_history():
   for i in range(31):
     model, _ = frame_events(state, publish, row, i, 0., 0.)
   assert model.modelV2.action.shouldStop
+  # one invalid frame: the old action for that frame only, then v3 continues with its history
   invalid, _ = frame_events(state, publish, row, 31, 0., 0., valid=False)
   assert not invalid.modelV2.action.shouldStop
-  assert state.parallax_runner.context.last_frame_id is None
+  assert state.parallax_runner.context.last_frame_id == 30
   after, _ = frame_events(state, publish, row, 32, 0., 0.)
-  assert after.modelV2.action.desiredAcceleration == 0.
+  assert after.modelV2.action.shouldStop
+  # three invalid frames in a row restart the warm-up
+  for i in (33, 34, 35):
+    frame_events(state, publish, row, i, 0., 0., valid=False)
+  restarted, _ = frame_events(state, publish, row, 36, 0., 0.)
+  assert not restarted.modelV2.action.shouldStop
+  assert state.parallax_runner.context.last_frame_id == 36
 
 
 def test_missing_graph_falls_back(monkeypatch):
