@@ -34,7 +34,6 @@ public:
     CabanaColor color;
     bool visible = true;
     std::vector<ImPlotPoint> vals;
-    std::vector<ImPlotPoint> step_vals;
     ImPlotPoint track_pt{};
     SegmentTree segment_tree;
     double min = 0;
@@ -72,8 +71,7 @@ private:
   void msgRemoved(MessageId id) { removeIf([=](auto &s) { return s.msg_id.address == id.address && !dbc()->msg(id); }); }
   void signalRemoved(const cabana::Signal *sig) { removeIf([=](auto &s) { return s.sig == sig; }); }
 
-  void appendCanEvents(const cabana::Signal *sig, const std::vector<const CanEvent *> &events,
-                       std::vector<ImPlotPoint> &vals, std::vector<ImPlotPoint> &step_vals);
+  void appendCanEvents(const cabana::Signal *sig, const std::vector<const CanEvent *> &events, std::vector<ImPlotPoint> &vals);
   void createToolButtons();
   void drawContextMenu();
   void handleMousePress();
