@@ -1,4 +1,5 @@
 #include "system/camerad/cameras/camera_common.h"
+#include "system/camerad/cameras/gpu_isp.h"
 #include "system/camerad/cameras/nv12_info.h"
 
 #include <arm_neon.h>
@@ -17,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -24,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -50,6 +53,57 @@ constexpr int NUM_CAMERAS = 3;
 constexpr int V4L_BUF_COUNT = 4;
 constexpr int ANALOG_GAIN_MAX_CNT = 55;
 
+// VFE 170 PIX subdev controls exposed by mainline qcom-camss patch 0012.
+constexpr uint32_t V4L2_CID_QCOM_VFE170_ISP_PRESET = V4L2_CID_USER_BASE + 0x1250;
+constexpr uint32_t V4L2_CID_QCOM_VFE170_LSC = V4L2_CID_USER_BASE + 0x1251;
+
+enum class CamssMode { AUTO, PIX, GPU, CPU };
+enum class ActivePipeline { HW_PIX, GPU_ISP, CPU_NEON };
+
+static const char *pipeline_name(ActivePipeline p) {
+  switch (p) {
+    case ActivePipeline::HW_PIX: return "HW_PIX";
+    case ActivePipeline::GPU_ISP: return "GPU_ISP";
+    case ActivePipeline::CPU_NEON: return "CPU_NEON";
+  }
+  return "UNKNOWN";
+}
+
+static CamssMode parse_camss_mode() {
+  const char *env = getenv("CAMSS_MODE");
+  if (!env || env[0] == '\0') {
+    const char *force_cpu = getenv("CAMSS_FORCE_CPU");
+    if (force_cpu && std::strcmp(force_cpu, "1") == 0) {
+      return CamssMode::CPU;
+    }
+    return CamssMode::AUTO;
+  }
+  std::string s(env);
+  for (char &ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  if (s == "pix") return CamssMode::PIX;
+  if (s == "gpu") return CamssMode::GPU;
+  if (s == "cpu") return CamssMode::CPU;
+  if (s == "auto") return CamssMode::AUTO;
+  LOGW("unknown CAMSS_MODE='%s', defaulting to auto", env);
+  return CamssMode::AUTO;
+}
+
+static void reset_fd(unique_fd &uf, int new_fd = -1) {
+  if (uf.fd_ >= 0) close(uf.fd_);
+  uf.fd_ = new_fd;
+}
+
+static inline void write_frame_id_fast(VisionBuf *buf, uint64_t fid) {
+  buf->set_frame_id(fid);
+#if defined(__aarch64__)
+  // Clean only the single cacheline holding the trailing frame_id word (~15 ns vs full DMA_BUF_SYNC).
+  const uintptr_t addr = reinterpret_cast<uintptr_t>(buf->frame_id);
+  asm volatile("dc cvac, %0\n\tdsb ish\n\t" :: "r"(addr) : "memory");
+#else
+  std::atomic_thread_fence(std::memory_order_release);
+#endif
+}
+
 const float kAnalogGains[ANALOG_GAIN_MAX_CNT] = {
     1.0f, 1.0625f, 1.125f, 1.1875f, 1.25f, 1.3125f, 1.375f, 1.4375f, 1.5f, 1.5625f, 1.6875f,
     1.8125f, 1.9375f, 2.0f, 2.125f, 2.25f, 2.375f, 2.5f, 2.625f, 2.75f, 2.875f, 3.0f,
@@ -70,22 +124,6 @@ const int32_t kOx03c10GainRegs[ANALOG_GAIN_MAX_CNT] = {
     0x320, 0x360, 0x3A0, 0x3E0, 0x400, 0x440, 0x480, 0x4C0, 0x500, 0x540, 0x580,
     0x5C0, 0x600, 0x640, 0x680, 0x700, 0x780, 0x800, 0x880, 0x900, 0x980, 0xA00,
     0xA80, 0xB00, 0xB80, 0xC00, 0xC80, 0xD00, 0xD80, 0xE00, 0xE80, 0xF00, 0xF80};
-
-const uint32_t kOs04c10VigLut[13 * 17] = {
-    0x01064832, 0x00da26d1, 0x00bb25d9, 0x00aac556, 0x00a06503, 0x009a64d3, 0x009744ba, 0x009744ba, 0x009a24d1, 0x00a00500, 0x00aa2551, 0x00ba45d2, 0x00d826c1, 0x01040820, 0x013729b9, 0x0171ab8d, 0x01b36d9b,
-    0x00eee777, 0x00c2c616, 0x00ae2571, 0x009fe4ff, 0x0096e4b7, 0x0090e487, 0x008d446a, 0x008d2469, 0x0090a485, 0x009684b4, 0x009f64fb, 0x00ad456a, 0x00c1a60d, 0x00eca765, 0x011fc8fe, 0x015a4ad2, 0x019c0ce0,
-    0x00dee6f7, 0x00b9c5ce, 0x00a5652b, 0x009964cb, 0x00904482, 0x00892449, 0x0085842c, 0x0085642b, 0x0088e447, 0x008fe47f, 0x0098e4c7, 0x00a4c526, 0x00b8a5c5, 0x00dc86e4, 0x010fc87e, 0x014a2a51, 0x018c0c60,
-    0x00d626b1, 0x00b4e5a7, 0x00a1e50f, 0x0095e4af, 0x008c2461, 0x00850428, 0x0081640b, 0x0081440a, 0x0084a425, 0x008ba45d, 0x009564ab, 0x00a1450a, 0x00b3c59e, 0x00d3e69f, 0x01070838, 0x01418a0c, 0x01834c1a,
-    0x00d4c6a6, 0x00b425a1, 0x00a1450a, 0x009544aa, 0x008b645b, 0x00844422, 0x0080a405, 0x0080a405, 0x00840420, 0x008b0458, 0x0094c4a6, 0x00a0a505, 0x00b30598, 0x00d26693, 0x0105a82d, 0x01402a01, 0x0181ec0f,
-    0x00daa6d5, 0x00b765bb, 0x00a3c51e, 0x0097a4bd, 0x008e4472, 0x00872439, 0x0083841c, 0x0083641b, 0x0086e437, 0x008de46f, 0x009724b9, 0x00a30518, 0x00b665b3, 0x00d866c3, 0x010b885c, 0x01460a30, 0x0187ec3f,
-    0x00e80740, 0x00bec5f6, 0x00aa6553, 0x009d24e9, 0x009404a0, 0x008d846c, 0x0089e44f, 0x0089e44f, 0x008d446a, 0x0093c49e, 0x009ca4e5, 0x00a9854c, 0x00bdc5ee, 0x00e5a72d, 0x0118c8c6, 0x01534a9a, 0x01952ca9,
-    0x00fca7e5, 0x00d06683, 0x00b5c5ae, 0x00a5852c, 0x009c84e4, 0x009664b3, 0x0093649b, 0x0093449a, 0x009624b1, 0x009c24e1, 0x00a50528, 0x00b4e5a7, 0x00ce8674, 0x00fa47d2, 0x012d696b, 0x0167eb3f, 0x01a9cd4e,
-    0x011888c4, 0x00ec6763, 0x00c7863c, 0x00b4e5a7, 0x00a8a545, 0x00a1c50e, 0x009ec4f6, 0x009ea4f5, 0x00a1a50d, 0x00a82541, 0x00b445a2, 0x00c5e62f, 0x00ea6753, 0x011648b2, 0x01496a4b, 0x0183ec1f, 0x01c5ae2d,
-    0x013bc9de, 0x010fa87d, 0x00eac756, 0x00cd466a, 0x00bc25e1, 0x00b405a0, 0x00afc57e, 0x00afa57d, 0x00b3a59d, 0x00bbc5de, 0x00cc0660, 0x00e92749, 0x010da86d, 0x013989cc, 0x016cab65, 0x01a72d39, 0x01e8ef47,
-    0x01666b33, 0x013a49d2, 0x011568ab, 0x00f7e7bf, 0x00e1c70e, 0x00d2e697, 0x00cb665b, 0x00cb2659, 0x00d26693, 0x00e0c706, 0x00f6a7b5, 0x0113c89e, 0x013849c2, 0x01642b21, 0x01974cba, 0x01d1ce8e, 0x0213909c,
-    0x01986cc3, 0x016c2b61, 0x01476a3b, 0x0129e94f, 0x0113a89d, 0x0104c826, 0x00fd47ea, 0x00fd27e9, 0x01044822, 0x0112c896, 0x0128a945, 0x0145ca2e, 0x016a4b52, 0x01960cb0, 0x01c92e49, 0x0203b01d, 0x0245922c,
-    0x01d1ae8d, 0x01a58d2c, 0x0180ac05, 0x01632b19, 0x014cea67, 0x013e29f1, 0x013689b4, 0x013669b3, 0x013d89ec, 0x014c0a60, 0x0161eb0f, 0x017f0bf8, 0x01a38d1c, 0x01cf4e7a, 0x02029014, 0x023d11e8, 0x027ed3f6,
-};
 
 struct CamssCameraConfig {
   int camera_num;
@@ -350,12 +388,14 @@ struct MediaGraph {
     }
   }
 
-  bool enable_link(const std::string &src_name, uint16_t src_pad,
-                   const std::string &dst_name, uint16_t dst_pad) {
+  bool set_link(const std::string &src_name, uint16_t src_pad,
+                const std::string &dst_name, uint16_t dst_pad, bool enable) {
     const auto *src = find_by_name(src_name);
     const auto *dst = find_by_name(dst_name);
     if (!src || !dst) {
-      LOGE("missing media entity for link %s -> %s", src_name.c_str(), dst_name.c_str());
+      if (enable) {
+        LOGE("missing media entity for link %s -> %s", src_name.c_str(), dst_name.c_str());
+      }
       return false;
     }
     struct media_link_desc req = {};
@@ -365,13 +405,20 @@ struct MediaGraph {
     req.sink.entity = dst->id;
     req.sink.index = dst_pad;
     req.sink.flags = MEDIA_PAD_FL_SINK;
-    req.flags = MEDIA_LNK_FL_ENABLED;
+    req.flags = enable ? MEDIA_LNK_FL_ENABLED : 0;
     if (HANDLE_EINTR(ioctl(media_fd, MEDIA_IOC_SETUP_LINK, &req)) < 0) {
-      LOGE("MEDIA_IOC_SETUP_LINK %s:%u -> %s:%u failed: %s",
-           src_name.c_str(), src_pad, dst_name.c_str(), dst_pad, strerror(errno));
+      if (enable) {
+        LOGE("MEDIA_IOC_SETUP_LINK %s:%u -> %s:%u failed: %s",
+             src_name.c_str(), src_pad, dst_name.c_str(), dst_pad, strerror(errno));
+      }
       return false;
     }
     return true;
+  }
+
+  bool enable_link(const std::string &src_name, uint16_t src_pad,
+                   const std::string &dst_name, uint16_t dst_pad) {
+    return set_link(src_name, src_pad, dst_name, dst_pad, true);
   }
 };
 
@@ -393,7 +440,38 @@ static bool set_subdev_fmt(const std::string &devnode, uint32_t pad,
     LOGE("VIDIOC_SUBDEV_S_FMT %s pad %u failed: %s", devnode.c_str(), pad, strerror(errno));
     return false;
   }
-  return true;
+  return fmt.format.width == width && fmt.format.height == height && fmt.format.code == mbus_code;
+}
+
+static bool set_subdev_selection(const std::string &devnode, uint32_t pad,
+                                 uint32_t target, int32_t left, int32_t top,
+                                 uint32_t width, uint32_t height) {
+  unique_fd fd = HANDLE_EINTR(open(devnode.c_str(), O_RDWR | O_CLOEXEC));
+  if (fd < 0) {
+    LOGW("open subdev %s for selection failed: %s", devnode.c_str(), strerror(errno));
+    return false;
+  }
+  struct v4l2_subdev_selection sel = {};
+  sel.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+  sel.pad = pad;
+  sel.target = target;
+  sel.r.left = left;
+  sel.r.top = top;
+  sel.r.width = width;
+  sel.r.height = height;
+  if (HANDLE_EINTR(ioctl(fd, VIDIOC_SUBDEV_S_SELECTION, &sel)) < 0) {
+    LOGW("VIDIOC_SUBDEV_S_SELECTION %s pad %u target 0x%x failed: %s",
+         devnode.c_str(), pad, target, strerror(errno));
+    return false;
+  }
+  return sel.r.width == width && sel.r.height == height;
+}
+
+static bool set_subdev_ctrl_optional(const std::string &devnode, uint32_t cid, int32_t value) {
+  unique_fd fd = HANDLE_EINTR(open(devnode.c_str(), O_RDWR | O_CLOEXEC));
+  if (fd < 0) return false;
+  struct v4l2_control ctrl = {.id = cid, .value = value};
+  return HANDLE_EINTR(ioctl(fd, VIDIOC_S_CTRL, &ctrl)) == 0;
 }
 
 static uint64_t monotonic_to_boottime_ns(const struct timeval &tv) {
@@ -751,9 +829,10 @@ static void debayer_ox03c10(const uint8_t *raw, uint32_t raw_stride,
   }
 }
 
-struct MmapBuffer {
+struct V4lBuffer {
   void *addr = nullptr;
   size_t length = 0;
+  int dmabuf_fd = -1;
 };
 
 class CamssCamera {
@@ -762,10 +841,16 @@ public:
   CamssSensorSpec spec;
   bool enabled = false;
   bool streaming = false;
+  ActivePipeline pipeline = ActivePipeline::CPU_NEON;
 
   unique_fd video_fd;
   unique_fd sensor_fd;
-  std::array<MmapBuffer, V4L_BUF_COUNT> v4l_bufs = {};
+  std::array<V4lBuffer, V4L_BUF_COUNT> v4l_bufs = {};
+
+  GpuIsp *gpu_isp = nullptr;
+  bool vipc_registered_gpu = false;
+  uint32_t pix_buf_count = 0;
+  uint32_t pix_next_q_idx = 0;
 
   uint32_t raw_bytesperline = 0;
   uint32_t out_w = 0;
@@ -804,40 +889,163 @@ public:
     return 1.0f + dc_gain_weight * (spec.dc_gain_factor - 1.0f) / spec.dc_gain_max_weight;
   }
 
-  bool init(MediaGraph &graph, VisionIpcServer *v) {
-    vipc = v;
-    if (!enabled) return true;
+  bool queue_pix_buffer(uint32_t idx) {
+    VisionBuf *vbuf = vipc->get_buffer(cc.stream_type, static_cast<int>(idx));
+    struct v4l2_plane planes[1] = {};
+    planes[0].m.fd = vbuf->fd;
+    planes[0].length = static_cast<uint32_t>(vbuf->len);
+    planes[0].data_offset = 0;
+    struct v4l2_buffer buf = {};
+    buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    buf.memory = V4L2_MEMORY_DMABUF;
+    buf.index = idx;
+    buf.length = 1;
+    buf.m.planes = planes;
+    return HANDLE_EINTR(ioctl(video_fd, VIDIOC_QBUF, &buf)) == 0;
+  }
 
+  bool try_init_pix_pipeline(MediaGraph &graph, const MediaEntityInfo *sensor_ent,
+                             const MediaEntityInfo *csiphy, const MediaEntityInfo *csid) {
+    if (cc.camera_num >= 2) return false;  // Cam 2 (IFE_LITE) is RDI-only.
+
+    const std::string csiphy_name = util::string_format("msm_csiphy%d", cc.camera_num);
+    const std::string csid_name = util::string_format("msm_csid%d", cc.camera_num);
+    const std::string vfe_pix_name = util::string_format("msm_vfe%d_pix", cc.camera_num);
+    const std::string vfe_vid_name = util::string_format("msm_vfe%d_video3", cc.camera_num);
+
+    const auto *vfe_pix = graph.find_by_name(vfe_pix_name);
+    const auto *vfe_vid = graph.find_by_name(vfe_vid_name);
+    if (!vfe_pix || !vfe_vid || vfe_pix->devnode.empty() || vfe_vid->devnode.empty()) {
+      return false;
+    }
+
+    auto cleanup_pix = [&]() {
+      reset_fd(video_fd);
+      graph.set_link(csid_name, 4, vfe_pix_name, 0, false);
+    };
+
+    if (!graph.enable_link(csiphy_name, 1, csid_name, 0) ||
+        !graph.enable_link(csid_name, 4, vfe_pix_name, 0)) {
+      cleanup_pix();
+      return false;
+    }
+
+    if (!set_subdev_fmt(sensor_ent->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code) ||
+        !set_subdev_fmt(csiphy->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code) ||
+        !set_subdev_fmt(csid->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code)) {
+      cleanup_pix();
+      return false;
+    }
+
+    // OX03C10 crops 2 embedded top lines via CSID IPP pad 4 before entering VFE PIX.
+    if (spec.frame_offset > 0 || spec.active_height < spec.raw_height) {
+      if (!set_subdev_selection(csid->devnode, 4, V4L2_SEL_TGT_CROP,
+                                0, static_cast<int32_t>(spec.frame_offset),
+                                spec.raw_width, spec.active_height)) {
+        cleanup_pix();
+        return false;
+      }
+    }
+
+    if (!set_subdev_fmt(vfe_pix->devnode, 0, spec.raw_width, spec.active_height, spec.mbus_code) ||
+        !set_subdev_selection(vfe_pix->devnode, 0, V4L2_SEL_TGT_COMPOSE, 0, 0, out_w, out_h) ||
+        !set_subdev_fmt(vfe_pix->devnode, 1, out_w, out_h, MEDIA_BUS_FMT_YUYV8_1_5X8) ||
+        !set_subdev_selection(vfe_pix->devnode, 1, V4L2_SEL_TGT_CROP, 0, 0, out_w, out_h)) {
+      cleanup_pix();
+      return false;
+    }
+
+    // Optional VFE 170 ISP subdev controls (preset + LSC vignetting toggle).
+    set_subdev_ctrl_optional(vfe_pix->devnode, V4L2_CID_QCOM_VFE170_ISP_PRESET, spec.is_os04c10 ? 2 : 3);
+    set_subdev_ctrl_optional(vfe_pix->devnode, V4L2_CID_QCOM_VFE170_LSC, cc.vignetting_correction ? 1 : 0);
+
+    reset_fd(video_fd, HANDLE_EINTR(open(vfe_vid->devnode.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC)));
+    if (video_fd < 0) {
+      LOGW("cam %d: failed to open PIX node %s: %s", cc.camera_num, vfe_vid->devnode.c_str(), strerror(errno));
+      cleanup_pix();
+      return false;
+    }
+
+    // Request 1-plane NV12 with Venus/VisionIPC slice-aligned sizeimage so kernel maps
+    // addr[1] = addr[0] + y_stride * y_height (uv_offset) on single-fd VisionBuf DMABUFs.
+    const uint32_t expected_nv12_size = y_stride * y_height * 3 / 2;
+    struct v4l2_format fmt = {};
+    fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    fmt.fmt.pix_mp.width = out_w;
+    fmt.fmt.pix_mp.height = out_h;
+    fmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
+    fmt.fmt.pix_mp.field = V4L2_FIELD_NONE;
+    fmt.fmt.pix_mp.num_planes = 1;
+    fmt.fmt.pix_mp.plane_fmt[0].bytesperline = y_stride;
+    fmt.fmt.pix_mp.plane_fmt[0].sizeimage = expected_nv12_size;
+    if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_S_FMT, &fmt)) < 0) {
+      LOGW("cam %d: PIX VIDIOC_S_FMT(NV12) rejected (%s), falling back", cc.camera_num, strerror(errno));
+      cleanup_pix();
+      return false;
+    }
+
+    if (fmt.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_NV12 ||
+        fmt.fmt.pix_mp.width != out_w || fmt.fmt.pix_mp.height != out_h ||
+        fmt.fmt.pix_mp.plane_fmt[0].bytesperline != y_stride ||
+        fmt.fmt.pix_mp.plane_fmt[0].sizeimage != expected_nv12_size ||
+        expected_nv12_size > yuv_size) {
+      LOGW("cam %d: PIX NV12 layout mismatch (got %ux%u bpl=%u sz=%u, expected %ux%u bpl=%u sz=%u), falling back",
+           cc.camera_num, fmt.fmt.pix_mp.width, fmt.fmt.pix_mp.height,
+           fmt.fmt.pix_mp.plane_fmt[0].bytesperline, fmt.fmt.pix_mp.plane_fmt[0].sizeimage,
+           out_w, out_h, y_stride, expected_nv12_size);
+      cleanup_pix();
+      return false;
+    }
+
+    // Request 1:1 V4L2 buffer slots for all VisionIPC buffers so vb2 caches SMMU IOMMU
+    // mappings per index while only V4L_BUF_COUNT frames are actively queued in HW DMA.
+    struct v4l2_requestbuffers req = {};
+    req.count = VIPC_BUFFER_COUNT;
+    req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+    req.memory = V4L2_MEMORY_DMABUF;
+    if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_REQBUFS, &req)) < 0 ||
+        req.count < V4L_BUF_COUNT || req.count > VIPC_BUFFER_COUNT) {
+      LOGW("cam %d: PIX VIDIOC_REQBUFS(DMABUF) failed (%s, count=%u), falling back",
+           cc.camera_num, strerror(errno), req.count);
+      cleanup_pix();
+      return false;
+    }
+    pix_buf_count = req.count;
+
+    const uint32_t init_q = std::min<uint32_t>(V4L_BUF_COUNT, pix_buf_count - 1);
+    for (uint32_t i = 0; i < init_q; i++) {
+      if (!queue_pix_buffer(i)) {
+        LOGW("cam %d: PIX initial VIDIOC_QBUF(DMABUF) %u failed (%s), falling back",
+             cc.camera_num, i, strerror(errno));
+        cleanup_pix();
+        return false;
+      }
+    }
+    pix_next_q_idx = init_q % pix_buf_count;
+    pipeline = ActivePipeline::HW_PIX;
+    LOGW("cam %d (%s): HW IFE PIX NV12 active (%s -> %s, %ux%u bpl=%u, zero-copy DMABUF x%u)",
+         cc.camera_num, cc.publish_name, vfe_pix_name.c_str(), vfe_vid->devnode.c_str(),
+         out_w, out_h, y_stride, pix_buf_count);
+    return true;
+  }
+
+  bool init_rdi_pipeline(MediaGraph &graph, const MediaEntityInfo *sensor_ent,
+                         const MediaEntityInfo *csiphy, const MediaEntityInfo *csid,
+                         CamssMode mode, const std::function<GpuIsp *()> &get_gpu_isp) {
     const std::string csiphy_name = util::string_format("msm_csiphy%d", cc.camera_num);
     const std::string csid_name = util::string_format("msm_csid%d", cc.camera_num);
     const std::string vfe_rdi_name = util::string_format("msm_vfe%d_rdi0", cc.camera_num);
     const std::string vfe_vid_name = util::string_format("msm_vfe%d_video0", cc.camera_num);
 
-    const auto *csiphy = graph.find_by_name(csiphy_name);
-    const auto *csid = graph.find_by_name(csid_name);
     const auto *vfe_rdi = graph.find_by_name(vfe_rdi_name);
     const auto *vfe_vid = graph.find_by_name(vfe_vid_name);
-    if (!csiphy || !csid || !vfe_rdi || !vfe_vid) {
-      LOGE("cam %d: missing CAMSS entities", cc.camera_num);
-      enabled = false;
+    if (!vfe_rdi || !vfe_vid) {
+      LOGE("cam %d: missing CAMSS RDI0 entities", cc.camera_num);
       return false;
     }
-
-    const auto *sensor_ent = graph.find_upstream_of(csiphy->id, 0);
-    if (!sensor_ent || sensor_ent->devnode.empty()) {
-      LOGW("cam %d: no sensor attached to %s, disabling", cc.camera_num, csiphy_name.c_str());
-      enabled = false;
-      return false;
-    }
-
-    const bool is_os04 = sensor_ent->name.find("os04c10") != std::string::npos;
-    spec = make_sensor_spec(is_os04);
-    LOGW("cam %d (%s): sensor '%s' (%s) -> %s", cc.camera_num, cc.publish_name,
-         sensor_ent->name.c_str(), sensor_ent->devnode.c_str(), vfe_vid->devnode.c_str());
 
     if (!graph.enable_link(csiphy_name, 1, csid_name, 0) ||
         !graph.enable_link(csid_name, 1, vfe_rdi_name, 0)) {
-      enabled = false;
       return false;
     }
 
@@ -845,21 +1053,12 @@ public:
         !set_subdev_fmt(csiphy->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code) ||
         !set_subdev_fmt(csid->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code) ||
         !set_subdev_fmt(vfe_rdi->devnode, 0, spec.raw_width, spec.raw_height, spec.mbus_code)) {
-      enabled = false;
       return false;
     }
 
-    sensor_fd = HANDLE_EINTR(open(sensor_ent->devnode.c_str(), O_RDWR | O_CLOEXEC));
-    if (sensor_fd < 0) {
-      LOGE("cam %d: failed to open sensor subdev %s: %s", cc.camera_num, sensor_ent->devnode.c_str(), strerror(errno));
-      enabled = false;
-      return false;
-    }
-
-    video_fd = HANDLE_EINTR(open(vfe_vid->devnode.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+    reset_fd(video_fd, HANDLE_EINTR(open(vfe_vid->devnode.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC)));
     if (video_fd < 0) {
       LOGE("cam %d: failed to open video node %s: %s", cc.camera_num, vfe_vid->devnode.c_str(), strerror(errno));
-      enabled = false;
       return false;
     }
 
@@ -872,7 +1071,6 @@ public:
     fmt.fmt.pix_mp.num_planes = 1;
     if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_S_FMT, &fmt)) < 0) {
       LOGE("cam %d: VIDIOC_S_FMT failed: %s", cc.camera_num, strerror(errno));
-      enabled = false;
       return false;
     }
     raw_bytesperline = fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
@@ -883,7 +1081,6 @@ public:
     req.memory = V4L2_MEMORY_MMAP;
     if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_REQBUFS, &req)) < 0 || req.count < 2) {
       LOGE("cam %d: VIDIOC_REQBUFS failed: %s", cc.camera_num, strerror(errno));
-      enabled = false;
       return false;
     }
 
@@ -897,32 +1094,129 @@ public:
       buf.m.planes = planes;
       if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_QUERYBUF, &buf)) < 0) {
         LOGE("cam %d: VIDIOC_QUERYBUF %u failed: %s", cc.camera_num, i, strerror(errno));
-        enabled = false;
         return false;
       }
       void *addr = mmap(nullptr, planes[0].length, PROT_READ | PROT_WRITE, MAP_SHARED, video_fd, planes[0].m.mem_offset);
       if (addr == MAP_FAILED) {
         LOGE("cam %d: mmap buf %u failed: %s", cc.camera_num, i, strerror(errno));
-        enabled = false;
         return false;
       }
-      v4l_bufs[i] = {addr, planes[0].length};
+      v4l_bufs[i] = {addr, planes[0].length, -1};
 
       if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_QBUF, &buf)) < 0) {
         LOGE("cam %d: initial VIDIOC_QBUF %u failed: %s", cc.camera_num, i, strerror(errno));
-        enabled = false;
         return false;
       }
+    }
+
+    pipeline = ActivePipeline::CPU_NEON;
+    if (mode != CamssMode::CPU && spec.is_os04c10 &&
+        GpuIsp::supports_geometry(spec.raw_width, spec.raw_height, raw_bytesperline,
+                                  out_w, out_h, y_stride, uv_offset)) {
+      GpuIsp *isp = get_gpu_isp ? get_gpu_isp() : nullptr;
+      if (isp && isp->is_ready()) {
+        bool gpu_ok = true;
+        for (uint32_t i = 0; i < V4L_BUF_COUNT; i++) {
+          struct v4l2_exportbuffer expbuf = {};
+          expbuf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+          expbuf.index = i;
+          expbuf.plane = 0;
+          expbuf.flags = O_RDONLY | O_CLOEXEC;
+          if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_EXPBUF, &expbuf)) < 0) {
+            LOGW("cam %d: VIDIOC_EXPBUF %u failed (%s), falling back to CPU NEON",
+                 cc.camera_num, i, strerror(errno));
+            gpu_ok = false;
+            break;
+          }
+          v4l_bufs[i].dmabuf_fd = expbuf.fd;
+          if (!isp->register_v4l_buf(expbuf.fd, raw_bytesperline, spec.raw_height)) {
+            LOGW("cam %d: GPU import of V4L2 buf %u failed, falling back to CPU NEON", cc.camera_num, i);
+            gpu_ok = false;
+            break;
+          }
+        }
+        if (gpu_ok) {
+          for (int i = 0; i < VIPC_BUFFER_COUNT; i++) {
+            VisionBuf *b = vipc->get_buffer(cc.stream_type, i);
+            if (!isp->register_vipc_buf(b->fd, out_w, out_h, y_stride, uv_offset)) {
+              LOGW("cam %d: GPU import of VIPC buf %d failed, falling back to CPU NEON", cc.camera_num, i);
+              gpu_ok = false;
+              break;
+            }
+          }
+        }
+        if (gpu_ok) {
+          gpu_isp = isp;
+          vipc_registered_gpu = true;
+          pipeline = ActivePipeline::GPU_ISP;
+          LOGW("cam %d (%s): Zero-Copy Adreno 630 GPU ISP active (%s, raw_bpl=%u -> %ux%u y_bpl=%u)",
+               cc.camera_num, cc.publish_name, vfe_vid->devnode.c_str(),
+               raw_bytesperline, out_w, out_h, y_stride);
+        } else {
+          for (auto &vb : v4l_bufs) {
+            if (vb.dmabuf_fd >= 0) {
+              isp->unregister_v4l_buf(vb.dmabuf_fd);
+              close(vb.dmabuf_fd);
+              vb.dmabuf_fd = -1;
+            }
+          }
+          for (int i = 0; i < VIPC_BUFFER_COUNT; i++) {
+            isp->unregister_vipc_buf(vipc->get_buffer(cc.stream_type, i)->fd);
+          }
+        }
+      }
+    }
+
+    if (pipeline == ActivePipeline::CPU_NEON) {
+      if (cc.vignetting_correction && spec.is_os04c10) {
+        build_vignetting_table(vig_q10, out_w, out_h);
+      }
+      LOGW("cam %d (%s): CPU NEON ISP active (%s, raw_bpl=%u -> %ux%u)",
+           cc.camera_num, cc.publish_name, vfe_vid->devnode.c_str(),
+           raw_bytesperline, out_w, out_h);
+    }
+    return true;
+  }
+
+  bool init(MediaGraph &graph, VisionIpcServer *v, CamssMode mode,
+            const std::function<GpuIsp *()> &get_gpu_isp) {
+    vipc = v;
+    if (!enabled) return true;
+
+    const std::string csiphy_name = util::string_format("msm_csiphy%d", cc.camera_num);
+    const std::string csid_name = util::string_format("msm_csid%d", cc.camera_num);
+
+    const auto *csiphy = graph.find_by_name(csiphy_name);
+    const auto *csid = graph.find_by_name(csid_name);
+    if (!csiphy || !csid) {
+      LOGE("cam %d: missing CAMSS CSIPHY/CSID entities", cc.camera_num);
+      enabled = false;
+      return false;
+    }
+
+    const auto *sensor_ent = graph.find_upstream_of(csiphy->id, 0);
+    if (!sensor_ent || sensor_ent->devnode.empty()) {
+      LOGW("cam %d: no sensor attached to %s, disabling", cc.camera_num, csiphy_name.c_str());
+      enabled = false;
+      return false;
+    }
+
+    const bool is_os04 = sensor_ent->name.find("os04c10") != std::string::npos;
+    spec = make_sensor_spec(is_os04);
+    LOGW("cam %d (%s): sensor '%s' (%s)", cc.camera_num, cc.publish_name,
+         sensor_ent->name.c_str(), sensor_ent->devnode.c_str());
+
+    reset_fd(sensor_fd, HANDLE_EINTR(open(sensor_ent->devnode.c_str(), O_RDWR | O_CLOEXEC)));
+    if (sensor_fd < 0) {
+      LOGE("cam %d: failed to open sensor subdev %s: %s", cc.camera_num, sensor_ent->devnode.c_str(), strerror(errno));
+      enabled = false;
+      return false;
     }
 
     out_w = spec.raw_width / spec.out_scale;
     out_h = spec.active_height / spec.out_scale;
     std::tie(y_stride, y_height, uv_height, yuv_size) = get_nv12_info(out_w, out_h);
     uv_offset = y_stride * y_height;
-
-    if (cc.vignetting_correction && spec.is_os04c10) {
-      build_vignetting_table(vig_q10, out_w, out_h);
-    }
 
     vipc->create_buffers_with_sizes(cc.stream_type, VIPC_BUFFER_COUNT, out_w, out_h, yuv_size, y_stride, uv_offset);
     for (int i = 0; i < VIPC_BUFFER_COUNT; i++) {
@@ -933,6 +1227,19 @@ public:
       memset(b->uv, 128, static_cast<size_t>(y_stride) * uv_height);
       b->sync(VISIONBUF_SYNC_TO_DEVICE);
     }
+
+    bool pipeline_ok = false;
+    if ((mode == CamssMode::AUTO || mode == CamssMode::PIX) && cc.camera_num < 2) {
+      pipeline_ok = try_init_pix_pipeline(graph, sensor_ent, csiphy, csid);
+    }
+    if (!pipeline_ok) {
+      pipeline_ok = init_rdi_pipeline(graph, sensor_ent, csiphy, csid, mode, get_gpu_isp);
+    }
+    if (!pipeline_ok) {
+      enabled = false;
+      return false;
+    }
+
     pm = std::make_unique<PubMaster>(std::vector<const char *>{cc.publish_name});
 
     fl_pix = cc.focal_len / spec.pixel_size_mm / spec.out_scale;
@@ -964,12 +1271,33 @@ public:
       HANDLE_EINTR(ioctl(video_fd, VIDIOC_STREAMOFF, &type));
       streaming = false;
     }
+    if (gpu_isp) {
+      for (auto &b : v4l_bufs) {
+        if (b.dmabuf_fd >= 0) {
+          gpu_isp->unregister_v4l_buf(b.dmabuf_fd);
+        }
+      }
+      if (vipc_registered_gpu && vipc) {
+        for (int i = 0; i < VIPC_BUFFER_COUNT; i++) {
+          gpu_isp->unregister_vipc_buf(vipc->get_buffer(cc.stream_type, i)->fd);
+        }
+        vipc_registered_gpu = false;
+      }
+      gpu_isp = nullptr;
+    }
     for (auto &b : v4l_bufs) {
+      if (b.dmabuf_fd >= 0) {
+        close(b.dmabuf_fd);
+        b.dmabuf_fd = -1;
+      }
       if (b.addr) {
         munmap(b.addr, b.length);
-        b = {};
+        b.addr = nullptr;
+        b.length = 0;
       }
     }
+    reset_fd(video_fd);
+    reset_fd(sensor_fd);
   }
 
   void init_ae_rect() {
@@ -1117,7 +1445,13 @@ public:
 
   void worker_loop(std::atomic<uint64_t> &base_sof_ns) {
     util::set_thread_name(util::string_format("camss-%d", cc.camera_num).c_str());
-    util::set_core_affinity({cc.worker_core});
+    // Move lightweight V4L2 poll threads (HW PIX, GPU ISP, and Cam 2 fallback) off Gold
+    // cores 5-6 onto Silver cores 0-3 while keeping SCHED_FIFO 54 inherited from main().
+    if (pipeline == ActivePipeline::HW_PIX || pipeline == ActivePipeline::GPU_ISP || cc.camera_num == 2) {
+      util::set_core_affinity({0, 1, 2, 3});
+    } else {
+      util::set_core_affinity({cc.worker_core});
+    }
 
     struct pollfd pfd = {.fd = video_fd, .events = POLLIN};
     while (!do_exit) {
@@ -1134,11 +1468,35 @@ public:
     }
   }
 
+  float run_cpu_debayer(const uint8_t *raw_ptr, VisionBuf *yuv_buf, int ae_max_bin) {
+    if (cc.vignetting_correction && spec.is_os04c10 && vig_q10.empty()) {
+      build_vignetting_table(vig_q10, out_w, out_h);
+    }
+    struct dma_buf_sync start_sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE};
+    HANDLE_EINTR(ioctl(yuv_buf->fd, DMA_BUF_IOCTL_SYNC, &start_sync));
+
+    uint32_t ae_hist[256] = {};
+    uint32_t ae_total = 0;
+    if (spec.is_os04c10) {
+      debayer_os04c10_neon(raw_ptr, raw_bytesperline, yuv_buf->y, yuv_buf->uv, y_stride,
+                           out_w, out_h, spec, vig_q10.empty() ? nullptr : vig_q10.data(),
+                           ae_hist, &ae_total, ae_xywh);
+    } else {
+      debayer_ox03c10(raw_ptr, raw_bytesperline, yuv_buf->y, yuv_buf->uv, y_stride, out_w, out_h, spec);
+    }
+    const float grey_frac = (spec.is_os04c10 && ae_total > 0)
+        ? grey_fraction_from_hist(ae_hist, ae_total, ae_max_bin)
+        : compute_grey_fraction(yuv_buf->y, y_stride, out_w, out_h, ae_xywh, 4, 4, ae_max_bin);
+    yuv_buf->set_frame_id(frame_id);
+    yuv_buf->sync(VISIONBUF_SYNC_TO_DEVICE);
+    return grey_frac;
+  }
+
   bool dequeue_and_process(std::atomic<uint64_t> &base_sof_ns) {
     struct v4l2_plane planes[1] = {};
     struct v4l2_buffer buf = {};
     buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-    buf.memory = V4L2_MEMORY_MMAP;
+    buf.memory = (pipeline == ActivePipeline::HW_PIX) ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
     buf.length = 1;
     buf.m.planes = planes;
 
@@ -1161,28 +1519,61 @@ public:
     frame_id = std::max(frame_id + 1, synced_id);
     request_id++;
 
-    VisionBuf *yuv_buf = vipc->get_buffer(cc.stream_type, vipc_buf_idx);
-    vipc_buf_idx = (vipc_buf_idx + 1) % VIPC_BUFFER_COUNT;
-
-    struct dma_buf_sync start_sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE};
-    HANDLE_EINTR(ioctl(yuv_buf->fd, DMA_BUF_IOCTL_SYNC, &start_sync));
-
-    uint32_t ae_hist[256] = {};
-    uint32_t ae_total = 0;
-    const uint8_t *raw_ptr = static_cast<const uint8_t *>(v4l_bufs[buf.index].addr);
-    if (spec.is_os04c10) {
-      debayer_os04c10_neon(raw_ptr, raw_bytesperline, yuv_buf->y, yuv_buf->uv, y_stride,
-                           out_w, out_h, spec, vig_q10.empty() ? nullptr : vig_q10.data(),
-                           ae_hist, &ae_total, ae_xywh);
-    } else {
-      debayer_ox03c10(raw_ptr, raw_bytesperline, yuv_buf->y, yuv_buf->uv, y_stride, out_w, out_h, spec);
-    }
     const int ae_max_bin = (cc.camera_num == 0) ? 210 : 255;
-    const float grey_frac = (spec.is_os04c10 && ae_total > 0)
-        ? grey_fraction_from_hist(ae_hist, ae_total, ae_max_bin)
-        : compute_grey_fraction(yuv_buf->y, y_stride, out_w, out_h, ae_xywh, 4, 4, ae_max_bin);
-    yuv_buf->set_frame_id(frame_id);
-    yuv_buf->sync(VISIONBUF_SYNC_TO_DEVICE);
+    VisionBuf *yuv_buf = nullptr;
+    float grey_frac = 0.125f;
+
+    if (pipeline == ActivePipeline::HW_PIX) {
+      yuv_buf = vipc->get_buffer(cc.stream_type, static_cast<int>(buf.index));
+      // Subsampled AE histogram on hardware-written Y plane (~0.05 ms, read-only sync).
+      struct dma_buf_sync rd_start = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+      HANDLE_EINTR(ioctl(yuv_buf->fd, DMA_BUF_IOCTL_SYNC, &rd_start));
+      const int x_skip = (ae_xywh.w >= 32) ? 8 : 4;
+      const int y_skip = (ae_xywh.h >= 32) ? 8 : 4;
+      grey_frac = compute_grey_fraction(yuv_buf->y, y_stride, out_w, out_h, ae_xywh, x_skip, y_skip, ae_max_bin);
+      struct dma_buf_sync rd_end = {.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ};
+      HANDLE_EINTR(ioctl(yuv_buf->fd, DMA_BUF_IOCTL_SYNC, &rd_end));
+      write_frame_id_fast(yuv_buf, frame_id);
+    } else {
+      yuv_buf = vipc->get_buffer(cc.stream_type, vipc_buf_idx);
+      vipc_buf_idx = (vipc_buf_idx + 1) % VIPC_BUFFER_COUNT;
+
+      bool gpu_done = false;
+      if (pipeline == ActivePipeline::GPU_ISP && gpu_isp && v4l_bufs[buf.index].dmabuf_fd >= 0) {
+        GpuIspFrameParams gp;
+        gp.raw_dmabuf_fd = v4l_bufs[buf.index].dmabuf_fd;
+        gp.raw_width = spec.raw_width;
+        gp.raw_height = spec.raw_height;
+        gp.raw_stride = raw_bytesperline;
+        gp.yuv_dmabuf_fd = yuv_buf->fd;
+        gp.out_width = out_w;
+        gp.out_height = out_h;
+        gp.y_stride = y_stride;
+        gp.uv_offset = uv_offset;
+        gp.apply_vig = cc.vignetting_correction;
+        gp.black_level = spec.black_level;
+        std::memcpy(gp.ccm_rgb, spec.ccm_rgb, sizeof(gp.ccm_rgb));
+        gp.ae_x0 = std::max(0, ae_xywh.x);
+        gp.ae_y0 = std::max(0, ae_xywh.y);
+        gp.ae_x1 = std::min(ae_xywh.x + ae_xywh.w, static_cast<int>(out_w));
+        gp.ae_y1 = std::min(ae_xywh.y + ae_xywh.h, static_cast<int>(out_h));
+
+        uint32_t ae_hist[256] = {};
+        uint32_t ae_total = 0;
+        if (gpu_isp->process_frame(gp, ae_hist, &ae_total)) {
+          grey_frac = (ae_total > 0) ? grey_fraction_from_hist(ae_hist, ae_total, ae_max_bin) : 0.125f;
+          // Zero full-buffer CPU DMA_BUF_IOCTL_SYNC on GPU-processed frames.
+          write_frame_id_fast(yuv_buf, frame_id);
+          gpu_done = true;
+        } else {
+          LOGW("cam %d: GPU ISP dispatch failed on frame %u, falling back to CPU NEON", cc.camera_num, frame_id);
+        }
+      }
+      if (!gpu_done) {
+        const uint8_t *raw_ptr = static_cast<const uint8_t *>(v4l_bufs[buf.index].addr);
+        grey_frac = run_cpu_debayer(raw_ptr, yuv_buf, ae_max_bin);
+      }
+    }
 
     const float proc_time = (nanos_since_boot() - t_proc_start) * 1e-9f;
 
@@ -1212,13 +1603,20 @@ public:
 
     update_exposure(grey_frac);
 
-    if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_QBUF, &buf)) < 0) {
-      LOGE("cam %d: VIDIOC_QBUF failed: %s", cc.camera_num, strerror(errno));
+    if (pipeline == ActivePipeline::HW_PIX) {
+      if (!queue_pix_buffer(pix_next_q_idx)) {
+        LOGE("cam %d: PIX VIDIOC_QBUF %u failed: %s", cc.camera_num, pix_next_q_idx, strerror(errno));
+      }
+      pix_next_q_idx = (pix_next_q_idx + 1) % pix_buf_count;
+    } else {
+      if (HANDLE_EINTR(ioctl(video_fd, VIDIOC_QBUF, &buf)) < 0) {
+        LOGE("cam %d: VIDIOC_QBUF failed: %s", cc.camera_num, strerror(errno));
+      }
     }
 
     if (env_debug_frames) {
-      printf("cam %d frame_id=%u sof=%.2fms proc=%.2fms exp=%d gain=%.2f grey=%.3f\n",
-             cc.camera_num, frame_id, ts_sof * 1e-6, proc_time * 1e3,
+      printf("cam %d [%s] frame_id=%u sof=%.2fms proc=%.2fms exp=%d gain=%.2f grey=%.3f\n",
+             cc.camera_num, pipeline_name(pipeline), frame_id, ts_sof * 1e-6, proc_time * 1e3,
              exposure_time, analog_gain_frac, measured_grey_fraction);
       if (frame_id > 20) do_exit = true;
     }
@@ -1230,6 +1628,7 @@ public:
 }  // namespace
 
 void camerad_thread() {
+  const CamssMode mode = parse_camss_mode();
   VisionIpcServer v("camerad");
 
   MediaGraph graph;
@@ -1239,7 +1638,8 @@ void camerad_thread() {
   }
   graph.reset_mutable_links();
 
-  // Keep NEON workers off controls (core 4) and models (core 7): wide+cabin share core 6 (25 ms staggered), narrow uses core 5.
+  // Keep CPU NEON road fallbacks off controls (core 4) and models (core 7): wide uses core 6, narrow uses core 5.
+  // HW PIX, GPU ISP, and Cam 2 fallback run on Silver cores 0-3 (SCHED_FIFO 54).
   const std::array<CamssCameraConfig, NUM_CAMERAS> configs = {{
     {
       .camera_num = 0,
@@ -1276,10 +1676,27 @@ void camerad_thread() {
     },
   }};
 
+  // Destruction order matters: cams unregister from gpu_isp before gpu_isp destroys EGL context,
+  // and VisionIpcServer v outlives both so VisionBuf DMA-BUF fds stay valid during teardown.
+  std::unique_ptr<GpuIsp> gpu_isp;
+  bool gpu_init_attempted = false;
+  auto ensure_gpu_isp = [&]() -> GpuIsp * {
+    if (!gpu_init_attempted) {
+      gpu_init_attempted = true;
+      auto isp = std::make_unique<GpuIsp>();
+      if (isp->init()) {
+        gpu_isp = std::move(isp);
+      } else {
+        LOGW("CAMSS: GPU ISP unavailable, falling back to CPU NEON");
+      }
+    }
+    return gpu_isp.get();
+  };
+
   std::vector<std::unique_ptr<CamssCamera>> cams;
   for (const auto &cfg : configs) {
     auto cam = std::make_unique<CamssCamera>(cfg);
-    cam->init(graph, &v);
+    cam->init(graph, &v, mode, ensure_gpu_isp);
     cams.push_back(std::move(cam));
   }
 
@@ -1296,8 +1713,15 @@ void camerad_thread() {
 
   std::atomic<uint64_t> base_sof_ns{0};
   std::vector<std::thread> workers;
+  bool any_gold_worker = false;
+  std::string summary;
   for (auto &cam : cams) {
     if (cam->enabled && cam->streaming) {
+      if (!summary.empty()) summary += ", ";
+      summary += util::string_format("cam%d=%s", cam->cc.camera_num, pipeline_name(cam->pipeline));
+      if (cam->pipeline == ActivePipeline::CPU_NEON && cam->cc.camera_num < 2) {
+        any_gold_worker = true;
+      }
       workers.emplace_back([&cam, &base_sof_ns]() { cam->worker_loop(base_sof_ns); });
     }
   }
@@ -1307,7 +1731,11 @@ void camerad_thread() {
     return;
   }
 
-  LOGW("CAMSS camerad running with %zu parallel NEON worker threads", workers.size());
+  if (!any_gold_worker) {
+    util::set_core_affinity({0, 1, 2, 3});
+  }
+
+  LOGW("CAMSS camerad running (%zu threads: %s)", workers.size(), summary.c_str());
   for (auto &t : workers) {
     t.join();
   }

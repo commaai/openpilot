@@ -28,6 +28,37 @@ def _write_if_exists(val: str, path: str) -> None:
     sudo_write(val, path)
 
 
+def _configure_mainline_gpu_devfreq(powersave_enabled: bool) -> None:
+  devfreq_dir = "/sys/class/devfreq/5000000.gpu"
+  gov_path = f"{devfreq_dir}/governor"
+  if not os.path.exists(gov_path):
+    return
+
+  avail_gov_path = f"{devfreq_dir}/available_governors"
+  avail_govs = Path(avail_gov_path).read_text().split() if os.path.exists(avail_gov_path) else []
+  desired_gov = "simple_ondemand" if powersave_enabled else os.environ.get("QCOM_GPU_GOV", "simple_ondemand").strip()
+  if avail_govs and desired_gov not in avail_govs:
+    desired_gov = "simple_ondemand" if "simple_ondemand" in avail_govs else avail_govs[0]
+  _write_if_exists(desired_gov, gov_path)
+
+  max_freq_path = f"{devfreq_dir}/max_freq"
+  if not os.path.exists(max_freq_path):
+    return
+
+  env_max = os.environ.get("QCOM_GPU_MAX_FREQ", "").strip()
+  if env_max.isdigit():
+    freq_hz = int(env_max)
+    if freq_hz < 10000:
+      freq_hz *= 1_000_000
+    _write_if_exists(str(freq_hz), max_freq_path)
+  else:
+    avail_freq_path = f"{devfreq_dir}/available_frequencies"
+    if os.path.exists(avail_freq_path):
+      freqs = [int(f) for f in Path(avail_freq_path).read_text().split() if f.isdigit()]
+      if freqs:
+        _write_if_exists(str(max(freqs)), max_freq_path)
+
+
 class _DrmGpuUsageTracker:
   def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 10.0):
     self.proc_root = proc_root
@@ -492,15 +523,24 @@ class HardwareComma(HardwareBase):
       if powersave_enabled:
         gov = 'ondemand' if ('ondemand' in avail or not avail) else ('schedutil' if 'schedutil' in avail else avail[0])
       else:
-        gov = 'performance' if ('performance' in avail or not avail) else avail[0]
+        desired_gov = os.environ.get('QCOM_CPU_GOV', 'schedutil').strip() or 'schedutil'
+        if not avail or desired_gov in avail:
+          gov = desired_gov
+        elif 'schedutil' in avail:
+          gov = 'schedutil'
+        elif 'performance' in avail:
+          gov = 'performance'
+        else:
+          gov = avail[0]
       _write_if_exists(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
       if not powersave_enabled:
+        if gov == 'schedutil':
+          rate_limit_us = os.environ.get('QCOM_CPU_RATE_LIMIT_US', '500').strip() or '500'
+          _write_if_exists(rate_limit_us, f'/sys/devices/system/cpu/cpufreq/policy{n}/schedutil/rate_limit_us')
         # cap max core freq to 1689 Mhz
         _write_if_exists('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
 
-    if os.path.exists('/sys/class/devfreq/5000000.gpu/governor'):
-      _write_if_exists('simple_ondemand' if powersave_enabled else 'performance',
-                       '/sys/class/devfreq/5000000.gpu/governor')
+    _configure_mainline_gpu_devfreq(powersave_enabled)
 
     # *** IRQ config ***
 
@@ -561,7 +601,7 @@ class HardwareComma(HardwareBase):
     _write_if_exists("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
     _write_if_exists("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
     _write_if_exists("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
-    _write_if_exists("performance", "/sys/class/devfreq/5000000.gpu/governor")
+    _configure_mainline_gpu_devfreq(powersave_enabled=False)
 
     # setup governors
     _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
