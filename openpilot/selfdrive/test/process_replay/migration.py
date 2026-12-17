@@ -2,6 +2,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import cast
 import capnp
+import numpy as np
 import functools
 import traceback
 import sys
@@ -156,8 +157,9 @@ def migrate_drivingModelData(msgs):
       setattr(dmd.drivingModelData.meta, meta_field, getattr(msg.modelV2.meta, meta_field))
     if len(msg.modelV2.laneLines) and len(msg.modelV2.laneLineProbs):
       fill_lane_line_meta(dmd.drivingModelData.laneLineMeta, msg.modelV2.laneLines, msg.modelV2.laneLineProbs)
-    if all(len(a) for a in [msg.modelV2.position.x, msg.modelV2.position.y, msg.modelV2.position.z]):
-      fill_xyz_poly(dmd.drivingModelData.path, ModelConstants.POLY_PATH_DEGREE, msg.modelV2.position.x, msg.modelV2.position.y, msg.modelV2.position.z)
+    position = msg.modelV2.position
+    if all(len(a) for a in (position.x, position.y, position.z)):
+      fill_xyz_poly(dmd.drivingModelData.path, ModelConstants.POLY_PATH_DEGREE, np.stack([position.x, position.y, position.z], axis=1))
     add_ops.append(as_reader(dmd))
   return [], add_ops, []
 
