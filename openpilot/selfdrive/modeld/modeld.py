@@ -46,6 +46,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
+from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -206,6 +207,8 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
+# one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
+PARALLAX_SEEDS = (43,)
 
 
 def replay_graph(chestnut: bool):
@@ -221,7 +224,7 @@ def replay_graph(chestnut: bool):
     if (metadata['model_checkpoint'] != CHECKPOINT or metadata['parallax_schema'] != SCHEMA or
         tuple(jits['output_specs']['outputs'][0]) != (1, WIDTH)):
       raise ValueError('Incompatible Parallax replay graph')
-    return jits, ParallaxRunner(context=ParallaxContext(max_bridge=PARALLAX_MAX_BRIDGE))
+    return jits, ParallaxRunner(context=ParallaxContext(max_bridge=PARALLAX_MAX_BRIDGE), heads=ParallaxHead(PARALLAX_SEEDS))
   except Exception:
     cloudlog.exception('Parallax v3 unavailable, using the stock Big model')
     return None

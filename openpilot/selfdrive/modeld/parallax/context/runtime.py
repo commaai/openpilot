@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from .bank import PoseBank
-from ..heads.geometry import from_grid, make_cells
+from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
 STATS_SHA256 = '75df9cc2c3107c1a177a6254d5ae681059bda940781046ddd92026487b5f9199'
 POWERS = np.array([1., 2., 3., 5.])[:, None] ** np.arange(5)
@@ -121,8 +121,7 @@ class Context:
     self.source_frame, self.source_timestamp_ns, grid, summary, (idx, mask, delta) = self.views[0]
     visual = (grid - s['grid_mean']) / s['grid_std']
     older, available = self.history.context()
-    early, occupancy = zip(*(self.frames[int(j)] for j in idx), strict=True)
-    cells = make_cells(np.stack(early).astype(np.float32), np.stack(occupancy), delta)
+    cells = cells_from_slots([self.frames[int(j)] for j in idx], delta)
     base = (x[:, MOTION], np.ones(4, bool), lamps, project(summary), visual, older, available)
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
 
@@ -182,7 +181,8 @@ class Context:
     self.history.update(v, summary)
     i = self.history.tick
     item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + 3) / RATE)
-    self.frames[i] = (stage, from_grid(grid))
+    # store each frame's frame-only cell data once, instead of rebuilding it for every history slot each step
+    self.frames[i] = prepare_slot(stage.astype(np.float32), from_grid(grid))
     self.frames.pop(i - int(TTL * RATE) - 6, None)
     self.views.append((frame_id, timestamp_ns, grid, summary, item))
     if prefix:

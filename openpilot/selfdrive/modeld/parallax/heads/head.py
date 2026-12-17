@@ -66,11 +66,15 @@ def _inputs(args):
 
 
 class Head:
-  """One observation per call. The leading dimension inside the network indexes ensemble seeds."""
-  def __init__(self):
+  """One observation per call. The leading dimension inside the network indexes ensemble seeds.
+
+  seeds: which of SEEDS to run and average. All three by default; modeld runs one to fit its frame budget."""
+  def __init__(self, seeds=SEEDS):
     p = weights()
+    idx = [SEEDS.index(seed) for seed in seeds]
+    self.n = len(idx)
     self.scale = p["scale"]
-    self.params = p
+    self.params = p = {k: v[idx] if k != "scale" and v.ndim and v.shape[0] == len(SEEDS) else v for k, v in p.items()}
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items()
                    if k.endswith(".weight") and v.ndim == 3}
 
@@ -89,10 +93,10 @@ class Head:
   def _recent(self, prefix, x, valid, heads):
     z = self._fc(prefix+".embed", x) + self.params[prefix+".position"][:, 0]
     qkv = self._fc(prefix+".qkv", self._norm(prefix+".norm", z))
-    q, k, v = qkv.reshape(3, 4, 3, heads, -1).transpose(2, 0, 3, 1, 4)
+    q, k, v = qkv.reshape(self.n, 4, 3, heads, -1).transpose(2, 0, 3, 1, 4)
     score = (q[:, :, :1] @ k.swapaxes(-1, -2)) / np.float32(k.shape[-1]**.5)
     score[..., ~valid] = -np.inf
-    prior = (_softmax(score) @ v).reshape(3, 1, -1)
+    prior = (_softmax(score) @ v).reshape(self.n, 1, -1)
     return z[:, :1] + self._fc(prefix+".mix", prior)
 
   def _decode(self, motion, signal):
@@ -112,13 +116,13 @@ class Head:
     signal = self._recent("signal", sig, valid, 2)
     request = self._norm("request.0", np.concatenate((motion, signal), axis=-1))
     ask = _silu(fc("request.1", request))
-    content = fc("content", ask).reshape(3, 2, 512)
+    content = fc("content", ask).reshape(self.n, 2, 512)
     attention = (content @ grid.T) / np.float32(512.**.5)
-    image_scores = attention + fc("position", ask).reshape(3, 2, 32)
-    image = fc("gridout", fc("spatial.1", _softmax(image_scores) @ grid).reshape(3, 1, 32))
+    image_scores = attention + fc("position", ask).reshape(self.n, 2, 32)
+    image = fc("gridout", fc("spatial.1", _softmax(image_scores) @ grid).reshape(self.n, 1, 32))
 
     # An extra null key has zero logit and value, including when all remote slots are masked.
-    score = np.zeros((3, 1, 7), dtype=np.float32)
+    score = np.zeros((self.n, 1, 7), dtype=np.float32)
     score[..., :6] = (ask @ fc("memoryk", older).swapaxes(-1, -2)) / 4.
     score[..., :6][..., ~available] = -np.inf
     remote = fc("memoryout", _softmax(score)[..., :6] @ fc("memoryv", older))
@@ -129,10 +133,10 @@ class Head:
     missing = ~history
     for _ in range(2):
       query = _silu(fc("query.1", self._norm("query.0", features))) + fc("path", out)
-      rays = fc("look", query).reshape(3, 2, 36)
+      rays = fc("look", query).reshape(self.n, 2, 36)
       scores = (rays @ spatial.T) / 6.
-      scores.reshape(3, 2, 8, 128)[:, :, missing, :] = -np.inf
-      view = (_softmax(scores) @ spatial).reshape(3, 1, 72)
+      scores.reshape(self.n, 2, 8, 128)[:, :, missing, :] = -np.inf
+      view = (_softmax(scores) @ spatial).reshape(self.n, 1, 72)
       features, out = self._decode(root + .15 * fc("mix.1", view), signal)
     if not np.isfinite(out).all():
       raise ValueError("Nonfinite Parallax forecast")

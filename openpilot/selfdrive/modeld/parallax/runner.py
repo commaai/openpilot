@@ -50,15 +50,19 @@ class Forecast:
     return {'desiredAcceleration': self.acceleration, 'desiredCurvature': self.curvature, 'shouldStop': self.should_stop}
 
 
+PARSER = Parser(ignore_missing=True)
+# the plan times never change, so the least-squares path fit is a fixed matrix (same result as np.polyfit, ~1 ms less on device)
+PATH_FIT = np.linalg.pinv(np.polynomial.polynomial.polyvander(np.asarray(ModelConstants.T_IDXS, dtype=float), ModelConstants.POLY_PATH_DEGREE))
+
+
 def decode_plan(row):
   """Mirror fill_model_msg and drivingModelData float32 rounding without serializing a message."""
-  parsed = Parser(ignore_missing=True).parse_outputs({key: row[None, section].copy() for key, section in SLICES.items()})
+  parsed = PARSER.parse_outputs({key: row[None, section].copy() for key, section in SLICES.items()})
   trajectory = parsed['plan'][0]
   lane_y = parsed['lane_lines'][0, 1:3, 0, 0]
   lane_probs = parsed['lane_lines_prob'][0, 3:6:2]
   lanes = np.concatenate((lane_y, lane_probs))
-  path = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, trajectory[:, Plan.POSITION].astype(float),
-                                          deg=ModelConstants.POLY_PATH_DEGREE)
+  path = PATH_FIT @ trajectory[:, Plan.POSITION].astype(float)
   model = CurvePlan(np.asarray(ModelConstants.T_IDXS, dtype=np.float32), trajectory[:, Plan.VELOCITY][:, 0],
                     trajectory[:, Plan.ORIENTATION_RATE][:, 2])
   return lanes, path[:, :2].T.astype(np.float32), model
