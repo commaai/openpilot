@@ -37,8 +37,8 @@ def measure(state, *, rows=None, images=None, model=None, inputs=None):
   output = {'ready': ready, 'frame_id': signals['frame_id'], 'timestamp_ns': signals['timestamp_ns'],
             'prediction': np.full((total, 6), np.nan, np.float32), 'acceleration': np.full(total, np.nan),
             'curvature_request': np.full(total, np.nan), 'should_stop': np.zeros(total, bool),
-            'curve_correction': np.full(total, np.nan), 'source_frame': np.full(total, -1, np.int64),
-            'source_timestamp_ns': np.full(total, -1, np.int64), 'runtime_ms': np.zeros(total)}
+            'source_frame': np.full(total, -1, np.int64), 'source_timestamp_ns': np.full(total, -1, np.int64),
+            'runtime_ms': np.zeros(total)}
   for i in range(total):
     sample = tuple(values[i].item() for values in signals.values())
     start = time.perf_counter_ns()
@@ -50,7 +50,7 @@ def measure(state, *, rows=None, images=None, model=None, inputs=None):
     if result is None:
       continue
     ready[i] = True
-    for key in ('prediction', 'acceleration', 'should_stop', 'curve_correction', 'source_frame', 'source_timestamp_ns'):
+    for key in ('prediction', 'acceleration', 'should_stop', 'source_frame', 'source_timestamp_ns'):
       output[key][i] = getattr(result, key)
     output['curvature_request'][i] = result.curvature
   return output

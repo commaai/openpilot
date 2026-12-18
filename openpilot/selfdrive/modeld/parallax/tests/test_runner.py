@@ -5,7 +5,7 @@ import numpy as np
 
 from ..context.runtime import Context
 from ..pipeline import CameraRunner
-from ..runner import CurvePlan, ParallaxRunner, decode_plan
+from ..runner import ParallaxRunner, decode_plan
 from ..vision.taps import WIDTH
 
 TICK_NS = 50_000_000
@@ -51,7 +51,6 @@ class TestRunner(unittest.TestCase):
       self.runner.step(*sample(i))
     self.assertIsNone(self.runner.step(*sample(32)))
     self.assertEqual(self.camera.frames, 1)
-    self.assertEqual(self.runner.policy.curve.correction, 0.)
     self.assertIsNone(self.runner.step(*sample(33, timestamp=34 * TICK_NS)))
     self.assertEqual(self.camera.frames, 1)
     with self.assertRaises(ValueError):
@@ -97,28 +96,28 @@ class TestRunner(unittest.TestCase):
       self.runner.step(*sample(36), prefix=True)
     self.assertEqual(self.camera.frames, 0)
 
-  def test_curve_and_stop(self):
+  def test_controls_and_stop(self):
     row = np.zeros(WIDTH, np.float32)
-    lanes, path, _ = decode_plan(row)
+    lanes, path = decode_plan(row)
     runner = ParallaxRunner()
     # Inject a known head output after all temporal features become eligible.
     runner.heads.predict = lambda *_: np.array([3., 10., 0., 0., 0., 0.], np.float32)
-    straight = CurvePlan(np.linspace(0, 10, 33), np.full(33, 15.), np.zeros(33))
-    turn = CurvePlan(straight.position.t, straight.velocity.x, np.full(33, .8))
 
-    def step(frame, speed, plan):
+    def step(frame, speed):
       return runner.step(frame, frame * TICK_NS, speed, .0, False, False, lanes, path, np.zeros((32, 512)),
-                         np.zeros((128, 24)), np.zeros(512), model=plan)
+                         np.zeros((128, 24)), np.zeros(512))
 
     for i in range(31):
-      command = step(i, .3, straight)
+      command = step(i, .3)
     self.assertEqual(command.curvature, 0.)
     self.assertEqual(command.acceleration, 2.)
     self.assertFalse(command.should_stop)
-    command = step(31, 10., turn)
-    self.assertAlmostEqual(command.curvature, np.deg2rad(10.) / 10.)
-    self.assertGreater(command.curve_correction, 0.)
+    # no curve speed limit: the head's acceleration goes out as is, also in a turn
+    runner.heads.predict = lambda *_: np.array([1.5, 40., 0., 0., 0., 0.], np.float32)
+    command = step(31, 10.)
+    self.assertAlmostEqual(command.curvature, np.deg2rad(40.) / 10.)
+    self.assertEqual(command.acceleration, 1.5)
     runner.heads.predict = lambda *_: np.array([-4., 0., 0., 0., 0., 0.], np.float32)
-    command = step(32, .299, straight)
+    command = step(32, .299)
     self.assertTrue(command.should_stop)
     self.assertEqual(command.acceleration, -3.5)
