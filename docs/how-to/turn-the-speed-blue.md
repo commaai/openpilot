@@ -3,7 +3,7 @@
 
 In 30 minutes, we'll get an openpilot development environment set up on your computer and make some changes to openpilot's UI.
 
-And if you have a comma four, we'll deploy the change to your device for testing.
+And if you have a comma 3X, we'll deploy the change to your device for testing.
 
 ## 1. Set up your development environment
 
@@ -31,10 +31,13 @@ We'll run the `replay` tool with the demo route to get data streaming for testin
 openpilot/tools/replay/replay --demo
 
 # in terminal 2
-./openpilot/selfdrive/ui/ui.py
+BIG=1 ./openpilot/selfdrive/ui/ui.py
 ```
 
 The openpilot UI should launch and show a replay of the demo route.
+
+> [!NOTE]
+> `BIG=1` runs the comma 3X UI, which is the UI this tutorial changes. The comma four UI (the default on a PC) does not draw the current speed.
 
 If you have your own comma device, you can replace `--demo` with one of your own routes from comma connect.
 
@@ -56,13 +59,13 @@ def _draw_current_speed(self, rect: rl.Rectangle) -> None:
   speed_text = str(round(self.speed))
   speed_text_size = measure_text_cached(self._font_bold, speed_text, FONT_SIZES.current_speed)
   speed_pos = rl.Vector2(rect.x + rect.width / 2 - speed_text_size.x / 2, 180 - speed_text_size.y / 2)
-  rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.white)  # <- this sets the speed text color
+  rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.WHITE)  # <- this sets the speed text color
 ```
 
-Change `COLORS.white` to make it **blue** instead of white. A nice soft blue is `#8080FF`, which you can change inline:
+Change `COLORS.WHITE` to make it **blue** instead of white. A nice soft blue is `#8080FF`, which you can change inline:
 
 ```diff
-- rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.white)
+- rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, COLORS.WHITE)
 + rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, rl.Color(0x80, 0x80, 0xFF, 255))
 ```
 
@@ -72,7 +75,7 @@ Change `COLORS.white` to make it **blue** instead of white. A nice soft blue is 
 
 After making changes, re-run the UI to see your new UI:
 ```bash
-./openpilot/selfdrive/ui/ui.py
+BIG=1 ./openpilot/selfdrive/ui/ui.py
 ```
 ![](https://blog.comma.ai/img/blue_speed_ui.png)
 
