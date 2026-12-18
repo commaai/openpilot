@@ -201,7 +201,7 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 
 # Big with Chestnut uses the Parallax v2 weights by default. It accepts only the measured augmented Big artifact.
 # A missing or wrong artifact loads the stock Big model and the old action path.
-PARALLAX_AMD_SHA256 = '3ded9d1810fa2b7dfef21e1a407daf01ff9b2fa3d69b00aa242558f1078324da'
+PARALLAX_AMD_SHA256 = '878e30aee913f0a35290feb86d0073cb3fd31aee6df7f92b7d68837baeec82cb'
 PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
@@ -582,6 +582,7 @@ def main(demo=False):
 
     parallax_valid = False
     if model.parallax_runner is not None:
+      model.parallax_runner.context.rhd = is_rhd
       parallax_valid = (use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
                         and extrinsics_calibration_seen and sm.all_checks(['carState', 'controlsState'])
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))

@@ -8,7 +8,7 @@ import numpy as np
 from .bank import PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
-STATS_SHA256 = '75df9cc2c3107c1a177a6254d5ae681059bda940781046ddd92026487b5f9199'
+STATS_SHA256 = '1d70c01377a22657d298de797e896dfe4a0bb83884e36ab5c2b2ba2fc4d7da9c'
 POWERS = np.array([1., 2., 3., 5.])[:, None] ** np.arange(5)
 DERIV = POWERS[:, :4] * np.arange(1, 5)
 MOTION = np.delete(np.arange(48), [19, 20, 21, 22, 43, 44, 45, 46])
@@ -74,6 +74,8 @@ class Context:
   def __init__(self, max_bridge=0):
     self.stats = statistics()
     self.max_bridge = max_bridge
+    # traffic side, as driverMonitoringState.isRHD. Training gives 0 for left-hand drive, 1 for right-hand drive
+    self.rhd = False
     self.reset()
 
   def reset(self):
@@ -117,7 +119,7 @@ class Context:
     x = np.column_stack(((states - s['center']) / s['scale'],
                          (states[0] - states - s['diffmean']) / s['diffstd'])).clip(-6., 6.).astype(np.float32)
     raw = states[:, 19:23]
-    lamps = np.column_stack((raw[:, 0] < 0, raw[:, 0] > 0, raw[:, 2] / 3., raw[:, 3] / 5.)).astype(np.float32)
+    lamps = np.column_stack((raw[:, 0] < 0, raw[:, 0] > 0, raw[:, 2] / 3., raw[:, 3] / 5., np.full(4, float(self.rhd)))).astype(np.float32)
     self.source_frame, self.source_timestamp_ns, grid, summary, (idx, mask, delta) = self.views[0]
     visual = (grid - s['grid_mean']) / s['grid_std']
     older, available = self.history.context()

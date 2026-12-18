@@ -13,6 +13,7 @@ from openpilot.selfdrive.car import card
 from openpilot.selfdrive.controls import controlsd
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.modeld.parallax.heads.head import Head
 from openpilot.selfdrive.modeld.parallax.tests.test_modeld import simulated_messages
 
 TICKS = round(DT_MDL / DT_CTRL)
@@ -151,7 +152,9 @@ def replay_can(events, speeds):
 
 
 def test_parallax_to_sendcan():
-  active = list(simulated_messages(parallax=True))
+  # a fixed head output, so the test does not depend on what the weights say about a synthetic road
+  with patch.object(Head, 'predict', return_value=np.array([-.5, 3., 0., 0., 0., 0.], np.float32)):
+    active = list(simulated_messages(parallax=True))
   baseline = list(simulated_messages(parallax=False))
   speeds = np.full(len(active), 8.5)
   first = next(i for i, (a, b) in enumerate(zip(active, baseline, strict=True)) if a[0].modelV2.action.to_dict() != b[0].modelV2.action.to_dict())

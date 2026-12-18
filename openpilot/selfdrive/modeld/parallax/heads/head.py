@@ -1,4 +1,4 @@
-"""Parallax V3 both. Personal V3 data, seed 43, 250 ms steering-wheel target, lane-change-only inputs."""
+"""Parallax Fleet v3.1 20h. 68 fleet drivers, seed 43, 250 ms steering-wheel target, lane-change-only inputs, traffic-side input."""
 from functools import lru_cache
 import hashlib
 import io
@@ -7,12 +7,12 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "1bbeab6cc6f97ea9d150ecf917aaee9209701ca0a80a15edc1ef62ceb26751e8"
-SIGNATURE = "c930f74c591f9714784950247b9efe047f36e9ff31ab46c0403fbb18349eb804"
+SHA256 = "6a19624bd526dc17ed600821940a497b4494a48be20a51c230568cf874302811"
+SIGNATURE = "1d80e92337dda54a96e0b3c478a5935e291baf4920f0615fdd38eab2290a8109"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
-SHAPES = ((4, 40), (4,), (4, 4), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
+SHAPES = ((4, 40), (4,), (4, 5), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
 
 
 @lru_cache(maxsize=1)

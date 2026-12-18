@@ -13,8 +13,8 @@ from .taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 
 BIG_HASH = '566a4f637f27abb7aed1a952f30f713ff272d2662d2ace89dd924a7fe0e8a905'
 # This identifies the original fit including provenance. The packaged file contains only the affine map.
-PROJ_HASH = '7c81d67fd4f72dd447cb7b7c35f55607d4ad73bb3504c2f7e8619f84333f8d53'
-PACKAGED_HASH = '3e88e01715c8390a708144d1ab846f6736b9266e7f7da1a8a9674fe4c29e270f'
+PROJ_HASH = '1d80e92337dda54a96e0b3c478a5935e291baf4920f0615fdd38eab2290a8109'
+PACKAGED_HASH = 'd721d73d840c2201df126d6d92c74113f0b52fdc4eebf19560d84a5933b53c77'
 PROJECTION = Path(__file__).with_name('projection.npz')
 
 
