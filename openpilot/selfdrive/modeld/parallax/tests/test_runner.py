@@ -141,9 +141,8 @@ def test_curvature_output_blend():
   speeds = [0., .3, 1., K2_LOW - .5, K2_LOW, (K2_LOW + K2_HIGH) / 2, K2_HIGH, K2_HIGH + 3.]
   values = [curvature(30 + i, v) for i, v in enumerate(speeds)]
   assert np.isfinite(values).all()
-  assert values[0] == 0. and values[1] == 0.
-  # below K2_LOW: the curvature output, above K2_HIGH: yaw / speed, linear between
-  np.testing.assert_allclose(values[2:5], from_curvature, rtol=1e-6)
+  # below K2_LOW, also when stopped: the curvature output, above K2_HIGH: yaw / speed, linear between
+  np.testing.assert_allclose(values[:5], from_curvature, rtol=1e-6)
   mid = (K2_LOW + K2_HIGH) / 2
   np.testing.assert_allclose(values[5], .5 * from_curvature + .5 * np.deg2rad(20.) / mid, rtol=1e-6)
   np.testing.assert_allclose(values[6], np.deg2rad(20.) / K2_HIGH, rtol=1e-6)

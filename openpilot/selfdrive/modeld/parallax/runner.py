@@ -10,7 +10,6 @@ from .context.runtime import Context
 from .heads.head import Head
 from .vision.taps import WIDTH, unpack
 
-MIN_STEER_SPEED = 0.3
 MIN_ACCEL = -3.5
 MAX_ACCEL = 2.0
 # heads trained with the k2 curvature output: curvature below K2_LOW m/s, yaw output above K2_HIGH, linear between
@@ -100,7 +99,8 @@ class ParallaxRunner:
       blend = float(np.clip((K2_HIGH - speed) / (K2_HIGH - K2_LOW), 0., 1.))
       from_yaw = np.deg2rad(prediction[1]) / max(speed, MIN_SPEED)
       from_curvature = np.deg2rad(prediction[2] / 2.)
-      desired_curvature = float(blend * from_curvature + (1. - blend) * from_yaw) if speed > MIN_STEER_SPEED else 0.
+      # also when stopped: the curvature output needs no speed, so the wheel can move before the car does
+      desired_curvature = float(blend * from_curvature + (1. - blend) * from_yaw)
       plan = self.heads.path(speed)
       return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
                       self.context.source_frame, self.context.source_timestamp_ns, plan)
