@@ -73,7 +73,14 @@ class LatControlTorque(LatControl):
     setpoint = expected_lateral_accel
     error = setpoint - measurement
 
-    lookahead_idx = int(np.clip(-delay_frames + self.lookahead_frames, -self.lat_accel_request_buffer_len+1, -2))
+    # Scale jerk lookahead smoothly on high-delay SUVs/trucks (lat_delay > 0.345 s) while preserving
+    # exact JERK_LOOKAHEAD_SECONDS (0.19 s) for nominal/fast-EPS cars so turn-in FF stays timely.
+    eff_lookahead_s = (
+      min(0.35, max(JERK_LOOKAHEAD_SECONDS, 0.55 * float(lat_delay)))
+      if math.isfinite(lat_delay) else JERK_LOOKAHEAD_SECONDS
+    )
+    lookahead_frames = int(eff_lookahead_s / self.dt)
+    lookahead_idx = int(np.clip(-delay_frames + lookahead_frames, -self.lat_accel_request_buffer_len+1, -2))
     raw_lateral_jerk = (self.lat_accel_request_buffer[lookahead_idx+1] - self.lat_accel_request_buffer[lookahead_idx-1]) / (2 * self.dt)
     desired_lateral_jerk = self.jerk_filter.update(raw_lateral_jerk)
     gravity_adjusted_future_lateral_accel = future_desired_lateral_accel - roll_compensation
