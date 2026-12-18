@@ -52,7 +52,7 @@ class Maneuver:
     # extend so we can populate fake model predicted traj
     lead_t = np.arange(n_steps + LEAD_STEPS[-1] + 1) * DT_MDL
     self.v_lead = np.interp(lead_t, breakpoints, v_lead_values)
-    self.a_lead = np.diff(self.v_lead, prepend=0.0) / DT_MDL
+    self.a_lead = np.diff(self.v_lead, prepend=self.v_lead[0]) / DT_MDL
     self.x_lead = np.cumsum(np.r_[initial_x_lead, self.v_lead[:-1] * DT_MDL])
     if model_v_lead_values is not None:
       self.model_v_lead = np.interp(lead_t, model_breakpoints, model_v_lead_values)
