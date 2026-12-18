@@ -105,6 +105,16 @@ class PoseKalman(KalmanFilter):
     self.filter = EKF_sym_pyx(generated_dir, self.name, PoseKalman.Q, PoseKalman.initial_x, PoseKalman.initial_P,
                               dim_state, dim_state_err, max_rewind_age=max_rewind_age)
 
+  def observe_camera(self, t, rot, rot_noise, trans, trans_noise):
+    if not np.isfinite(t) or any(v.shape != (3,) for v in (rot, rot_noise, trans, trans_noise)):
+      raise ValueError("expected a finite timestamp and four camera vectors of length three")
+    rot_kind, trans_kind = ObservationKind.CAMERA_ODO_ROTATION, ObservationKind.CAMERA_ODO_TRANSLATION
+    rot_R, trans_R = np.array([np.diag(rot_noise)]), np.array([np.diag(trans_noise)])
+    # Both corrections refer to one camera frame. Replay later IMU observations only once.
+    if (pair := getattr(self.filter, "_predict_and_update_pair", None)) is not None:
+      return pair(t, rot_kind, np.atleast_2d(rot), rot_R, trans_kind, np.atleast_2d(trans), trans_R)
+    return self.predict_and_observe(t, rot_kind, rot, rot_R), self.predict_and_observe(t, trans_kind, trans, trans_R)
+
 
 if __name__ == "__main__":
   generated_dir = sys.argv[2]
