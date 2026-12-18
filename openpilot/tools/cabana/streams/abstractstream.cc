@@ -250,6 +250,12 @@ void AbstractStream::insertEvents(const std::vector<const CanEvent *> &events, c
   }
 }
 
+void AbstractStream::mergeLogSeries(std::vector<LogSeries> &&batch) {
+  if (batch.empty()) return;
+  auto changed = log_series_.merge(std::move(batch));
+  logSeriesMerged(changed);
+}
+
 std::pair<CanEventIter, CanEventIter> AbstractStream::eventsInRange(const MessageId &id, std::optional<std::pair<double, double>> time_range) const {
   const auto &events = this->events(id);
   if (!time_range) return {events.begin(), events.end()};
