@@ -385,6 +385,38 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert athenad.upload_queue.qsize() == 1
     assert athenad.upload_queue.get().retry_count == 1
 
+  def test_retry_upload_cache(self, mocker):
+    cache = mocker.patch.object(athenad.UploadQueueCache, "cache")
+    end_event = threading.Event()
+    end_event.set()
+    tid = threading.get_ident()
+    item = athenad.UploadItem(path="qlog.zst", url="http://localhost/qlog.zst", headers={}, created_at=0, id='0' * 40, progress=0.5, current=True)
+
+    # deferring without bumping retry_count leaves the cached queue unchanged
+    athenad.cur_upload_items[tid] = item
+    athenad.retry_upload(tid, end_event, increase_count=False)
+    assert cache.call_count == 0
+    assert athenad.cur_upload_items[tid] is None
+    queued = athenad.upload_queue.get_nowait()
+    assert (queued.id, queued.retry_count, queued.progress, queued.current) == (item.id, 0, 0, False)
+
+    # bumping retry_count persists the updated item
+    athenad.cur_upload_items[tid] = item
+    athenad.retry_upload(tid, end_event, increase_count=True)
+    assert cache.call_count == 1
+    assert athenad.upload_queue.get_nowait().retry_count == 1
+
+    # dropping an exhausted item still updates the cache even with increase_count=False
+    athenad.cur_upload_items[tid] = replace(item, retry_count=MAX_RETRY_COUNT)
+    athenad.retry_upload(tid, end_event, increase_count=False)
+    assert cache.call_count == 2
+    assert athenad.upload_queue.empty()
+
+    # missing current item still updates the cache
+    athenad.cur_upload_items[tid] = None
+    athenad.retry_upload(tid, end_event, increase_count=False)
+    assert cache.call_count == 3
+
   @with_upload_handler
   def test_cancel_upload(self):
     item = athenad.UploadItem(path="qlog.zst", url="http://localhost:44444/qlog.zst", headers={},
