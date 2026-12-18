@@ -127,7 +127,7 @@ class URLFile:
     assert file_end != -1, f"Remote file is empty or doesn't exist: {self._url}"
     #  We have to align with chunks we store. Position is the beginning of the latest chunk that starts before or at our file
     position = (file_begin // CHUNK_SIZE) * CHUNK_SIZE
-    response = b""
+    parts = []
     while True:
       self._pos = position
       chunk_number = self._pos / CHUNK_SIZE
@@ -144,12 +144,12 @@ class URLFile:
         with open(full_path, "rb") as cached_file:
           data = cached_file.read()
 
-      response += data[max(0, file_begin - position): min(CHUNK_SIZE, file_end - position)]
+      parts.append(data[max(0, file_begin - position): min(CHUNK_SIZE, file_end - position)])
 
       position += CHUNK_SIZE
       if position >= file_end:
         self._pos = file_end
-        return response
+        return b"".join(parts)
 
   def read_aux(self, ll: int | None = None) -> bytes:
     if ll is None:
