@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import deque
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
 import base64
@@ -43,7 +44,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut, reset_chestnut
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -51,6 +52,8 @@ LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+BIG_MODEL_MAX_RETRIES = 3
+BIG_MODEL_RETRY_WINDOW = 60.
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -208,20 +211,23 @@ class ModelState:
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
     self.npy['desire'][:] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
-    self.prev_desire[:] = inputs['desire_pulse']
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
+    dev = Device[cast(str, self.outputs['outputs'].device)] if self.chestnut else None
+    if dev is not None and (err := dev.error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
       after_enqueue()
     model_output = self.copy_outputs().numpy()[0]
+    if dev is not None and (err := dev.error_state.host.view(fmt='q')[0]):
+      raise RuntimeError(f"chestnut failed with {err}")
     if self.chestnut and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
+    self.prev_desire[:] = inputs['desire_pulse']
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
@@ -324,6 +330,7 @@ def main(demo=False):
   publish_state = PublishState()
   params = Params()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
+  chestnut_failures: deque[float] = deque()
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
@@ -437,13 +444,27 @@ def main(demo=False):
     except Exception:
       if not model.chestnut:
         raise
-      # fallback to small model
-      cloudlog.exception("big model failed, fall back to small")
-      params.put_bool("ChestnutActive", False)
-      model = small_model
-      assert model is not None
-      if chestnut_state is not None:
-        chestnut_state.big = False
+      now = time.monotonic()
+      while chestnut_failures and now - chestnut_failures[0] > BIG_MODEL_RETRY_WINDOW:
+        chestnut_failures.popleft()
+      recovered = False
+      attempted = False
+      if len(chestnut_failures) < BIG_MODEL_MAX_RETRIES:
+        attempted = True
+        chestnut_failures.append(now)
+        cloudlog.exception(f"big model failed, attempting recovery ({len(chestnut_failures)}/{BIG_MODEL_MAX_RETRIES})")
+        try:
+          recovered = reset_chestnut(Device[cast(str, model.outputs['outputs'].device)])
+        except Exception:
+          cloudlog.exception("big model recovery failed")
+      if not recovered:
+        # fallback to small model
+        (cloudlog.error if attempted else cloudlog.exception)("big model failed, fall back to small")
+        params.put_bool("ChestnutActive", False)
+        model = small_model
+        assert model is not None
+        if chestnut_state is not None:
+          chestnut_state.big = False
       run_count = 0
       model_output = None
     mt2 = time.perf_counter()
