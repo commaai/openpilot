@@ -149,6 +149,8 @@ class Car:
     self.params.put("CarParams", cp_bytes, block=True)
     self.params.put("CarParamsCache", cp_bytes)
     self.params.put("CarParamsPersistent", cp_bytes)
+    if self.CP.passive:
+      self.params.put_bool("ControlsReady", True)
 
     self.v_cruise_helper = VCruiseHelper(self.CP)
 
