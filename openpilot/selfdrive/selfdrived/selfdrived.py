@@ -111,7 +111,7 @@ class SelfdriveD:
     if not self.CP.alphaLongitudinalAvailable:
       self.params.remove("AlphaLongitudinalEnabled")
 
-    self.CS_prev = car.CarState.new_message()
+    self.CS_prev = car.CarState.new_message().as_reader()
     self.AM = AlertManager()
     self.events = Events()
 
@@ -476,7 +476,15 @@ class SelfdriveD:
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
-    CS = _car_state.carState if _car_state else self.CS_prev
+    if _car_state is not None:
+      CS = _car_state.carState
+    elif len(self.CS_prev.buttonEvents) or self.CS_prev.buttonEnable:
+      cs = self.CS_prev.as_builder()
+      cs.buttonEvents = []
+      cs.buttonEnable = False
+      CS = cs.as_reader()
+    else:
+      CS = self.CS_prev
 
     self.sm.update(0)
 
