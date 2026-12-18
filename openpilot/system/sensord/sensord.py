@@ -86,7 +86,8 @@ def polling_loop(sensor: Sensor, service: str, event: threading.Event) -> None:
       pm.send(service, msg)
     except Exception:
       cloudlog.exception(f"Error in {service} polling loop")
-    rk.keep_time()
+    finally:
+      rk.keep_time()
 
 def main() -> None:
   # with its IRQ, and off the cores AGNOS keeps for everything but openpilot

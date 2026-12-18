@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import threading
 import time
 import unittest
 import numpy as np
@@ -13,6 +14,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.gpio import get_irqs_for_action
 from openpilot.common.timeout import Timeout
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.sensord import sensord
 
 SensorConfig = namedtuple('SensorConfig', ['service', 'measurement', 'sanity_min', 'sanity_max', 'std_max'])
 
@@ -186,6 +188,38 @@ class TestSensord(OpenpilotTestCase):
     time.sleep(1)
     state_two = get_irq_count(self.sensord_irq)
     assert state_one == state_two, "Interrupts received after sensord stop!"
+
+
+class TestSensordPolling(OpenpilotTestCase):
+  def test_polling_loop_rate_limited_while_invalid(self, mocker):
+    trace: list[str] = []
+    event = threading.Event()
+    validity = iter((False, False, True))
+
+    sensor = mocker.MagicMock()
+    def get_event():
+      trace.append("read")
+      if trace.count("read") >= 5:
+        event.set()
+      return mocker.MagicMock()
+    sensor.get_event.side_effect = get_event
+    sensor.is_data_valid.side_effect = lambda: next(validity, True)
+
+    pm = mocker.MagicMock()
+    def send(_service, _msg):
+      trace.append("send")
+      event.set()
+    pm.send.side_effect = send
+
+    rk = mocker.MagicMock()
+    rk.keep_time.side_effect = lambda: trace.append("keep_time")
+
+    mocker.patch.object(sensord.messaging, "PubMaster", return_value=pm)
+    mocker.patch.object(sensord.messaging, "new_message", return_value=mocker.MagicMock())
+    mocker.patch.object(sensord, "Ratekeeper", return_value=rk)
+
+    sensord.polling_loop(sensor, "temperatureSensor", event)
+    assert trace == ["read", "keep_time", "read", "keep_time", "read", "send", "keep_time"]
 
 
 if __name__ == "__main__":
