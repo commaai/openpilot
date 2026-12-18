@@ -150,8 +150,13 @@ bool LoggerState::next() {
   lock_file = segment_path + "/rlog.lock";
   std::ofstream{lock_file};
 
-  rlog.reset(new ZstdFileWriter(segment_path + "/rlog.zst", LOG_COMPRESSION_LEVEL));
-  qlog.reset(new ZstdFileWriter(segment_path + "/qlog.zst", LOG_COMPRESSION_LEVEL));
+  if (!rlog) {
+    rlog = std::make_unique<ZstdFileWriter>(segment_path + "/rlog.zst", LOG_COMPRESSION_LEVEL);
+    qlog = std::make_unique<ZstdFileWriter>(segment_path + "/qlog.zst", LOG_COMPRESSION_LEVEL);
+  } else {
+    rlog->open(segment_path + "/rlog.zst");
+    qlog->open(segment_path + "/qlog.zst");
+  }
 
   // log init data & sentinel type.
   write(init_data.asBytes(), true);
