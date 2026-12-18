@@ -1,6 +1,6 @@
-"""Parallax Personal v3.5 plus its own plan. Fleet v3.1 20h plus a fine-tune on the personal rows, seed 11, 250 ms wheel target,
-lane-change-only inputs, traffic-side input. A plan branch trained on the frozen head's last latent predicts the driver's path
-for the UI. The driving outputs are v3.5's."""
+"""Parallax Personal v3.6 plus its own plan. Wide fleet 20h head plus a personal fine-tune, seed 43, 250 ms wheel target,
+lane-change-only inputs, traffic-side input. A plan branch trained on the head's detached last latent predicts the driver's
+path for the UI. The driving outputs are v3.6's."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "1b547495a6de87213d320a12ac67c1d706c3e6e367890eb3e183c4c326fef6c7"
-SIGNATURE = "68c6c38030e027b18b6c24a44f1b613e315165de65a8bffa89f473f5953b9132"
-SEEDS = (11,)
+SHA256 = "c33695c7708d129f3153b813a3130fcd326307d0dd90a7f35d19dac445538fae"
+SIGNATURE = "6a58c96493b73cb8d8c0fc7ff6779f3d11a519f5d1005ea803ad0ed73335d259"
+SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
 SHAPES = ((4, 40), (4,), (4, 5), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
@@ -71,7 +71,7 @@ def _inputs(args):
 class Head:
   """One observation per call. The leading dimension inside the network indexes ensemble seeds.
 
-  seeds: which of SEEDS to run and average. This bundle contains only seed 11."""
+  seeds: which of SEEDS to run and average. This bundle contains only seed 43."""
   def __init__(self, seeds=SEEDS):
     p = weights()
     idx = [SEEDS.index(seed) for seed in seeds]

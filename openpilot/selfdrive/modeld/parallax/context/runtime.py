@@ -8,7 +8,7 @@ import numpy as np
 from .bank import PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
-STATS_SHA256 = '1d70c01377a22657d298de797e896dfe4a0bb83884e36ab5c2b2ba2fc4d7da9c'
+STATS_SHA256 = '3b064a8db6e4f3130898155fdf47e7bbff0eda4968f5f50141498613b0cf8d0e'
 POWERS = np.array([1., 2., 3., 5.])[:, None] ** np.arange(5)
 DERIV = POWERS[:, :4] * np.arange(1, 5)
 MOTION = np.delete(np.arange(48), [19, 20, 21, 22, 43, 44, 45, 46])
