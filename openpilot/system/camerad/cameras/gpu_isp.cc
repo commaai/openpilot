@@ -62,8 +62,8 @@
 #ifndef EGL_CONTEXT_PRIORITY_LEVEL_IMG
 #define EGL_CONTEXT_PRIORITY_LEVEL_IMG 0x3100
 #endif
-#ifndef EGL_CONTEXT_PRIORITY_MEDIUM_IMG
-#define EGL_CONTEXT_PRIORITY_MEDIUM_IMG 0x3102
+#ifndef EGL_CONTEXT_PRIORITY_LOW_IMG
+#define EGL_CONTEXT_PRIORITY_LOW_IMG 0x3103
 #endif
 
 namespace {
@@ -578,9 +578,9 @@ struct GpuIsp::Impl {
       EGL_CONTEXT_MINOR_VERSION_KHR, 1,
     };
     if (has_ctx_priority) {
-      // Strictly below modeld HIGH priority so neural inference is never preempted.
+      // Strictly below modeld/dmonitoring/UI so neural inference is never preempted.
       ctx_attribs.push_back(EGL_CONTEXT_PRIORITY_LEVEL_IMG);
-      ctx_attribs.push_back(EGL_CONTEXT_PRIORITY_MEDIUM_IMG);
+      ctx_attribs.push_back(EGL_CONTEXT_PRIORITY_LOW_IMG);
     }
     ctx_attribs.push_back(EGL_NONE);
 
