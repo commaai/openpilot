@@ -27,15 +27,22 @@ struct Options {
   std::string layout;
   std::string route_name;
   std::string data_dir;
+  std::string dbc;
   std::string output_path;
   std::string stream_address = "127.0.0.1";
+  std::string host_bridged_can_address;
   int width = 1600;
   int height = 900;
   bool show = false;
   bool sync_load = false;
   bool stream = false;
   bool migrate = true;
+  bool cabana = false;
+  bool hosted_in_cabana = false;
+  bool check_layout = false;
   double stream_buffer_seconds = 30.0;
+  std::optional<double> start_time;
+  std::optional<double> start_mono_time;
 };
 
 int run(const Options &options);
@@ -269,7 +276,7 @@ enum class LogSelector : uint8_t {
   QLog,
 };
 
-struct RouteIdentifier {
+struct PlotRouteIdentifier {
   std::string dongle_id;
   std::string log_id;
   int slice_begin = 0;
@@ -357,10 +364,11 @@ struct RouteData {
   std::unordered_map<std::string, SeriesFormat> series_formats;
   std::string car_fingerprint;
   std::string dbc_name;
-  RouteIdentifier route_id;
+  PlotRouteIdentifier route_id;
   bool has_time_range = false;
   double x_min = 0.0;
   double x_max = 1.0;
+  double time_offset = 0.0;
 };
 
 struct StreamExtractBatch {
@@ -426,7 +434,9 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-SketchLayout load_sketch_layout(const std::filesystem::path &layout_path);
+SketchLayout load_sketch_layout(const std::filesystem::path &layout_path, bool bundled_python_only = false);
+bool is_bundled_layout_path(const std::filesystem::path &layout_path);
+bool layout_has_custom_curves(const SketchLayout &layout);
 std::vector<std::string> available_dbc_names();
 std::vector<std::string> collect_route_roots_for_paths(const std::vector<std::string> &paths);
 std::optional<dbc::Database> load_dbc_by_name(const std::string &dbc_name);
@@ -437,8 +447,9 @@ RouteData load_route_data(const std::string &route_name,
                           const std::string &data_dir = {},
                           const std::string &dbc_name = {},
                           bool migrate = true,
-                          const RouteLoadProgressCallback &progress = {});
-RouteIdentifier parse_route_identifier(std::string_view route_name);
+                          const RouteLoadProgressCallback &progress = {},
+                          std::atomic<bool> *abort = nullptr);
+PlotRouteIdentifier parse_route_identifier(std::string_view route_name);
 void rebuild_gps_trace(RouteData *route_data);
 
 // *****
@@ -496,6 +507,7 @@ enum class StreamSourceKind : uint8_t {
 struct StreamSourceConfig {
   StreamSourceKind kind = StreamSourceKind::CerealLocal;
   std::string address = "127.0.0.1";
+  bool bridge_exclude_can = false;
 };
 
 struct BrowserNode {
@@ -511,10 +523,16 @@ struct AppSession {
   std::string data_dir;
   std::string dbc_override;
   bool migrate = true;
+  bool cabana = false;
+  bool hosted_in_cabana = false;
+  std::optional<double> start_time;
+  std::optional<double> start_mono_time;
+  std::string host_bridged_can_address;
+  std::function<void()> on_before_stream;
   StreamSourceConfig stream_source;
   double stream_buffer_seconds = 30.0;
   SessionDataMode data_mode = SessionDataMode::Route;
-  RouteIdentifier route_id;
+  PlotRouteIdentifier route_id;
   SketchLayout layout;
   RouteData route_data;
   std::unordered_map<std::string, RouteSeries *> series_by_path;
@@ -622,7 +640,7 @@ enum class TimelineDragMode : uint8_t {
   ResizeRight,
 };
 
-struct UndoStack {
+struct LayoutUndoStack {
   static constexpr size_t kMaxHistory = 50;
 
   std::vector<SketchLayout> history;
@@ -679,6 +697,7 @@ struct UiState {
   bool open_preferences = false;
   bool open_find_signal = false;
   bool request_close = false;
+  bool request_switch_to_can = false;
   bool request_reset_layout = false;
   bool request_save_layout = false;
   bool request_new_tab = false;
@@ -741,7 +760,7 @@ struct UiState {
   LogsUiState logs;
   bool init_data_selected = false;
   std::string init_data_search;
-  UndoStack undo;
+  LayoutUndoStack undo;
   std::vector<PlotView> plot_view_history;
   std::optional<PlotView> restore_plot_view;
   ImGuiID last_plot_view_id = 0;
