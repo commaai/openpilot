@@ -207,7 +207,7 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
-PARALLAX_SEEDS = (43,)
+PARALLAX_SEEDS = (11,)
 
 
 def replay_graph(chestnut: bool):
