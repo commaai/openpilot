@@ -380,7 +380,7 @@ class DriverMonitoring:
         Params().put("DriverLockoutCount", self.lockout_count)
       self.lockout_active = True
 
-    if self.lockout_active and self.sleep_alert_1_cnt < self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT:
+    if self.lockout_active and self.sleep_alert_1_cnt < self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT and (self.awareness > 0. or not op_engaged):
       self.lockout_time_elapsed += 1
       if self.lockout_time_elapsed > self.lockout_duration:
         self.lockout_active = False
