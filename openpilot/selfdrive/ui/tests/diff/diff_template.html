@@ -27,6 +27,7 @@
   <table id='videoTable'></table>
   <hr>
   <p><strong>Results:</strong> $RESULT_TEXT</p>
+  $RANGES_HTML
   <script>
     const videoDefs = [
       { id: 'video1', title: 'Video 1', src: '$VIDEO1_SRC', sync: true },
@@ -49,6 +50,10 @@
 
     const isEnded = (v) => v.ended || (Number.isFinite(v.duration) && v.currentTime >= (v.duration - 0.05));
     const playAll = () => videos.forEach((v) => v.play());
+
+    function seekTo(t) {
+      videos.forEach((v) => { v.pause(); v.currentTime = t; });
+    }
 
     function syncVideos() {
       const t = Math.min(...videos.map((v) => v.currentTime));
