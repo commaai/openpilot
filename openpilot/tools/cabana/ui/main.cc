@@ -12,6 +12,7 @@
 #include "tools/cabana/streams/socketcanstream.h"
 #endif
 #include "tools/cabana/ui/app.h"
+#include "tools/jotpluggler/cli.h"
 #include "tools/cabana/ui/dialogs/messagebox.h"
 #include "tools/cabana/utils/util.h"
 
@@ -47,6 +48,7 @@ void printUsage(const char *argv0) {
           "\n"
           "Options:\n"
           "  --help                    show this help\n"
+          "  --plots [options]         open log plots (use --plots --help for layouts and streaming)\n"
           "  --demo                    use a demo route instead of providing your own\n"
           "  --auto                    Auto load the route from the best available source (no video):\n"
           "                            internal, openpilotci, comma_api, car_segments, testing_closet\n"
@@ -139,6 +141,9 @@ int main(int argc, char *argv[]) {
   // arenas fragment without bound (RSS grew ~3 MB/min with charts open). macOS has a single allocator zone.
   mallopt(M_ARENA_MAX, 1);
 #endif
+  // Resolve relative layouts and output files from the caller's working directory.
+  if (argc > 1 && std::strcmp(argv[1], "--plots") == 0) return run_plotter(argc - 1, argv + 1, true);
+
   // ensure the current dir matches the executable's directory
   std::error_code ec;
   std::filesystem::current_path(executableDir(), ec);

@@ -43,6 +43,17 @@ void apply_route_data(AppSession *session, UiState *state, RouteData route_data)
   state->has_shared_range = false;
   state->has_tracker_time = false;
   reset_shared_range(state, *session);
+  if (session->start_time && session->route_data.has_time_range) {
+    state->tracker_time = std::clamp(*session->start_time, session->route_data.x_min, session->route_data.x_max);
+    state->has_tracker_time = true;
+    if (state->tracker_time < state->x_view_min || state->tracker_time > state->x_view_max) {
+      const double half = (state->x_view_max - state->x_view_min) / 2;
+      state->x_view_min = state->tracker_time - half;
+      state->x_view_max = state->tracker_time + half;
+      clamp_shared_range(state, *session);
+    }
+    session->start_time.reset();
+  }
 }
 
 bool restore_undo_layout(AppSession *session, UiState *state, const SketchLayout &layout, const char *status_text) {
@@ -347,7 +358,7 @@ std::string format_duration_short(double seconds) {
   return util::string_format("%d:%02d.%03d", minutes, secs, millis);
 }
 
-bool apply_route_identifier(AppSession *session, UiState *state, const RouteIdentifier &route_id, const char *status_text) {
+bool apply_route_identifier(AppSession *session, UiState *state, const PlotRouteIdentifier &route_id, const char *status_text) {
   if (route_id.empty()) {
     return false;
   }
@@ -366,7 +377,7 @@ bool apply_route_slice_change(AppSession *session, UiState *state, std::string_v
     state->open_error_popup = true;
     return false;
   }
-  RouteIdentifier next = session->route_id;
+  PlotRouteIdentifier next = session->route_id;
   next.slice_begin = begin;
   next.slice_end = end;
   next.slice_explicit = true;
@@ -374,7 +385,7 @@ bool apply_route_slice_change(AppSession *session, UiState *state, std::string_v
 }
 
 bool apply_route_selector_change(AppSession *session, UiState *state, LogSelector selector) {
-  RouteIdentifier next = session->route_id;
+  PlotRouteIdentifier next = session->route_id;
   next.selector = selector;
   next.selector_explicit = true;
   return apply_route_identifier(session, state, next, "Updated log selector");
@@ -511,7 +522,7 @@ void draw_route_id_chip(AppSession *session, UiState *state) {
 
   ImGuiWindow *window = ImGui::GetCurrentWindow();
   ImDrawList *draw_list = ImGui::GetWindowDrawList();
-  const RouteIdentifier &route_id = session->route_id;
+  const PlotRouteIdentifier &route_id = session->route_id;
   app_push_bold_font();
   const std::string dongle_text = shorten_route_part(route_id.dongle_id, 8);
   const std::string log_text = shorten_route_part(route_id.log_id, 16);
