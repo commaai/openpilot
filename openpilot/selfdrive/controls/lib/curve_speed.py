@@ -26,8 +26,9 @@ class CurveSpeed:
     gap = 0.0
     if len(plan_t) == len(plan_v) == len(yaw_rate):
       ahead = (plan_t > 0.5) & (plan_t < 6.0)
-      # banked curves allow more speed, up to the bank angle safety allows for
-      bank = np.minimum(roll * np.sign(yaw_rate[ahead]), AVERAGE_ROAD_ROLL)
+      # banked curves allow more speed, up to the bank angle safety allows for. the roll is the road under the car now, not
+      # the curve's, so it never lowers the curve speed
+      bank = np.clip(roll * np.sign(yaw_rate[ahead]), 0., AVERAGE_ROAD_ROLL)
       curvature = np.abs(yaw_rate[ahead]) / np.maximum(plan_v[ahead], 1.0)
       v_max = np.sqrt((MAX_LAT_ACCEL + ACCELERATION_DUE_TO_GRAVITY * bank) / np.maximum(curvature, 1e-4))
       # extra decel needed to hit the curve speed
