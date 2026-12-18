@@ -213,6 +213,12 @@ class TestLoggerd(OpenpilotTestCase):
       logged = {f.name for f in p.iterdir() if f.is_file()}
       diff = logged ^ expected_files
       assert len(diff) == 0, f"didn't get all expected files. seg={n} {route_path=}, {diff=}\n{logged=} {expected_files=}"
+      has_next = n < num_segs - 1 or Path(f"{route_path}--{num_segs}").exists()
+      for fn in ("rlog.zst", "qlog.zst"):
+        msgs = list(LogReader(str(p / fn)))
+        self._check_init_data(msgs)
+        assert msgs[1].sentinel.type == (SentinelType.startOfRoute if n == 0 else SentinelType.startOfSegment)
+        assert msgs[-1].sentinel.type == (SentinelType.endOfSegment if has_next else SentinelType.endOfRoute)
 
   def test_bootlog(self):
     # generate bootlog with fake launch log
