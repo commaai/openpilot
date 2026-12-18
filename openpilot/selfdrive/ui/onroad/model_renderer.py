@@ -48,6 +48,7 @@ class ModelRenderer(Widget):
     self._lane_lines = [ModelPoints() for _ in range(4)]
     self._road_edges = [ModelPoints() for _ in range(2)]
     self._acceleration_x = np.empty((0,), dtype=np.float32)
+    self._lane_draw_distance = 0.
 
     # Transform matrix (3x3 for car space to screen space)
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
@@ -124,6 +125,22 @@ class ModelRenderer(Widget):
     self._lane_line_probs = np.array(model.laneLineProbs, dtype=np.float32)
     self._road_edge_stds = np.array(model.roadEdgeStds, dtype=np.float32)
     self._acceleration_x = np.array(model.acceleration.x, dtype=np.float32)
+    self._lane_draw_distance = float(model.position.x[-1]) if len(model.position.x) else 0.
+    self._use_parallax_plan(model.parallaxPlan)
+
+  def _use_parallax_plan(self, plan):
+    """Draw the Parallax head's own plan instead of Big's path when modeld sends one. Only the drawing changes."""
+    if len(plan.x) == 0 or not (len(plan.x) == len(plan.y) == len(plan.accel)) or self._path.raw_points.shape[0] == 0:
+      return
+    x = np.maximum.accumulate(np.r_[0., plan.x])
+    y = np.r_[0., plan.y]
+    accel = np.r_[plan.accel[0], plan.accel]
+    if not np.isfinite(np.r_[x, y, accel]).all():
+      return
+    # the head has no height, use Big's road height at the same distance
+    z = np.interp(x, self._path.raw_points[:, 0], self._path.raw_points[:, 2])
+    self._path.raw_points = np.column_stack((x, y, z)).astype(np.float32)
+    self._acceleration_x = accel.astype(np.float32)
 
   def _update_leads(self, radar_state, path_x_array):
     """Update positions of lead vehicles"""
@@ -143,7 +160,8 @@ class ModelRenderer(Widget):
 
   def _update_model(self, lead, path_x_array):
     """Update model visualization data based on model message"""
-    max_distance = np.clip(path_x_array[-1], MIN_DRAW_DISTANCE, MAX_DRAW_DISTANCE)
+    # lane lines keep Big's path length when the path drawn is the Parallax plan
+    max_distance = np.clip(max(path_x_array[-1], self._lane_draw_distance), MIN_DRAW_DISTANCE, MAX_DRAW_DISTANCE)
     max_idx = self._get_path_length_idx(self._lane_lines[0].raw_points[:, 0], max_distance)
 
     # Update lane lines using raw points

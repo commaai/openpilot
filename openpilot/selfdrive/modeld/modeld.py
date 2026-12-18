@@ -249,13 +249,17 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
         PARALLAX_LOG_TIME[0] = now
         cloudlog.exception('Parallax replay frame rejected')
   if result is not None:
-    runner.last_action, runner.held = result.as_action(), 0
+    runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
-    runner.last_action = None
+    runner.last_action = runner.last_plan = None
     return fallback
+  if runner.last_plan is not None:
+    # only the UI reads this field
+    t, x, y, plan_speed, accel, heading = runner.last_plan.T.tolist()
+    model_v2.parallaxPlan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
   return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 
