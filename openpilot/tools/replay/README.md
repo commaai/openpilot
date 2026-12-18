@@ -83,12 +83,12 @@ openpilot/tools/replay/replay <route-name>
 cd openpilot/selfdrive/ui && ./ui.py
 ```
 
-## Work with plotjuggler
-If you want to use replay with plotjuggler, you can stream messages by running:
+## Work with Cabana log plots
+If you want to plot a live replay stream, run:
 
 ```bash
 openpilot/tools/replay/replay <route-name>
-openpilot/tools/plotjuggler/juggle.py --stream
+op juggle --stream
 ```
 
 ## watch3
