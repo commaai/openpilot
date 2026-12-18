@@ -1,6 +1,6 @@
-"""Parallax Personal v3.8. Wide fleet 20h head plus a personal fine-tune with stop-hold rows, seed 43, 250 ms wheel target,
-curvature output for low speed, lane-change-only inputs, traffic-side input. A plan branch trained on the frozen head's last
-latent predicts the driver's path for the UI."""
+"""Parallax Personal v3.7. Wide fleet 20h head plus a personal fine-tune, seed 43, 250 ms wheel target, curvature output for
+low speed, lane-change-only inputs, traffic-side input. A plan branch trained on the head's detached last latent predicts the
+driver's path for the UI."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "054702e7bef2ccd59293e1fe0201066d031b22626317def300a299e1054b6a37"
-SIGNATURE = "059ef305dd3ad1c4919258b5da942af0753373e0bd764d24deb38031cc8e2162"
+SHA256 = "a3fcb5992742fc924e110f802cd9a598d3c1ffdbd0b585837e4297767b18c4bc"
+SIGNATURE = "6e2d747b1a0a1d2b755dadc56753c9b0df7a5996d5ec24fbe9f778e5ade1473b"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
