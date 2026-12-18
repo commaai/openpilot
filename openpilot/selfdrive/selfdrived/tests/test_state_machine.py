@@ -5,6 +5,7 @@ from openpilot.selfdrive.selfdrived.state import StateMachine, SOFT_DISABLE_TIME
 from openpilot.selfdrive.selfdrived.events import Events, ET, EVENTS, NormalPermanentAlert
 
 State = log.SelfdriveState.OpenpilotState
+EventName = log.OnroadEvent.EventName
 
 # The event types that maintain the current state
 MAINTAIN_STATES = {State.enabled: (None,), State.disabled: (None,), State.softDisabling: (ET.SOFT_DISABLE,),
@@ -48,14 +49,43 @@ class TestStateMachine(OpenpilotTestCase):
 
   def test_soft_disable(self):
     for state in ALL_STATES:
-      if state == State.preEnabled:  # preEnabled considers NO_ENTRY instead
-        continue
       for et in MAINTAIN_STATES[state]:
         self.events.add(make_event([et, ET.SOFT_DISABLE]))
         self.state_machine.state = state
         self.state_machine.update(self.events)
-        assert self.state_machine.state == State.disabled if state == State.disabled else State.softDisabling
+        assert self.state_machine.state == (State.disabled if state in (State.disabled, State.preEnabled) else State.softDisabling)
         self.events.clear()
+
+  def test_soft_disable_pre_enable(self):
+    self.state_machine.state = State.preEnabled
+    self.events.add(EventName.preEnableStandstill)
+    self.events.add(EventName.doorOpen)
+    enabled, active = self.state_machine.update(self.events)
+    assert self.state_machine.state == State.disabled
+    assert not enabled
+    assert not active
+    assert ET.SOFT_DISABLE in self.state_machine.current_alert_types
+
+  def test_soft_disable_pre_enable_multi_step(self):
+    self.events.add(EventName.buttonEnable)
+    self.events.add(EventName.preEnableStandstill)
+    enabled, active = self.state_machine.update(self.events)
+    assert self.state_machine.state == State.preEnabled
+    assert enabled and not active
+
+    self.events.clear()
+    self.events.add(EventName.preEnableStandstill)
+    self.events.add(EventName.doorOpen)
+    enabled, active = self.state_machine.update(self.events)
+    assert self.state_machine.state == State.disabled
+    assert not enabled and not active
+    assert ET.SOFT_DISABLE in self.state_machine.current_alert_types
+
+    self.events.clear()
+    self.events.add(EventName.doorOpen)
+    enabled, active = self.state_machine.update(self.events)
+    assert self.state_machine.state == State.disabled
+    assert not enabled and not active
 
   def test_soft_disable_timer(self):
     self.state_machine.state = State.enabled
