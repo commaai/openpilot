@@ -500,11 +500,21 @@ function op_default() {
 
 function _op() {
   # parse Options
-  case $1 in
-    -d | --dir )       shift 1; OPENPILOT_ROOT="$1"; shift 1 ;;
-    --dry )            shift 1; DRY="1" ;;
-    -n | --no-verify ) shift 1; NO_VERIFY="1" ;;
-  esac
+  while (( $# )); do
+    case $1 in
+      -d | --dir )
+        case "${2-}" in
+          "" | -d | --dir | --dry | -n | --no-verify )
+            echo "op: $1 requires a directory" >&2
+            return 1 ;;
+        esac
+        OPENPILOT_ROOT="$2"
+        shift 2 ;;
+      --dry )            shift 1; DRY="1" ;;
+      -n | --no-verify ) shift 1; NO_VERIFY="1" ;;
+      * )               break ;;
+    esac
+  done
 
   # parse Commands
   case $1 in
