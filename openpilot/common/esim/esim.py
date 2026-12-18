@@ -15,6 +15,8 @@ def resolve_iccid(lpa: LPABase, ref: str) -> str:
   # ref is either a 1-based index into the sorted list, or a literal iccid
   if ref.isdigit():
     profiles = sorted_profiles(lpa)
+    if any(p.iccid == ref for p in profiles):  # numeric iccids also pass isdigit()
+      return ref
     idx = int(ref) - 1
     if not 0 <= idx < len(profiles):
       raise SystemExit(f'no profile at index {ref} (have {len(profiles)})')
