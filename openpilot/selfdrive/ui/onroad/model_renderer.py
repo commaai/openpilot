@@ -10,6 +10,7 @@ from openpilot.system.ui.widgets import Widget
 CLIP_MARGIN = 500
 MIN_DRAW_DISTANCE = 10.0
 MAX_DRAW_DISTANCE = 100.0
+PARALLAX_PATH_POINTS = 33  # the Parallax plan is drawn with as many points as Big's path
 
 STOCK_PATH_GRADIENT = Gradient(
   start=(0.0, 1.0),
@@ -17,6 +18,23 @@ STOCK_PATH_GRADIENT = Gradient(
   colors=[rl.Color(13, 248, 122, 102), rl.Color(114, 255, 92, 89), rl.Color(114, 255, 92, 0)],
   stops=[0.0, 0.5, 1.0],
 )
+
+
+def monotone_cubic(t: np.ndarray, values: np.ndarray, t_new: np.ndarray) -> np.ndarray:
+  """Fritsch-Carlson monotone cubic through (t, values) at t_new. It does not overshoot between the points."""
+  h = np.diff(t)
+  secant = np.diff(values) / h
+  slopes = np.empty_like(values)
+  slopes[0], slopes[-1] = secant[0], secant[-1]
+  # inside: a weighted harmonic mean of the two secants, zero where they change sign
+  w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
+  same_sign = secant[:-1] * secant[1:] > 0
+  with np.errstate(divide='ignore', invalid='ignore'):
+    slopes[1:-1] = np.where(same_sign, (w1 + w2) / (w1 / secant[:-1] + w2 / secant[1:]), 0.)
+  i = np.clip(np.searchsorted(t, t_new, side='right') - 1, 0, len(h) - 1)
+  s = (t_new - t[i]) / h[i]
+  return ((2 * s**3 - 3 * s**2 + 1) * values[i] + (s**3 - 2 * s**2 + s) * h[i] * slopes[i] +
+          (-2 * s**3 + 3 * s**2) * values[i + 1] + (s**3 - s**2) * h[i] * slopes[i + 1])
 
 
 @dataclass
@@ -130,17 +148,22 @@ class ModelRenderer(Widget):
 
   def _use_parallax_plan(self, plan):
     """Draw the Parallax head's own plan instead of Big's path when modeld sends one. Only the drawing changes."""
-    if len(plan.x) == 0 or not (len(plan.x) == len(plan.y) == len(plan.accel)) or self._path.raw_points.shape[0] == 0:
+    if len(plan.x) == 0 or not (len(plan.t) == len(plan.x) == len(plan.y) == len(plan.accel)) or self._path.raw_points.shape[0] == 0:
       return
+    t = np.r_[0., plan.t]
     x = np.maximum.accumulate(np.r_[0., plan.x])
     y = np.r_[0., plan.y]
     accel = np.r_[plan.accel[0], plan.accel]
-    if not np.isfinite(np.r_[x, y, accel]).all():
+    if not np.isfinite(np.r_[t, x, y, accel]).all() or not (np.diff(t) > 0).all():
       return
+    # a smooth curve through the plan's points instead of straight segments, denser near the car like Big's
+    t_draw = t[-1] * np.linspace(0., 1., PARALLAX_PATH_POINTS) ** 2
+    x_draw = np.maximum.accumulate(monotone_cubic(t, x, t_draw))
+    y_draw = monotone_cubic(t, y, t_draw)
     # the head has no height, use Big's road height at the same distance
-    z = np.interp(x, self._path.raw_points[:, 0], self._path.raw_points[:, 2])
-    self._path.raw_points = np.column_stack((x, y, z)).astype(np.float32)
-    self._acceleration_x = accel.astype(np.float32)
+    z_draw = np.interp(x_draw, self._path.raw_points[:, 0], self._path.raw_points[:, 2])
+    self._path.raw_points = np.column_stack((x_draw, y_draw, z_draw)).astype(np.float32)
+    self._acceleration_x = np.interp(t_draw, t, accel).astype(np.float32)
 
   def _update_leads(self, radar_state, path_x_array):
     """Update positions of lead vehicles"""

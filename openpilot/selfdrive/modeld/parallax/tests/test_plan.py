@@ -115,26 +115,38 @@ def renderer_with_big_path(renderer_class):
   return renderer
 
 
-def plan_of(x, y, accel):
-  return SimpleNamespace(x=x, y=y, accel=accel)
+def plan_of(x, y, accel, t=None):
+  return SimpleNamespace(t=HORIZONS[:len(x)] if t is None else t, x=x, y=y, accel=accel)
 
 
 def renderer_checks():
   # the UI module starts raylib on import, keep that out of the test process: a later forked UI process can crash on it
-  from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
+  from openpilot.selfdrive.ui.onroad.model_renderer import PARALLAX_PATH_POINTS, ModelRenderer, monotone_cubic
 
-  # a valid plan replaces Big's points, with the frame's own point first and Big's road height
+  # the curve goes through every point and stays between neighbouring points, also around a sharp corner
+  t = np.array([0., .25, .5, 1., 1.5, 2., 3., 4., 6.])
+  corner = np.array([0., .1, .3, 1., 3., 3.2, 3.2, 1., 0.])
+  np.testing.assert_allclose(monotone_cubic(t, corner, t), corner, atol=1e-12)
+  dense = np.linspace(0., 6., 601)
+  curve = monotone_cubic(t, corner, dense)
+  i = np.clip(np.searchsorted(t, dense, side='right') - 1, 0, len(t) - 2)
+  assert (curve >= np.minimum(corner[i], corner[i + 1]) - 1e-9).all() and (curve <= np.maximum(corner[i], corner[i + 1]) + 1e-9).all()
+
+  # a valid plan replaces Big's points: a smooth curve from the frame's own point to the plan's last point, on Big's road height
   renderer = renderer_with_big_path(ModelRenderer)
   renderer._use_parallax_plan(plan_of([2., 4., 8., 12.], [0., .1, .3, .6], [.1, .2, .2, .1]))
   points = renderer._path.raw_points
-  np.testing.assert_allclose(points[:, 0], [0., 2., 4., 8., 12.])
-  np.testing.assert_allclose(points[:, 1], [0., 0., .1, .3, .6], atol=1e-6)
+  assert points.shape == (PARALLAX_PATH_POINTS, 3)
+  np.testing.assert_allclose(points[[0, -1], :2], [[0., 0.], [12., .6]], atol=1e-6)
+  assert (np.diff(points[:, 0]) >= 0).all() and (np.diff(points[:, 1]) >= -1e-6).all()
   np.testing.assert_allclose(points[:, 2], .1)
-  np.testing.assert_allclose(renderer._acceleration_x, [.1, .1, .2, .2, .1], atol=1e-6)
+  assert len(renderer._acceleration_x) == PARALLAX_PATH_POINTS
+  np.testing.assert_allclose(renderer._acceleration_x[[0, -1]], [.1, .1], atol=1e-6)
 
-  # missing, NaN, inf or mismatched plans keep Big's path
+  # missing, NaN, inf, mismatched or out-of-order plans keep Big's path
   bad = [plan_of([], [], []), plan_of([2., np.nan], [0., 0.], [0., 0.]), plan_of([2., 4.], [0., np.inf], [0., 0.]),
-         plan_of([2., 4.], [0.], [0., 0.]), plan_of([2., 4.], [0., 0.], [0.])]
+         plan_of([2., 4.], [0.], [0., 0.]), plan_of([2., 4.], [0., 0.], [0.]), plan_of([2., 4.], [0., 0.], [0., 0.], t=[.25]),
+         plan_of([2., 4.], [0., 0.], [0., 0.], t=[.5, .5]), plan_of([2., 4.], [0., 0.], [0., 0.], t=[.25, np.nan])]
   for plan in bad:
     renderer = renderer_with_big_path(ModelRenderer)
     big = renderer._path.raw_points.copy()
@@ -150,7 +162,7 @@ def renderer_checks():
     renderer = ModelRenderer()
     renderer._update_raw_points(model.modelV2)
     plan_points = len(model.modelV2.parallaxPlan.x)
-    assert len(renderer._path.raw_points) == (plan_points + 1 if plan_points else len(model.modelV2.position.x))
+    assert len(renderer._path.raw_points) == (PARALLAX_PATH_POINTS if plan_points else len(model.modelV2.position.x))
 
 
 def test_renderer():
