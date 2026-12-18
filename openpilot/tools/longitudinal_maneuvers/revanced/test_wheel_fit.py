@@ -85,6 +85,17 @@ def test_live_matches_offline(models):
   assert fit.update(models[0]) is None
 
 
+def test_observe_then_estimate_matches_update(models):
+  # modeld feeds every frame and asks for the fit only when v3 does not drive
+  fit, split = LongFit(), LongFit()
+  for i, model in enumerate(models):
+    expected = fit.update(model)
+    warm = split.observe(model)
+    assert warm == (i >= WARMUP)
+    if i % 3 == 0 or i == len(models) - 1:
+      assert (split.estimate() if warm else None) == expected
+
+
 def test_chestnut_fit_and_fallback(models):
   assert load_fits(True, True, 'other') == (None, None)
   assert load_fits(False, True, BIG_CHECKPOINT) == (None, None)

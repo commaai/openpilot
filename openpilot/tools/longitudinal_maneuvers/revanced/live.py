@@ -30,9 +30,13 @@ class LongFit:
 
   def update(self, model) -> float | None:
     """model is a modelV2 with the action from master, as in the training logs. None until there is enough history."""
+    return self.estimate() if self.observe(model) else None
+
+  def observe(self, model) -> bool:
+    """Add one frame to the history without a prediction. True when the history is full."""
     if model.big != self.big or not model.timestampEof:
       self.reset()
-      return None
+      return False
     if self.last_frame_id is not None and (model.frameId != self.last_frame_id + 1 or
                                           not 0 < model.timestampEof - self.last_eof < MAX_FRAME_GAP_NS):
       self.reset()
@@ -40,12 +44,14 @@ class LongFit:
     row = np.asarray(features(model), dtype=np.float32)
     if row.shape != (INPUT_WIDTH,) or not np.isfinite(row).all():
       self.reset()
-      return None
+      return False
     self.last_frame_id = model.frameId
     self.last_eof = model.timestampEof
     self.frames.append(row)
-    if len(self.frames) < self.frames.maxlen:
-      return None
+    return len(self.frames) == self.frames.maxlen
+
+  def estimate(self) -> float | None:
+    """The fit for the last observed frame. Call only after observe returned True."""
     inputs = np.asarray(self.frames)
     regression, trees = design(history(inputs), tree_features(inputs))
     accel = float(predict(regression[-1:], trees[-1:], self.params)[0, HEAD])

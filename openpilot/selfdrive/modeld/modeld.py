@@ -233,6 +233,12 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   """Select both controls from the same exposure. Preserve the stock diagnostic action field."""
   if runner is None:
     return fallback
+  parallax_step(runner, model_v2, row, car_state, curvature, valid)
+  return parallax_output(runner, model_v2, fallback)
+
+
+def parallax_step(runner, model_v2, row, car_state, curvature, valid):
+  """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip."""
   result = None
   # Tesla reports small negative speeds when stopped or rolling back
   speed = max(0., car_state.vEgo)
@@ -255,6 +261,12 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
     runner.held += 1
   else:
     runner.last_action = runner.last_plan = None
+  return runner.last_action is not None
+
+
+def parallax_output(runner, model_v2, fallback):
+  """v3's command from parallax_step, or the fallback when v3 does not drive."""
+  if runner is None or runner.last_action is None:
     return fallback
   if runner.last_plan is not None:
     # only the UI reads this field
@@ -639,29 +651,34 @@ def main(demo=False):
       modelv2_send.modelV2.big = model.chestnut
 
       # Never pair a new plan with a stale action. LongFit checks camera continuity.
+      fit_warm = False
       if not modelv2_send.valid or 'action' not in model_output or long_fit is None:
         if long_fit is not None:
           long_fit.reset()
         prev_fit_action = log.ModelDataV2.Action()
-        fit_accel = None
       else:
-        fit_accel = long_fit.update(modelv2_send.modelV2)
+        fit_warm = long_fit.observe(modelv2_send.modelV2)
+
+      # While v3 drives, the fits only keep their history. Their predictions cost about as much CPU as v3, and a frame over
+      # 50 ms makes modeld skip a camera frame, which jerks Big's plan and so the wheel.
+      parallax_drives = model.parallax_runner is not None and parallax_step(
+        model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
+        parallax_valid and modelv2_send.valid)
+      fit_accel = long_fit.estimate() if fit_warm and not parallax_drives else None
 
       fit_curvature = None
       if lateral_fit is not None and long_fit is not None:
-        ready = fit_accel is not None and v_ego > MIN_LAT_CONTROL_SPEED
+        ready = fit_warm and v_ego > MIN_LAT_CONTROL_SPEED
         active = ready and controls_valid and math.isfinite(sm['controlsState'].curvature)
         # Use this frame's input, before DesireHelper consumes the new predictions.
         command, age = desire_tracker.update(desire, modelv2_send.modelV2.frameId, sm['carState'], active)
-        if ready:
+        if ready and fit_accel is not None:
           fit_curvature = lateral_fit.curvature(long_fit.frames, v_ego, command, age)
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
                                      lane_change, fit_accel, fit_slowdown, fit_curvature)
-      if model.parallax_runner is not None:
-        action = parallax_action(model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'],
-                                 sm['controlsState'].curvature, action, parallax_valid and modelv2_send.valid)
+      action = parallax_output(model.parallax_runner, modelv2_send.modelV2, action)
       prev_action = action
       modelv2_send.modelV2.action = action
 

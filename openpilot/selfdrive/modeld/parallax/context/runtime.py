@@ -1,7 +1,9 @@
 """Causal 20 Hz Parallax v3 inputs in the original simulator's camera and signal convention."""
+from bisect import bisect_right
 from collections import deque
 from functools import lru_cache
 import hashlib
+from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
@@ -51,16 +53,19 @@ class History:
     self.distance += min(45., max(0., speed)) * .05
 
   def context(self):
-    times, stations, eligible, memory = zip(*self.rows, strict=True)
-    t, m = np.asarray(times), np.asarray(stations)
-    index = np.r_[t.searchsorted(self.now - SLOTS_S, 'right'), m.searchsorted(self.station - SLOTS_M, 'right')] - 1
+    # binary search on the rows: copying all of them every frame costs ~1 ms on the device after a few minutes stopped
+    rows = self.rows
+    index = np.array([bisect_right(rows, self.now - s, key=itemgetter(0)) for s in SLOTS_S] +
+                     [bisect_right(rows, self.station - s, key=itemgetter(1)) for s in SLOTS_M]) - 1
     idx = index.clip(min=0)
-    ages, distance = self.now - t[idx], self.station - m[idx]
-    valid = (index >= 0) & np.asarray(eligible)[idx] & (ages >= 2.) & (self.now - t[-1] <= .215)
+    t, m = np.array([rows[j][0] for j in idx]), np.array([rows[j][1] for j in idx])
+    eligible, memory = [rows[j][2] for j in idx], [rows[j][3] for j in idx]
+    ages, distance = self.now - t, self.station - m
+    valid = (index >= 0) & np.array(eligible) & (ages >= 2.) & (self.now - rows[-1][0] <= .215)
     valid[:3] &= ages[:3] <= SLOTS_S + .215
     valid[3:] &= (ages[3:] <= TTL) & (distance[3:] <= SLOTS_M + 8.)
     tags = np.column_stack((np.eye(6), np.log1p(ages) / 3., np.log1p(distance) / 5.))
-    older = np.column_stack((np.stack([memory[j] for j in idx]), tags)).astype(np.float32)
+    older = np.column_stack((np.stack(memory), tags)).astype(np.float32)
     older[~valid] = 0.
     return older, valid
 
