@@ -18,8 +18,14 @@ def unblock_stdout() -> None:
   if child_pid != 0:  # parent
 
     # child is in its own process group, manually pass kill signals
-    signal.signal(signal.SIGINT, lambda signum, frame: os.kill(child_pid, signal.SIGINT))
-    signal.signal(signal.SIGTERM, lambda signum, frame: os.kill(child_pid, signal.SIGTERM))
+    def forward_signal(signum: int, frame) -> None:
+      try:
+        os.kill(child_pid, signum)
+      except ProcessLookupError:
+        pass
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+      signal.signal(sig, forward_signal)
 
     fcntl.fcntl(sys.stdout, fcntl.F_SETFL, fcntl.fcntl(sys.stdout, fcntl.F_GETFL) | os.O_NONBLOCK)
 
