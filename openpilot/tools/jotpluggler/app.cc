@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <unistd.h>
 
 #include "json11/json11.hpp"
