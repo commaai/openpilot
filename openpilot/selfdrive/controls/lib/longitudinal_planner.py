@@ -103,7 +103,7 @@ class LongitudinalPlanner:
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, output_a_target_e2e)
+    output_a_target_e2e = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, output_a_target_e2e, v_ego)
 
     # experiment: e2e only, no lead mpc. the mpc still runs for fcw
     candidates = [(self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

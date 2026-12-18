@@ -3,11 +3,15 @@ import numpy as np
 from opendbc.car.lateral import AVERAGE_ROAD_ROLL
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL
 
 MAX_LAT_ACCEL = 2.8  # m/s^2
 MIN_CURVE_ACCEL = -2.0  # m/s^2
 MAX_CURVE_JERK = 2.0  # m/s^3
 COAST_CORRECTION = 0.3  # m/s^2
+STEER_LIMIT_MARGIN = 0.85  # share of the steering lateral accel limit the speed is held under
+STEER_LIMIT_TIME = 1.0  # s, time to slow down to the speed that fits the steering limit
+STEER_LIMIT_ACCEL_TIME = 1.5  # s, speeding up must not reach the steering limit sooner than this
 
 
 class CurveSpeed:
@@ -21,9 +25,15 @@ class CurveSpeed:
     self.gap.x = 0.0
     self.correction = 0.0
 
-  def update(self, model, roll, a_e2e):
+  def update(self, model, roll, a_e2e, v_ego):
     plan_t, plan_v, yaw_rate = (np.array(x) for x in (model.position.t, model.velocity.x, model.orientationRate.z))
-    gap = 0.0
+    # controls clips the steering at this lateral accel. over it the car runs wide, so slow down to fit the curve
+    curvature_now = model.action.desiredCurvature
+    steer_limit = STEER_LIMIT_MARGIN * max(MAX_LATERAL_ACCEL_NO_ROLL + np.sign(curvature_now) * roll * ACCELERATION_DUE_TO_GRAVITY, 1.0)
+    v_fit = np.sqrt(steer_limit / max(abs(curvature_now), 1e-4))
+    gap = max(v_ego - v_fit, 0.0) / STEER_LIMIT_TIME
+    # in a curve, only speed up as far as the steering can still follow
+    a_e2e = min(a_e2e, max((v_fit - v_ego) / STEER_LIMIT_ACCEL_TIME, 0.0)) if a_e2e > 0.0 else a_e2e
     if len(plan_t) == len(plan_v) == len(yaw_rate):
       ahead = (plan_t > 0.5) & (plan_t < 6.0)
       # banked curves allow more speed, up to the bank angle safety allows for. the roll is the road under the car now, not
@@ -32,7 +42,7 @@ class CurveSpeed:
       curvature = np.abs(yaw_rate[ahead]) / np.maximum(plan_v[ahead], 1.0)
       v_max = np.sqrt((MAX_LAT_ACCEL + ACCELERATION_DUE_TO_GRAVITY * bank) / np.maximum(curvature, 1e-4))
       # extra decel needed to hit the curve speed
-      gap = max(np.max((plan_v[ahead] - v_max) / plan_t[ahead], initial=0.0), 0.0)
+      gap = max(np.max((plan_v[ahead] - v_max) / plan_t[ahead], initial=0.0), gap)
     max_step = MAX_CURVE_JERK * self.dt
     self.correction = float(np.clip(self.gap.update(gap), self.correction - max_step, self.correction + max_step))
     # the model often doesn't slow down later like it plans, so stop accelerating first
