@@ -36,13 +36,16 @@ def sudo_write(val: str, path: str) -> None:
     with open(path, 'w') as f:
       f.write(str(val))
   except PermissionError:
-    subprocess.run(f"sudo chmod a+w {path}", shell=True)
-    try:
-      with open(path, 'w') as f:
-        f.write(str(val))
-    except PermissionError:
-      # fallback for debugfs files
-      subprocess.run(f"sudo su -c 'echo {val} > {path}'", shell=True)
+    if not path.startswith("/proc/"):
+      subprocess.run(["sudo", "chmod", "a+w", "--", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      try:
+        with open(path, 'w') as f:
+          f.write(str(val))
+        return
+      except PermissionError:
+        pass
+    subprocess.run(["sudo", "tee", path], input=f"{val}\n", text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def sudo_read(path: str) -> str:

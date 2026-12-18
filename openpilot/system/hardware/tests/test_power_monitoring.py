@@ -1,7 +1,10 @@
 
+from types import SimpleNamespace
+
+from openpilot.cereal import log
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
-from openpilot.system.hardware.power_monitoring import PowerMonitoring, CAR_BATTERY_CAPACITY_uWh, \
+from openpilot.system.hardware.power_monitoring import PowerMonitoring, resolve_power_draw, CAR_BATTERY_CAPACITY_uWh, \
                                                 CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S
 
 # Create fake time
@@ -195,3 +198,28 @@ class TestPowerMonitoring(OpenpilotTestCase):
                                        offroad_timestamp,
                                        started_seen), \
                     f"Should shutdown after {DELAY_SHUTDOWN_TIME_S} seconds offroad time"
+
+  def test_resolve_power_draw_fallback_to_peripheral_state(self):
+    cuatro = SimpleNamespace(
+      pandaType=log.PandaState.PandaType.cuatro,
+      voltage=13574,
+      current=638,
+    )
+    assert abs(resolve_power_draw(0.0, cuatro, True) - (13574 * 638 / 1e6)) < 1e-6
+    assert resolve_power_draw(5.25, cuatro, True) == 5.25
+    assert resolve_power_draw(0.0, cuatro, False) == 0.0
+
+    unknown = SimpleNamespace(pandaType=log.PandaState.PandaType.unknown, voltage=12500, current=150)
+    assert resolve_power_draw(0.0, unknown, True) == 0.0
+
+    zero_current = SimpleNamespace(pandaType=log.PandaState.PandaType.cuatro, voltage=12500, current=0)
+    assert resolve_power_draw(0.0, zero_current, True) == 0.0
+
+  def test_offroad_integration_with_explicit_power_draw(self, mocker):
+    pm_patch(mocker, "HARDWARE.get_current_power_draw", 0.0)
+    pm = PowerMonitoring()
+    power_draw = 1.5
+    for _ in range(TEST_DURATION_S + 1):
+      pm.calculate(GOOD_VOLTAGE, False, power_draw=power_draw)
+    expected_power_usage = ((TEST_DURATION_S / 3600) * power_draw * 1e6)
+    assert abs(pm.get_power_used() - expected_power_usage) < 10

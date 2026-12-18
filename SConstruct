@@ -128,6 +128,7 @@ env = Environment(
     "-Wno-c99-designator",
     "-Wno-reorder-init-list",
     "-Wno-vla-cxx-extension",
+    "-Wno-macro-redefined",
   ],
   CFLAGS=["-std=gnu11"],
   CXXFLAGS=["-std=c++1z"],
@@ -224,7 +225,7 @@ envNanobind = env.Clone(LIBS=[])
 nanobind_dir = os.path.dirname(nanobind.__file__)
 envNanobind.Append(CPPPATH=[sysconfig.get_paths()['include'], nanobind.include_dir(), os.path.join(nanobind_dir, "ext", "robin_map", "include"),
                             os.path.join(eigen.INCLUDE_DIR, "eigen3")],
-                   CCFLAGS=["-fvisibility=hidden"])
+                   CCFLAGS=["-fvisibility=hidden", "-Wno-macro-redefined"])
 envNanobind["CCFLAGS"] = [f for f in envNanobind["CCFLAGS"] if not f.startswith("-Wshadow")]
 envNanobind["NANOBIND_SOURCE"] = os.path.join(nanobind_dir, "src", "nb_combined.cpp")
 if arch == "Darwin":

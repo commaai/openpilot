@@ -181,11 +181,24 @@ class ModelState:
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
                                    if name not in self.state_pairs and name != 'new_img'}
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
-    self.input_host = Tensor(self.packed_input, device='NPY')
-    self.input_device = self.input_host.to(self.model_device)
-    self.copy_inputs = compile_copy(self.input_device)
-    self.copy_inputs()
+    total_size = npy_size + 2 * self.frame_copy_size
+    host_mv = None
+    if not self.chestnut:
+      candidate = Tensor.empty(total_size, dtype=dtypes.uint8, device=self.model_device).realize()
+      host_mv = candidate._buffer()._host_mv()
+      if host_mv is not None:
+        self.input_device = candidate
+    if host_mv is not None:
+      self.packed_input = np.frombuffer(host_mv, dtype=np.uint8, count=total_size)
+      self.packed_input[:] = 0
+      self.input_host = None
+      self.copy_inputs = lambda: None
+    else:
+      self.packed_input = np.zeros(total_size, dtype=np.uint8)
+      self.input_host = Tensor(self.packed_input, device='NPY')
+      self.input_device = self.input_host.to(self.model_device)
+      self.copy_inputs = compile_copy(self.input_device)
+      self.copy_inputs()
     self.npy = {}
     offset = 0
     for name, shape in shapes.items():

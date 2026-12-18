@@ -18,7 +18,9 @@ from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.common.gpio import gpio_init, gpio_set
 from openpilot.common.hardware.comma.pins import GPIO
 
-UBLOX_TTY = "/dev/ttyHS0"
+import os
+
+UBLOX_TTY = "/dev/ttyHS0" if os.path.exists("/dev/ttyHS0") else "/dev/ttyHS1"
 
 UBLOX_ACK = b"\xb5\x62\x05\x01\x02\x00"
 UBLOX_NACK = b"\xb5\x62\x05\x00\x02\x00"
@@ -76,6 +78,9 @@ def get_assistnow_messages() -> list[bytes]:
 
 class TTYPigeon:
   def __init__(self):
+    # Reopen once after initial termios so mainline qcom_geni_serial latches
+    # S_CLK and RX_WORD_LEN before issuing UART_START_READ on first boot.
+    Serial(UBLOX_TTY, baudrate=9600, timeout=0).close()
     self.tty = Serial(UBLOX_TTY, baudrate=9600, timeout=0)
 
   def send(self, dat: bytes) -> None:
@@ -246,6 +251,7 @@ def init_pigeon(pigeon: TTYPigeon) -> bool:
       break
     except TimeoutError:
       cloudlog.warning("Initialization failed, trying again!")
+      init_baudrate(pigeon)
   else:
     cloudlog.warning("Failed to initialize pigeon")
     return False

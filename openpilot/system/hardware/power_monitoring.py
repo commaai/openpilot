@@ -1,6 +1,7 @@
 import time
 import threading
 
+from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.swaglog import cloudlog
@@ -16,6 +17,18 @@ MAX_TIME_OFFROAD_S = 30*3600
 MIN_ON_TIME_S = 3600
 DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
 VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
+
+
+def resolve_power_draw(hw_power_draw: float, peripheral_state, peripheral_alive: bool = True) -> float:
+  if hw_power_draw > 0:
+    return hw_power_draw
+  if (peripheral_alive and peripheral_state is not None and
+      peripheral_state.pandaType != log.PandaState.PandaType.unknown and
+      peripheral_state.voltage > 0 and peripheral_state.current > 0):
+    # peripheralState reports 12V harness voltage (mV) and current (mA)
+    return (peripheral_state.voltage * peripheral_state.current) / 1e6
+  return hw_power_draw
+
 
 class PowerMonitoring:
   def __init__(self):
@@ -34,7 +47,7 @@ class PowerMonitoring:
     self.car_battery_capacity_uWh = max((CAR_BATTERY_CAPACITY_uWh / 10), car_battery_capacity_uWh)
 
   # Calculation tick
-  def calculate(self, voltage: float | None, ignition: bool):
+  def calculate(self, voltage: float | None, ignition: bool, power_draw: float | None = None):
     try:
       now = time.monotonic()
 
@@ -74,7 +87,7 @@ class PowerMonitoring:
           self.last_measurement_time = now
       else:
         # Get current power draw somehow
-        current_power = HARDWARE.get_current_power_draw()
+        current_power = HARDWARE.get_current_power_draw() if power_draw is None else power_draw
 
         # Do the integration
         self._perform_integration(now, current_power)
