@@ -13,6 +13,8 @@ from .vision.taps import WIDTH, unpack
 MIN_STEER_SPEED = 0.3
 MIN_ACCEL = -3.5
 MAX_ACCEL = 2.0
+# heads trained with the k2 curvature output: curvature below K2_LOW m/s, yaw output above K2_HIGH, linear between
+K2_LOW, K2_HIGH = 3., 5.
 # Big's plan point is about this far ahead of the rear axle the head's plan is trained on (plan accuracy study)
 PLAN_REFERENCE = 1.75
 # Verified Big output_slices for the graph accepted by vision.taps.
@@ -94,7 +96,11 @@ class ParallaxRunner:
         raise ValueError('Invalid prediction')
       # Preserve the simulator's direct policy. Do not blend a second plan or apply a steering smoother. The planner limits curve speed.
       acceleration = float(np.clip(prediction[0], MIN_ACCEL, MAX_ACCEL))
-      desired_curvature = float(np.deg2rad(prediction[1]) / max(speed, MIN_SPEED)) if speed > MIN_STEER_SPEED else 0.
+      # walking pace: steer from the curvature output (column 2 = 2 x degrees of curvature); above it from yaw / speed
+      blend = float(np.clip((K2_HIGH - speed) / (K2_HIGH - K2_LOW), 0., 1.))
+      from_yaw = np.deg2rad(prediction[1]) / max(speed, MIN_SPEED)
+      from_curvature = np.deg2rad(prediction[2] / 2.)
+      desired_curvature = float(blend * from_curvature + (1. - blend) * from_yaw) if speed > MIN_STEER_SPEED else 0.
       plan = self.heads.path(speed)
       return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
                       self.context.source_frame, self.context.source_timestamp_ns, plan)

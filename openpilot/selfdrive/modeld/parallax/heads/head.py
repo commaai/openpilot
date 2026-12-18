@@ -1,6 +1,6 @@
-"""Parallax Personal v3.6 plus its own plan. Wide fleet 20h head plus a personal fine-tune, seed 43, 250 ms wheel target,
-lane-change-only inputs, traffic-side input. A plan branch trained on the head's detached last latent predicts the driver's
-path for the UI. The driving outputs are v3.6's."""
+"""Parallax Personal v3.7. Wide fleet 20h head plus a personal fine-tune, seed 43, 250 ms wheel target, curvature output for
+low speed, lane-change-only inputs, traffic-side input. A plan branch trained on the head's detached last latent predicts the
+driver's path for the UI."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "c33695c7708d129f3153b813a3130fcd326307d0dd90a7f35d19dac445538fae"
-SIGNATURE = "6a58c96493b73cb8d8c0fc7ff6779f3d11a519f5d1005ea803ad0ed73335d259"
+SHA256 = "a3fcb5992742fc924e110f802cd9a598d3c1ffdbd0b585837e4297767b18c4bc"
+SIGNATURE = "6e2d747b1a0a1d2b755dadc56753c9b0df7a5996d5ec24fbe9f778e5ade1473b"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
@@ -150,9 +150,10 @@ class Head:
     return out[:, 0]
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
-    """Return float32 [m/s², °/s, m/s², m, m/s, °].
+    """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °].
 
-    Yaw is the wheel-equivalent rate at 250 ms. Other near targets cover 0.5 s, far targets 2 s."""
+    Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
+    0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
     self.plan = None
     return self._raw(*values).mean(axis=0) * self.scale

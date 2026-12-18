@@ -5,7 +5,7 @@ import numpy as np
 
 from ..context.runtime import Context
 from ..pipeline import CameraRunner
-from ..runner import ParallaxRunner, decode_plan
+from ..runner import K2_HIGH, K2_LOW, ParallaxRunner, decode_plan
 from ..vision.taps import WIDTH
 
 TICK_NS = 50_000_000
@@ -121,3 +121,34 @@ class TestRunner(unittest.TestCase):
     command = step(32, .299)
     self.assertTrue(command.should_stop)
     self.assertEqual(command.acceleration, -3.5)
+
+
+def test_curvature_output_blend():
+  row = np.zeros(WIDTH, np.float32)
+  lanes, path = decode_plan(row)
+  runner = ParallaxRunner()
+  # yaw 20 deg/s, curvature output 2 x 3 deg/m: two different curvatures, so the blend is visible
+  runner.heads.predict = lambda *_: np.array([0., 20., 6., 0., 0., 0.], np.float32)
+  from_curvature = np.deg2rad(3.)
+
+  def curvature(frame, speed):
+    command = runner.step(frame, frame * TICK_NS, speed, .0, False, False, lanes, path, np.zeros((32, 512)),
+                          np.zeros((128, 24)), np.zeros(512))
+    return None if command is None else command.curvature
+
+  for i in range(30):
+    curvature(i, 2.)
+  speeds = [0., .3, 1., K2_LOW - .5, K2_LOW, (K2_LOW + K2_HIGH) / 2, K2_HIGH, K2_HIGH + 3.]
+  values = [curvature(30 + i, v) for i, v in enumerate(speeds)]
+  assert np.isfinite(values).all()
+  assert values[0] == 0. and values[1] == 0.
+  # below K2_LOW: the curvature output, above K2_HIGH: yaw / speed, linear between
+  np.testing.assert_allclose(values[2:5], from_curvature, rtol=1e-6)
+  mid = (K2_LOW + K2_HIGH) / 2
+  np.testing.assert_allclose(values[5], .5 * from_curvature + .5 * np.deg2rad(20.) / mid, rtol=1e-6)
+  np.testing.assert_allclose(values[6], np.deg2rad(20.) / K2_HIGH, rtol=1e-6)
+  np.testing.assert_allclose(values[7], np.deg2rad(20.) / (K2_HIGH + 3.), rtol=1e-6)
+  # continuous at both edges of the window
+  for i, edge in enumerate((K2_LOW, K2_HIGH)):
+    below, above = curvature(38 + 2 * i, edge - 1e-6), curvature(39 + 2 * i, edge + 1e-6)
+    assert abs(below - above) < 1e-6
