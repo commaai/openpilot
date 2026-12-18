@@ -365,8 +365,8 @@ std::map<int, SegmentLogs> load_segments_from_local(const RouteSelection &route,
   return segments;
 }
 
-RouteIdentifier make_route_identifier(const RouteSelection &route, const std::map<int, SegmentLogs> &segments) {
-  RouteIdentifier route_id;
+PlotRouteIdentifier make_route_identifier(const RouteSelection &route, const std::map<int, SegmentLogs> &segments) {
+  PlotRouteIdentifier route_id;
   route_id.dongle_id = route.dongle_id;
   route_id.log_id = route.timestamp;
   route_id.slice_begin = route.begin_segment;
@@ -409,11 +409,16 @@ std::vector<std::string> available_dbc_names_impl() {
 }
 
 fs::path resolve_dbc_path(const std::string &dbc_name) {
+  std::error_code ec;
+  const fs::path direct(dbc_name);
+  if (fs::is_regular_file(direct, ec)) return direct;
+  if (direct.has_parent_path()) throw std::runtime_error("DBC not found: " + dbc_name);
+  const std::string stem = direct.extension() == ".dbc" ? direct.stem().string() : dbc_name;
   for (const fs::path &candidate : {
-         repo_root() / "opendbc_repo" / "opendbc" / "dbc" / (dbc_name + ".dbc"),
-         repo_root() / "openpilot" / "tools" / "jotpluggler" / "generated_dbcs" / (dbc_name + ".dbc"),
+         repo_root() / "opendbc_repo" / "opendbc" / "dbc" / (stem + ".dbc"),
+         repo_root() / "openpilot" / "tools" / "jotpluggler" / "generated_dbcs" / (stem + ".dbc"),
        }) {
-    if (fs::exists(candidate)) return candidate;
+    if (fs::is_regular_file(candidate, ec)) return candidate;
   }
   throw std::runtime_error("DBC not found: " + dbc_name);
 }
@@ -1311,8 +1316,19 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
     for (ThumbnailFrame &thumbnail : thumbnails) {
       thumbnail.timestamp -= time_offset;
     }
+    route_data.time_offset = time_offset;
     route_data.x_max -= time_offset;
     route_data.x_min = 0.0;
+    // carParams is logged once per segment; span single-sample constants across the route so plots and derived series render on 1-segment slices.
+    if (route_data.x_max > route_data.x_min) {
+      for (RouteSeries &series : route_data.series) {
+        if (series.times.size() == 1 && series.values.size() == 1 && util::starts_with(series.path, "/carParams/")) {
+          const double value = series.values.front();
+          series.times = {0.0, route_data.x_max};
+          series.values = {value, value};
+        }
+      }
+    }
   }
 
   std::sort(timeline.begin(), timeline.end(), [](const TimelineEntry &a, const TimelineEntry &b) {
@@ -1578,7 +1594,8 @@ LoadedRouteArtifacts load_route_series_parallel(
     LogSelector selector,
     bool skip_raw_can,
     bool migrate,
-    LoadStats *stats) {
+    LoadStats *stats,
+    std::atomic<bool> *abort = nullptr) {
   struct SegmentResult {
     SeriesAccumulator series;
     std::optional<InitDataSnapshot> init_data;
@@ -1601,6 +1618,7 @@ LoadedRouteArtifacts load_route_series_parallel(
 
   auto worker = [&]() {
     while (true) {
+      if (abort != nullptr && abort->load()) return;
       const size_t index = next_segment.fetch_add(1);
       if (index >= segment_list.size()) {
         return;
@@ -1624,13 +1642,15 @@ LoadedRouteArtifacts load_route_series_parallel(
 
       std::string migrated_data;
       if (migrate) {
-        migrated_data = PyTools::migrateLog(log_path);
+        migrated_data = PyTools::migrateLog(log_path, abort);
       }
+      if (abort != nullptr && abort->load()) return;
 
       LogReader reader;
       const bool loaded = !migrated_data.empty()
-        ? reader.load(migrated_data.data(), migrated_data.size())
-        : reader.load(log_path, nullptr, true);
+        ? reader.load(migrated_data.data(), migrated_data.size(), abort)
+        : reader.load(log_path, abort, true);
+      if (abort != nullptr && abort->load()) return;
       if (!loaded) {
         segment_stats.failed = true;
         std::lock_guard<std::mutex> lock(error_mutex);
@@ -1680,6 +1700,7 @@ LoadedRouteArtifacts load_route_series_parallel(
     thread.join();
   }
 
+  if (abort != nullptr && abort->load()) return {};
   if (!first_error.empty()) throw std::runtime_error(first_error);
 
   stats->merge_start = LoadStats::Clock::now();
@@ -1889,17 +1910,40 @@ std::optional<double> StreamAccumulator::timeOffset() const {
   return impl_->time_offset;
 }
 
-SketchLayout load_sketch_layout(const fs::path &layout_path) {
+bool is_bundled_layout_path(const fs::path &layout_path) {
+  std::error_code ec1, ec2;
+  const fs::path canon = fs::canonical(layout_path, ec1);
+  const fs::path bundled = fs::canonical(repo_root() / "openpilot" / "tools" / "jotpluggler" / "layouts", ec2);
+  return !ec1 && !ec2 && canon.parent_path() == bundled;
+}
+
+SketchLayout load_sketch_layout(const fs::path &layout_path, bool bundled_python_only) {
   SketchLayout layout = parse_layout(layout_path);
+  if (bundled_python_only && layout_has_custom_curves(layout) && !is_bundled_layout_path(layout_path)) {
+    throw std::runtime_error("External layout cannot run Python custom series: " + layout_path.string());
+  }
   layout.roots = collect_layout_roots(layout);
   return layout;
+}
+
+std::string resolve_dbc_spec(const std::string &spec) {
+  if (spec.empty()) return {};
+  try {
+    std::error_code ec;
+    const fs::path resolved = resolve_dbc_path(spec);
+    const fs::path canon = fs::canonical(resolved, ec);
+    return ec ? resolved.string() : canon.string();
+  } catch (...) {
+    return {};
+  }
 }
 
 RouteData load_route_data(const std::string &route_name,
                           const std::string &data_dir,
                           const std::string &dbc_name,
                           bool migrate,
-                          const RouteLoadProgressCallback &progress) {
+                          const RouteLoadProgressCallback &progress,
+                          std::atomic<bool> *abort) {
   if (route_name.empty()) return RouteData{};
 
   const RouteSelection route = parse_route_selection(route_name);
@@ -1926,7 +1970,8 @@ RouteData load_route_data(const std::string &route_name,
 
   const SchemaIndex &schema = SchemaIndex::instance();
   LoadedRouteArtifacts artifacts = load_route_series_parallel(segments, schema, can_dbc ? &*can_dbc : nullptr,
-                                                             route.selector, can_dbc.has_value(), migrate, &stats);
+                                                             route.selector, can_dbc.has_value(), migrate, &stats, abort);
+  if (abort != nullptr && abort->load()) return {};
   RouteData route_data = build_route_data(std::move(artifacts.series),
                                           std::move(artifacts.can_messages),
                                           std::move(artifacts.logs),
@@ -1947,7 +1992,7 @@ RouteData load_route_data(const std::string &route_name,
   return route_data;
 }
 
-RouteIdentifier parse_route_identifier(std::string_view route_name) {
+PlotRouteIdentifier parse_route_identifier(std::string_view route_name) {
   return make_route_identifier(parse_route_selection(std::string(route_name)), {});
 }
 
