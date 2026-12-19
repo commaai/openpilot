@@ -28,6 +28,8 @@ public:
   inline void setSpeed(float speed) override { replay->setSpeed(speed); }
   inline float getSpeed() const { return replay->getSpeed(); }
   inline Replay *getReplay() const { return replay.get(); }
+  inline uint32_t replayFlags() const { return replay_flags_; }
+  inline bool autoSource() const { return auto_source_; }
   inline bool isPaused() const override { return replay->isPaused(); }
   void pause(bool pause) override;
 
@@ -37,6 +39,8 @@ public:
 private:
   void mergeSegments();
   std::unique_ptr<Replay> replay = nullptr;
+  uint32_t replay_flags_ = REPLAY_FLAG_NONE;
+  bool auto_source_ = false;
   Connection settings_connection_;
   std::set<int> processed_segments;
   std::unique_ptr<OpenpilotPrefix> op_prefix;

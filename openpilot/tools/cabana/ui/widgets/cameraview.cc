@@ -63,7 +63,7 @@ void GlTexture::upload(const RgbImage &image) {
 }
 
 void GlTexture::destroy() {
-  if (id != 0) {
+  if (id != 0 && glDeleteTextures != nullptr && glfwGetCurrentContext() != nullptr) {
     glDeleteTextures(1, &id);
   }
   id = 0;

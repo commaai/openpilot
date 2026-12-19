@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -12,9 +13,12 @@
 #include "imgui_internal.h"
 #include <GLFW/glfw3.h>
 
+#include "common/util.h"
 #include "json11/json11.hpp"
 #include "tools/cabana/commands.h"
 #include "tools/cabana/settings.h"
+#include "tools/cabana/streams/devicestream.h"
+#include "tools/cabana/streams/replaystream.h"
 #include "tools/cabana/ui/app.h"
 #include "tools/cabana/ui/dialogs/filedialog.h"
 #include "tools/cabana/ui/dialogs/messagebox.h"
@@ -33,10 +37,20 @@ namespace {
 constexpr const char *VIDEO_PANEL = "###VideoPanel";
 constexpr const char *CENTER_PANEL = "Signals###CenterWidget";
 constexpr const char *CHARTS_WINDOW = "Charts###ChartsWindow";
+
+void seekStream(AbstractStream *s, std::optional<double> t, std::optional<double> mono, std::optional<bool> paused) {
+  if (mono && s->beginMonoTime() > 0) s->seekTo(*mono - static_cast<double>(s->beginMonoTime()) / 1.0e9);
+  else if (t) s->seekTo(s->minSeconds() + *t);
+  if (paused) s->pause(*paused);
+}
+
+bool isLocalAddr(const std::string &addr) {
+  return addr.empty() || addr == "127.0.0.1" || addr == "localhost";
+}
 }  // namespace
 
 MainWindow::MainWindow(GLFWwindow *window, std::unique_ptr<AbstractStream> stream, StreamLoader stream_loader,
-                       const std::string &dbc_file) : window_(window) {
+                       const std::string &dbc_file, bool start_in_plots) : window_(window) {
   can = &dummy_;
   messages_visible_ = inistate::main_window.messages_visible;
   video_visible_ = inistate::main_window.video_visible;
@@ -66,13 +80,17 @@ MainWindow::MainWindow(GLFWwindow *window, std::unique_ptr<AbstractStream> strea
 
   startup_stream_ = std::move(stream);
   startup_loader_ = std::move(stream_loader);
-  nextFrame([this, dbc_file]() {
-    if (startup_loader_) {
-      loadStartupStream(dbc_file);
-    } else {
-      startup_stream_ ? openStream(std::move(startup_stream_), dbc_file) : selectAndOpenStream();
-    }
-  });
+  if (start_in_plots && !startup_loader_ && !startup_stream_) {
+    openStream(std::make_unique<DummyStream>(), dbc_file);
+  } else {
+    nextFrame([this, dbc_file]() {
+      if (startup_loader_) {
+        loadStartupStream(dbc_file);
+      } else {
+        startup_stream_ ? openStream(std::move(startup_stream_), dbc_file) : selectAndOpenStream();
+      }
+    });
+  }
 }
 
 void MainWindow::loadFingerprints() {
@@ -94,6 +112,15 @@ void MainWindow::drawFileMenu() {
   if (dropdown::Item("Open Stream...")) selectAndOpenStream();
   if (dropdown::Item("Close Stream", nullptr, false, has_stream)) closeStream();
   if (dropdown::Item("Export to CSV...", nullptr, false, has_stream)) exportToCSV();
+  if (dropdown::BeginMenu("Log Plots")) {
+    if (ImGui::IsWindowAppearing()) plot_layouts_ = available_layout_names();
+    if (dropdown::Item("Open") && on_open_plots) on_open_plots({});
+    if (!plot_layouts_.empty()) ImGui::Separator();
+    for (const auto &name : plot_layouts_) {
+      if (dropdown::Item(name.c_str()) && on_open_plots) on_open_plots(name);
+    }
+    dropdown::EndMenu();
+  }
   ImGui::Separator();
 
   if (dropdown::Item("New DBC File", shortcut("N").c_str())) newFile();
@@ -176,6 +203,7 @@ void MainWindow::drawMenuBar() {
     if (dropdown::Item("Help", "F1")) toggleHelp();
     dropdown::EndMenu();
   }
+  if (ImGui::MenuItem("Log Plots") && on_open_plots) on_open_plots({});
   const ImVec2 min = ImGui::GetWindowPos();
   const ImVec2 max(min.x + ImGui::GetWindowWidth(), min.y + ImGui::GetWindowHeight());
   ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(min.x, max.y - 1.0f), max, ImGui::GetColorU32(ImGuiCol_Border));
@@ -198,6 +226,7 @@ void MainWindow::showStatusMessage(const std::string &msg, int timeout_ms) {
 }
 
 void MainWindow::updateWindowTitle() {
+  if (plots_active_) return;
   std::string title;
   for (auto f : dbc()->nonEmptyDBCFiles()) {
     if (!title.empty()) title += " | ";
@@ -230,12 +259,17 @@ void MainWindow::selectAndOpenStream() {
 }
 
 // the route file listing hits the comma API, so the loader runs on a worker behind the window
-void MainWindow::loadStartupStream(const std::string &dbc_file) {
+void MainWindow::loadStartupStream(const std::string &dbc_file, std::optional<PendingPlotSeek> seek,
+                                   const std::string &route_label, const std::string &dir_label) {
+  const uint64_t gen = ++load_gen_;
+  loading_route_ = route_label;
+  loading_data_dir_ = dir_label;
+  loading_seek_ = seek;
   wait_dlg_.text = "Loading route...";
   wait_dlg_.value = 0;
   wait_dlg_.open = true;
   wait_dlg_.show_at = ImGui::GetTime() + 4.0;  // minimum duration before the dialog shows
-  ThreadPool::instance().run([this, dbc_file, loader = std::move(startup_loader_)]() {
+  ThreadPool::instance().run([this, gen, dbc_file, seek, loader = std::move(startup_loader_)]() {
     AbstractStream *loaded = nullptr;
     std::string error;
     try {
@@ -244,14 +278,22 @@ void MainWindow::loadStartupStream(const std::string &dbc_file) {
       // the pool swallows exceptions, so the wait dialog would spin forever
       error = e.what();
     }
-    utils::runOnMainThread([this, dbc_file, loaded, error]() {
-      wait_dlg_.open = false;
+    utils::runOnMainThread([this, gen, dbc_file, seek, loaded, error]() {
       std::unique_ptr<AbstractStream> stream(loaded);
+      if (gen != load_gen_) return;
+      loading_route_.clear();
+      loading_data_dir_.clear();
+      loading_seek_.reset();
+      wait_dlg_.open = false;
       if (!error.empty()) {
         fprintf(stderr, "%s\n", error.c_str());
         MessageBox::warning("Failed to load route", error);
       }
-      stream ? openStream(std::move(stream), dbc_file) : openStream(std::make_unique<DummyStream>());
+      if (stream) {
+        openStreamInternal(std::move(stream), dbc_file, seek, false);
+      } else {
+        openStreamInternal(std::make_unique<DummyStream>(), {}, std::nullopt, false);
+      }
     });
   });
 }
@@ -350,12 +392,29 @@ void MainWindow::releaseStream() {
   center_widget_.clear();
   messages_widget_.reset();
   stream_connections_.clear();
+  active_plot_seek_.reset();
+  adopted_plot_stream_ = false;
   stream_.reset();
   can = &dummy_;
 }
 
 void MainWindow::openStream(std::unique_ptr<AbstractStream> stream, const std::string &dbc_file) {
+  ++load_gen_;
+  loading_route_.clear();
+  loading_data_dir_.clear();
+  loading_seek_.reset();
+  openStreamInternal(std::move(stream), dbc_file, std::nullopt, false);
+}
+
+void MainWindow::openStreamInternal(std::unique_ptr<AbstractStream> stream, const std::string &dbc_file,
+                                    std::optional<PendingPlotSeek> seek, bool adopted_plot_stream) {
+  if (auto *rs = dynamic_cast<ReplayStream *>(stream.get())) {
+    last_replay_flags_ = rs->replayFlags();
+    last_auto_source_ = rs->autoSource();
+  }
   releaseStream();
+  active_plot_seek_ = seek;
+  adopted_plot_stream_ = adopted_plot_stream;
   startStream(std::move(stream), dbc_file);
 }
 
@@ -365,7 +424,10 @@ void MainWindow::startStream(std::unique_ptr<AbstractStream> stream, const std::
   stream_connections_.push_back(can->error.connect([](const std::string &msg) {
     MessageBox::warning("Error", msg);
   }));
+  stream_connections_.push_back(can->eventsMerged.connect([this](const MessageEventsMap &) { applyPendingPlotSeek(); }));
   can->start();
+  if (plots_active_ && !can->liveStreaming()) can->pause(true);
+  applyPendingPlotSeek();
   updateWindowTitle();
 
   loadFile(dbc_file, SOURCE_ALL, [this]() {
@@ -401,6 +463,102 @@ void MainWindow::eventsMerged() {
       nextFrame([this, dbc_name = it->second]() { loadDBCFromOpendbc(dbc_name + ".dbc"); });
     }
   }
+}
+
+void MainWindow::applyPendingPlotSeek() {
+  if (active_plot_seek_ && !can->liveStreaming() && (can->beginMonoTime() > 0 || !active_plot_seek_->mono_time)) {
+    const auto seek = *std::exchange(active_plot_seek_, std::nullopt);
+    seekStream(can, seek.time, seek.mono_time, seek.paused);
+  }
+}
+
+PlotHostState MainWindow::exportPlotState(const std::string &layout) const {
+  PlotHostState state{.layout = layout};
+  if (const auto files = dbc()->nonEmptyDBCFiles(); !files.empty()) state.dbc = files.front()->filename;
+  if (!loading_route_.empty()) {
+    state.route_name = loading_route_;
+    state.data_dir = loading_data_dir_;
+    if (loading_seek_) {
+      state.time = loading_seek_->time;
+      state.mono_time = loading_seek_->mono_time;
+    }
+    return state;
+  }
+  if (const auto *rs = dynamic_cast<const ReplayStream *>(can); rs && rs->getReplay()) {
+    const Route &r = rs->getReplay()->route();
+    state.route_name = r.originalName().empty() ? r.name() : r.originalName();
+    state.data_dir = r.dir();
+    const double sec = rs->currentSec();
+    if (rs->beginMonoTime() > 0) {
+      state.time = sec;
+      state.mono_time = static_cast<double>(rs->beginMonoTime()) / 1.0e9 + sec;
+    } else {
+      state.time = std::max(0.0, sec - rs->minSeconds());
+    }
+    state.paused = rs->isPaused();
+  } else if (const auto *ds = dynamic_cast<const DeviceStream *>(can)) {
+    state.stream = true;
+    state.stream_address = isLocalAddr(ds->address()) ? "127.0.0.1" : ds->address();
+    state.adopted_plot_stream = adopted_plot_stream_;
+    if (!isLocalAddr(ds->address())) state.host_bridged_can_address = ds->address();
+  }
+  return state;
+}
+
+void MainWindow::syncFromPlots(const PlotHostState &plots) {
+  const std::string resolved_dbc = resolve_dbc_spec(plots.dbc);
+  auto sync_dbc = [&]() {
+    if (resolved_dbc.empty()) return;
+    const auto files = dbc()->nonEmptyDBCFiles();
+    const std::string cur_dbc = files.empty() ? std::string() : resolve_dbc_spec(files.front()->filename);
+    if (resolved_dbc != cur_dbc) loadFile(resolved_dbc);
+  };
+  if (plots.stream) {
+    auto *ds = dynamic_cast<DeviceStream *>(can);
+    if (ds && (isLocalAddr(ds->address()) || ds->address() == plots.stream_address)) {
+      sync_dbc();
+      return;
+    }
+    ++load_gen_;
+    loading_route_.clear();
+    loading_data_dir_.clear();
+    loading_seek_.reset();
+    openStreamInternal(std::make_unique<DeviceStream>(), resolved_dbc, std::nullopt, !isLocalAddr(plots.stream_address));
+    return;
+  }
+  std::string spec = util::strip(plots.route_name);
+  if (spec.empty()) {
+    sync_dbc();
+    return;
+  }
+  if (spec.size() >= 2 && spec[spec.size() - 2] == '/') {
+    const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(spec.back())));
+    if (c == 'a' || c == 'r' || c == 'q') spec.resize(spec.size() - 2);
+  }
+  const auto parsed = Route::parseRoute(spec);
+  std::error_code ec1, ec2;
+  const auto canon_plots_dir = plots.data_dir.empty() ? std::filesystem::path() : std::filesystem::weakly_canonical(plots.data_dir, ec1);
+  if (auto *rs = dynamic_cast<ReplayStream *>(can); rs && rs->getReplay()) {
+    const std::string &rdir = rs->getReplay()->route().dir();
+    const auto canon_rdir = rdir.empty() ? std::filesystem::path() : std::filesystem::weakly_canonical(rdir, ec2);
+    const auto &cur = rs->getReplay()->route().identifier();
+    if ((ec2 ? std::filesystem::path(rdir) : canon_rdir) == (ec1 ? std::filesystem::path(plots.data_dir) : canon_plots_dir) &&
+        !parsed.str.empty() && cur.str == parsed.str && cur.begin_segment == parsed.begin_segment && cur.end_segment == parsed.end_segment) {
+      seekStream(rs, plots.time, plots.mono_time, plots.paused);
+      sync_dbc();
+      return;
+    }
+  }
+  const uint32_t flags = last_replay_flags_;
+  const bool auto_src = last_auto_source_;
+  startup_loader_ = [spec, data_dir = plots.data_dir, flags, auto_src]() -> std::unique_ptr<AbstractStream> {
+    auto rs = std::make_unique<ReplayStream>();
+    Connection err = rs->error.connect([](const std::string &msg) {
+      utils::runOnMainThread([msg]() { MessageBox::warning("Error", msg); });
+    });
+    return rs->loadRoute(spec, data_dir, flags, auto_src) ? std::move(rs) : nullptr;
+  };
+  loadStartupStream(resolved_dbc, PendingPlotSeek{plots.time, plots.mono_time, plots.paused}, plots.route_name, plots.data_dir);
 }
 
 void MainWindow::saveFiles(bool as, std::function<void()> then) {
@@ -587,18 +745,20 @@ void MainWindow::close() {
 void MainWindow::finishClose() {
   // save states
   auto &state = inistate::main_window;
-  state.maximized = glfwGetWindowAttrib(window_, GLFW_MAXIMIZED);
-  if (full_screen_) {
+  if (!skip_save_geometry_) {
+    state.maximized = glfwGetWindowAttrib(window_, GLFW_MAXIMIZED);
+    if (full_screen_) {
 #ifndef __APPLE__
-    // macOS full screen is the native Cocoa toggle, keep the loaded geometry there
-    state.pos[0] = windowed_rect_[0]; state.pos[1] = windowed_rect_[1];
-    state.size[0] = windowed_rect_[2]; state.size[1] = windowed_rect_[3];
+      // macOS full screen is the native Cocoa toggle, keep the loaded geometry there
+      state.pos[0] = windowed_rect_[0]; state.pos[1] = windowed_rect_[1];
+      state.size[0] = windowed_rect_[2]; state.size[1] = windowed_rect_[3];
 #endif
-  } else if (!state.maximized) {
-    glfwGetWindowPos(window_, &state.pos[0], &state.pos[1]);
-    glfwGetWindowSize(window_, &state.size[0], &state.size[1]);
+    } else if (!state.maximized) {
+      glfwGetWindowPos(window_, &state.pos[0], &state.pos[1]);
+      glfwGetWindowSize(window_, &state.size[0], &state.size[1]);
+    }
+    state.has_geometry = state.size[0] > 0 && state.size[1] > 0;
   }
-  state.has_geometry = state.size[0] > 0 && state.size[1] > 0;
   state.messages_visible = messages_visible_;
   state.video_visible = video_visible_;
   state.charts_visible = charts_visible_;
@@ -638,7 +798,11 @@ void MainWindow::toggleFullScreen() {
     glfwGetWindowPos(window_, &windowed_rect_[0], &windowed_rect_[1]);
     glfwGetWindowSize(window_, &windowed_rect_[2], &windowed_rect_[3]);
     GLFWmonitor *monitor = glfwGetPrimaryMonitor();
-    const GLFWvidmode *mode = glfwGetVideoMode(monitor);
+    const GLFWvidmode *mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+    if (mode == nullptr) {
+      full_screen_ = false;
+      return;
+    }
     glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
   } else {
     glfwSetWindowMonitor(window_, nullptr, windowed_rect_[0], windowed_rect_[1], windowed_rect_[2], windowed_rect_[3], 0);

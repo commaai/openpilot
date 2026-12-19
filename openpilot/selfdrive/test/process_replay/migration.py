@@ -540,8 +540,20 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description="Migrate logs")
   parser.add_argument("input_path", help="Segment identifier or path to file")
   parser.add_argument("output_path", help="Path to output file")
+  parser.add_argument("--keep-llk", action="store_true", help="Keep liveLocationKalmanDEPRECATED messages for plotting")
   args = parser.parse_args()
 
-  mlr = migrate_all(LogReader(args.input_path))
+  lr = LogReader(args.input_path)
+  if args.keep_llk:
+    # deviceMotion replaces liveLocationKalmanDEPRECATED without its geodetic position fields.
+    messages = list(lr)
+    mlr = migrate_all(messages)
+    if not any(m.which() == "liveLocationKalmanDEPRECATED" for m in mlr):
+      llk = [m for m in messages if m.which() == "liveLocationKalmanDEPRECATED"]
+      if llk:
+        mlr.extend(llk)
+        mlr.sort(key=lambda m: m.logMonoTime)
+  else:
+    mlr = migrate_all(lr)
   print(f"Saving migrated log to {args.output_path}", file=sys.stderr)
   save_log(args.output_path , mlr)
