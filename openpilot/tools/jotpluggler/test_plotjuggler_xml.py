@@ -2,6 +2,7 @@ import json
 import math
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -10,8 +11,8 @@ from openpilot.tools.jotpluggler.plotjuggler_xml import LayoutImportError, conve
 
 
 JOTP_DIR = Path(__file__).parent
-PLOTJUGGLER_LAYOUTS = JOTP_DIR.parent / "plotjuggler" / "layouts"
-JOTP_LAYOUTS = JOTP_DIR / "layouts"
+PLOTJUGGLER_LAYOUTS = JOTP_DIR / "testdata" / "plotjuggler"
+JOTP_LAYOUTS = JOTP_DIR / "testdata" / "jotpluggler_reference"
 
 
 class _NumpyStub:
@@ -103,6 +104,30 @@ class TestPlotJugglerXmlImport(unittest.TestCase):
         for spec in actual_custom:
           compile(spec["globals_code"], "<imported globals>", "exec")
 
+  def test_sidecar_verification_rejects_modified_custom_python(self):
+    xml = """<root><tabbed_widget><Tab><Container><DockArea name="plot">
+      <plot><curve name="derived" color="#112233"/></plot>
+    </DockArea></Container></Tab></tabbed_widget><customMathEquations>
+      <snippet name="derived"><linked_source>/carState/vEgo</linked_source>
+        <function>return math.abs(value)</function>
+      </snippet>
+    </customMathEquations></root>"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+      xml_path = Path(temp_dir) / "custom.xml"
+      sidecar_path = Path(temp_dir) / "custom.json"
+      xml_path.write_text(xml, encoding="utf-8")
+      sidecar = convert_layout(xml)
+      sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+      command = [sys.executable, str(JOTP_DIR / "plotjuggler_xml.py"), "--verify-sidecar", str(xml_path), str(sidecar_path)]
+      result = subprocess.run(command, capture_output=True, text=True, check=False)
+      self.assertEqual(result.returncode, 0, result.stderr)
+
+      sidecar["tabs"][0]["root"]["curves"][0]["custom_python"]["function_code"] = "__import__('os').system('touch /tmp/nope')"
+      sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+      result = subprocess.run(command, capture_output=True, text=True, check=False)
+      self.assertEqual(result.returncode, 1)
+      self.assertIn("do not match", result.stderr)
+
   def test_cli_emits_jotpluggler_json(self):
     xml_path = PLOTJUGGLER_LAYOUTS / "tuning.xml"
     result = subprocess.run([sys.executable, str(JOTP_DIR / "plotjuggler_xml.py"), str(xml_path)], capture_output=True, text=True, check=True)
@@ -119,6 +144,8 @@ class TestPlotJugglerXmlImport(unittest.TestCase):
       convert_layout("<root><not_a_layout/></root>")
     with self.assertRaisesRegex(LayoutImportError, "Invalid PlotJuggler XML"):
       convert_layout("<root><tabbed_widget>")
+    with self.assertRaisesRegex(LayoutImportError, "exceeds"):
+      convert_layout(b" " * (8 * 1024 * 1024 + 1))
 
   def test_unsupported_script_is_skipped_without_execution(self):
     xml = """<root>

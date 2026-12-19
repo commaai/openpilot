@@ -1,6 +1,8 @@
 #include "tools/jotpluggler/thumbnail.h"
+#include "tools/jotpluggler/internal.h"
 
 #include "imgui_impl_opengl3_loader.h"
+#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -210,7 +212,7 @@ struct ThumbnailView::Impl {
   }
 
   void destroy_texture() {
-    if (texture != 0) {
+    if (texture != 0 && is_glfw_alive() && glDeleteTextures != nullptr && glfwGetCurrentContext() != nullptr) {
       glDeleteTextures(1, &texture);
     }
     texture = 0;

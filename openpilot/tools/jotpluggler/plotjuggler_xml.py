@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_XML_BYTES = 8 * 1024 * 1024
+MAX_JSON_SIDECAR_BYTES = 16 * 1024 * 1024
 MAX_XML_ELEMENTS = 20_000
 DEFAULT_COLOR = "#a0aab4"
 
@@ -593,6 +594,14 @@ def _tab_root(tab: ET.Element, equations: dict[str, dict[str, Any]], warnings: l
   return {"split": "vertical", "sizes": [1.0 / len(roots)] * len(roots), "children": roots}
 
 
+def _read_limited(path: Path, maximum: int, description: str) -> bytes:
+  with path.open("rb") as source:
+    data = source.read(maximum + 1)
+  if len(data) > maximum:
+    raise LayoutImportError(f"{description} exceeds the {maximum}-byte limit")
+  return data
+
+
 def _check_xml_size_and_structure(data: bytes) -> ET.Element:
   if len(data) > MAX_XML_BYTES:
     raise LayoutImportError(f"PlotJuggler XML exceeds the {MAX_XML_BYTES}-byte import limit")
@@ -655,14 +664,63 @@ def convert_layout(xml_text: str | bytes) -> dict[str, Any]:
   }
 
 
+def _custom_series_specs(layout: Any) -> list[tuple[Any, dict[str, Any]]]:
+  specs = []
+  if not isinstance(layout, dict) or not isinstance(layout.get("tabs"), list):
+    return specs
+
+  stack = [tab.get("root") for tab in layout["tabs"] if isinstance(tab, dict)]
+  while stack:
+    node = stack.pop()
+    if not isinstance(node, dict):
+      continue
+    if "split" in node:
+      children = node.get("children")
+      if isinstance(children, list):
+        stack.extend(children)
+      continue
+    curves = node.get("curves")
+    if not isinstance(curves, list):
+      continue
+    for curve in curves:
+      if not isinstance(curve, dict):
+        continue
+      spec = curve.get("custom_python")
+      if isinstance(spec, dict):
+        specs.append((curve.get("name", ""), spec))
+  return specs
+
+
+def verify_sidecar(xml_path: Path, sidecar_path: Path) -> bool:
+  """Check that sidecar custom Python is limited to formulas from the XML import."""
+  try:
+    imported = convert_layout(_read_limited(xml_path, MAX_XML_BYTES, "PlotJuggler XML"))
+    with sidecar_path.open("rb") as source:
+      sidecar_data = source.read(MAX_JSON_SIDECAR_BYTES + 1)
+    if len(sidecar_data) > MAX_JSON_SIDECAR_BYTES:
+      return False
+    sidecar = json.loads(sidecar_data.decode("utf-8"))
+  except (OSError, UnicodeError, json.JSONDecodeError, LayoutImportError, RecursionError):
+    return False
+  if not isinstance(sidecar, dict):
+    return False
+  expected = _custom_series_specs(imported)
+  return all(spec in expected for spec in _custom_series_specs(sidecar))
+
+
 def main(argv: list[str] | None = None) -> int:
   if argv is None:
     argv = sys.argv[1:]
+  if len(argv) == 3 and argv[0] == "--verify-sidecar":
+    if verify_sidecar(Path(argv[1]), Path(argv[2])):
+      return 0
+    print("Sidecar custom series do not match the validated PlotJuggler XML import", file=sys.stderr)
+    return 1
   if len(argv) != 1:
     print(f"Usage: {Path(sys.argv[0]).name} <plotjuggler-layout.xml>", file=sys.stderr)
     return 2
   try:
-    layout = convert_layout(Path(argv[0]).read_bytes())
+    layout = convert_layout(_read_limited(Path(argv[0]), MAX_XML_BYTES, "PlotJuggler XML"))
   except (OSError, LayoutImportError) as err:
     print(err, file=sys.stderr)
     return 2
