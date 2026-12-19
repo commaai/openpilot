@@ -70,6 +70,10 @@ class History:
     return older, valid
 
 
+SIDE_PAST = 10  # the older side strip, frames before the source frame (training: strips.PAST)
+SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by up to 3 frames, plus SIDE_PAST and a bridge
+
+
 class Context:
   """One instance per camera stream. Feed each consecutive Big inference exactly once.
 
@@ -95,6 +99,9 @@ class Context:
     self.lamp_distance = self.previous_speed = 0.
     self.source_frame = self.source_timestamp_ns = None
     self.last_inputs = None
+    # side view: the two strips of each recent frame by frame ID, and the tokens computed early for one source frame
+    self.strips = {}
+    self.side_tokens = None
 
   def _observe(self, v, k, left, right, lanes, poly):
     side = int(right) - int(left)
@@ -131,6 +138,20 @@ class Context:
     cells = cells_from_slots([self.frames[int(j)] for j in idx], delta)
     base = (x[:, MOTION], np.ones(4, bool), lamps, project(summary), visual, older, available)
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
+
+  def add_strips(self, frame_id, strips):
+    """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame)."""
+    self.strips[int(frame_id)] = strips
+    for old in [f for f in self.strips if f < int(frame_id) - SIDE_KEEP]:
+      del self.strips[old]
+
+  def side_pair(self, source_frame):
+    """[2 times (source frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the source strip is
+    missing. The older strip repeats the source one when it is missing (training does the same at a segment start)."""
+    now = self.strips.get(int(source_frame))
+    if now is None:
+      return None
+    return np.stack([now, self.strips.get(int(source_frame) - SIDE_PAST, now)])
 
   def discontinuous(self, frame_id, timestamp_ns):
     if type(frame_id) is bool or type(timestamp_ns) is bool or not isinstance(frame_id, (int, np.integer)) or not isinstance(timestamp_ns, (int, np.integer)):
