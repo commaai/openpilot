@@ -12,6 +12,7 @@ void print_usage(const char *argv0) {
       << "Usage: " << argv0 << " [--layout <layout>] [options] [route]\n"
       << "\n"
       << "Options:\n"
+      << "  --layout <layout>  JSON layout or PlotJuggler XML layout\n"
       << "  --demo\n"
       << "  --data-dir <dir>\n"
       << "  --stream\n"

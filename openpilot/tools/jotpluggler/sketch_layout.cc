@@ -26,6 +26,7 @@
 #include "json11/json11.hpp"
 #include "tools/replay/logreader.h"
 #include "tools/replay/py_tools.h"
+#include "tools/jotpluggler/util.h"
 
 namespace fs = std::filesystem;
 
@@ -881,13 +882,26 @@ WorkspaceTab parse_tab(const json11::Json &tab, const fs::path &layout_path) {
 }
 
 SketchLayout parse_layout(const fs::path &layout_path) {
-  const std::string text = util::read_file(layout_path.string());
-  if (text.empty()) throw std::runtime_error("Failed to read layout JSON: " + layout_path.string());
+  std::string text;
+  if (layout_path.extension() == ".xml") {
+    const fs::path importer = repo_root() / "openpilot/tools/jotpluggler/plotjuggler_xml.py";
+    const CommandResult conversion = run_process_capture_output({"python3", importer.string(), fs::absolute(layout_path).string()});
+    if (conversion.exit_code != 0) {
+      throw std::runtime_error("Failed to import PlotJuggler layout " + layout_path.string() + ":\n" + conversion.output);
+    }
+    text = conversion.output;
+  } else {
+    text = util::read_file(layout_path.string());
+  }
+  if (text.empty()) throw std::runtime_error("Failed to read layout: " + layout_path.string());
 
   std::string parse_error;
   const json11::Json root = json11::Json::parse(text, parse_error);
   if (!parse_error.empty() || !root.is_object()) {
     throw std::runtime_error("Failed to parse layout JSON: " + layout_path.string());
+  }
+  for (const json11::Json &warning : root["_import_warnings"].array_items()) {
+    if (warning.is_string()) std::cerr << "PlotJuggler import warning: " << warning.string_value() << "\n";
   }
   SketchLayout layout;
   for (const json11::Json &tab : root["tabs"].array_items()) {

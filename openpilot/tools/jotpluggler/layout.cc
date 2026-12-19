@@ -527,7 +527,8 @@ bool save_layout(AppSession *session, UiState *state, const std::string &layout_
     if (layout_path.empty()) throw std::runtime_error("Layout path is empty");
     session->layout.current_tab_index = state->active_tab_index;
     const fs::path previous_autosave = session->autosave_path;
-    const fs::path output = fs::absolute(fs::path(layout_path));
+    fs::path output = fs::absolute(fs::path(layout_path));
+    if (output.extension() == ".xml") output.replace_extension(".json");
     save_layout_json(session->layout, output);
     session->layout_path = output;
     session->autosave_path = autosave_path_for_layout(output);

@@ -85,8 +85,9 @@ fs::path resolve_layout_path(const std::string &layout_arg) {
   if (fs::exists(direct)) {
     if (direct.extension() == ".json") return fs::absolute(direct);
     const fs::path sibling_json = direct.parent_path() / (direct.stem().string() + ".json");
-    if (direct.extension() == ".xml" && fs::exists(sibling_json)) {
-      return fs::absolute(sibling_json);
+    if (direct.extension() == ".xml") {
+      if (fs::exists(sibling_json)) return fs::absolute(sibling_json);
+      return fs::absolute(direct);
     }
   }
   const fs::path candidate = layouts_dir() / (layout_name_from_arg(layout_arg) + ".json");
@@ -420,7 +421,11 @@ void sync_stream_buffers(UiState *state, const AppSession &session) {
 }
 
 fs::path default_layout_save_path(const AppSession &session) {
-  return session.layout_path.empty() ? layouts_dir() / "new-layout.json" : session.layout_path;
+  if (session.layout_path.empty()) return layouts_dir() / "new-layout.json";
+  if (session.layout_path.extension() == ".xml") {
+    return session.layout_path.parent_path() / (session.layout_path.stem().string() + ".json");
+  }
+  return session.layout_path;
 }
 
 void sync_layout_buffers(UiState *state, const AppSession &session) {
