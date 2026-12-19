@@ -6,6 +6,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from typing import Any
 
 from openpilot.tools.jotpluggler.plotjuggler_xml import LayoutImportError, convert_layout
 
@@ -32,7 +33,7 @@ class _NumpyStub:
 
 
 def _run_imported_custom_series(spec: dict, **vectors: list[float]):
-  env = {"np": _NumpyStub, **vectors}
+  env: dict[str, Any] = {"np": _NumpyStub, **vectors}
   if spec["globals_code"]:
     exec(spec["globals_code"], env, env)
   wrapper = "def __jotpluggler_eval__():\n" + textwrap.indent(spec["function_code"], "  ")
@@ -64,7 +65,7 @@ def _assert_layout_node_equal(test: unittest.TestCase, imported: dict, expected:
     for key in ("name", "color", "transform", "scale", "offset", "derivative_dt"):
       test.assertEqual(actual_curve.get(key), expected_curve.get(key))
     if "custom_python" in expected_curve:
-      test.assertIn("custom_python", actual_curve)
+      test.assertTrue("custom_python" in actual_curve)
       actual_spec = actual_curve["custom_python"]
       expected_spec = expected_curve["custom_python"]
       test.assertEqual(actual_spec["linked_source"], expected_spec["linked_source"])
@@ -126,7 +127,7 @@ class TestPlotJugglerXmlImport(unittest.TestCase):
       sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
       result = subprocess.run(command, capture_output=True, text=True, check=False)
       self.assertEqual(result.returncode, 1)
-      self.assertIn("do not match", result.stderr)
+      self.assertTrue("do not match" in result.stderr)
 
   def test_cli_emits_jotpluggler_json(self):
     xml_path = PLOTJUGGLER_LAYOUTS / "tuning.xml"
@@ -188,7 +189,7 @@ class TestPlotJugglerXmlImport(unittest.TestCase):
     compile(spec["globals_code"], "<globals>", "exec")
     wrapped_function = "def __jotpluggler_eval__():\n" + textwrap.indent(spec["function_code"], "  ")
     compile(wrapped_function, "<custom series>", "exec")
-    self.assertIn("np.abs(value)", spec["function_code"])
+    self.assertTrue("np.abs(value)" in spec["function_code"])
     self.assertEqual(_run_imported_custom_series(spec, time=[0.0, 1.0], value=[0.5, 2.0], v1=[10.0, 3.0]), [0.0, 5.0])
 
   def test_imported_haversine_equation_runs_as_per_sample_series(self):
