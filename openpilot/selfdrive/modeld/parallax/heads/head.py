@@ -1,4 +1,8 @@
-"""Parallax Personal v3.9.2: v3.9 plus recovery training. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives (2026-12-18 drives included), seed 43, 250 ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers (their own steering and pedals once openpilot was off, 3x weight beside as many of their slow turns, also in the fleet base step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
+"""Parallax Personal v3.9.2: v3.9 plus recovery training. Wide fleet 20h head plus a personal fine-tune on all of the
+driver's manual drives, seed 43, 250 ms wheel target, trained on the plan of the same frame as the car feeds it. It also
+trains on the seconds after the driver's takeovers (their own steering and pedals once openpilot was off): in the fleet
+base step and, with 3x weight beside as many of their slow turns, in the personal fine-tune. A plan branch trained on the
+head's detached last latent predicts the driver's path for the UI. Lane-change-only inputs, traffic-side input."""
 from functools import lru_cache
 import hashlib
 import io
