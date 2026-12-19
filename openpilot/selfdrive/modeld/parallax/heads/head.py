@@ -1,7 +1,4 @@
-"""Parallax Personal v3.9.1. The v3.9 recipe plus a side view: wide fleet 20h head and a personal fine-tune, seed 43, 250 ms
-wheel target, curvature output for low speed, lane-change-only inputs, traffic-side input. The side view is two 80x80 strips
-of the wide camera, 28 to 58 deg left and right, now and 0.5 s before, through a small conv encoder (heads/edge.py). A plan
-branch trained on the head's detached last latent predicts the driver's path for the UI."""
+"""Parallax Personal v3.9.2: v3.9 plus recovery training. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives (2026-12-18 drives included), seed 43, 250 ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers (their own steering and pedals once openpilot was off, 3x weight beside as many of their slow turns, also in the fleet base step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,11 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.selfdrive.modeld.parallax.heads.edge import Edge
-
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "3b5749abbc261f6c4240dce02804c03fde0710e36268796eed29ab7ecda4f2f9"
-SIGNATURE = "a7e80710754d1b3a9b53f183873a0b601b4b8de2bb671cf2ebb9ab863b0f5adb"
+SHA256 = "ad58ad2f8ab0e540047456778fecce3addbbae4e2c4bd89c592669383dc4416a"
+SIGNATURE = "9fee675bfd77053fe6273288ef95950a045006f67e6c3c022daa1a139b1aec89"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
@@ -85,8 +80,6 @@ class Head:
                    if k.endswith(".weight") and v.ndim == 3}
     self.has_plan = "plan_head.1" in self.linear
     self.plan = None
-    # side view: present when the head file carries edge_* weights (one seed)
-    self.edge = Edge({k: v[0] for k, v in p.items() if k.startswith("edge_")}) if "edge_out.weight" in p else None
 
   def _fc(self, name, x):
     w, b = self.linear[name]
@@ -120,7 +113,7 @@ class Head:
       result.append(fc("read."+i, motion + branch))
     return features, np.concatenate(result, axis=-1)
 
-  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side=None, side_tokens=None):
+  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history):
     fc = self._fc
     motion = self._recent("motion", x, valid, 3) + .18 * fc("summary.1", summary[None])
     signal = self._recent("signal", sig, valid, 2)
@@ -138,10 +131,6 @@ class Head:
     remote = fc("memoryout", _softmax(score)[..., :6] @ fc("memoryv", older))
 
     root = motion + .12 * image + .10 * remote
-    # side view: without strips (offline tools that only have Big's warped inputs) the term is left out
-    self.side_used = self.edge is not None and (side is not None or side_tokens is not None)
-    if self.side_used:
-      root = root + .12 * self.edge.term(ask[0, 0], side, side_tokens)
     features, out = self._decode(root, signal)
     spatial = cells.reshape(1024, 36)
     missing = ~history
@@ -158,14 +147,14 @@ class Head:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
     return out[:, 0]
 
-  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side=None, side_tokens=None):
+  def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °].
 
     Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
     0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
     self.plan = None
-    return self._raw(*values, side=side, side_tokens=side_tokens).mean(axis=0) * self.scale
+    return self._raw(*values).mean(axis=0) * self.scale
 
   def path(self, speed):
     """The last predict() call's plan of the driver's path, or None without plan weights.

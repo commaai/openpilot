@@ -90,12 +90,7 @@ class ParallaxRunner:
                                  prefix=prefix)
       if inputs is None:
         return None
-      # only tokens that prepare_side made for this source frame. Never encode here: modeld would be late
-      cached = self.context.side_tokens
-      if cached is not None and cached[0] == self.context.source_frame:
-        prediction = self.heads.predict(*inputs, side_tokens=cached[1])
-      else:
-        prediction = self.heads.predict(*inputs)
+      prediction = self.heads.predict(*inputs)
       if prediction.shape != (6,) or not np.isfinite(prediction).all():
         raise ValueError('Invalid prediction')
       # Preserve the simulator's direct policy. Do not blend a second plan or apply a steering smoother. The planner limits curve speed.
@@ -112,19 +107,6 @@ class ParallaxRunner:
     except Exception:
       self.reset()
       raise
-
-  def prepare_side(self, frame_id, strips, encode=True):
-    """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - 3,
-    the oldest of the 4 views), so the encoder runs while the GPU runs Big. Heads without a side view ignore this.
-    With encode off or after an error, the next step runs without the side term."""
-    if getattr(self.heads, 'edge', None) is None:
-      return
-    self.context.add_strips(frame_id, strips)
-    source = int(frame_id) - (self.context.views.maxlen - 1)
-    pair = self.context.side_pair(source)
-    self.context.side_tokens = None
-    if encode and pair is not None:
-      self.context.side_tokens = (source, self.heads.edge.tokens(pair))
 
   def step_output(self, frame_id, timestamp_ns, speed, curvature, left, right, output, *, prefix=False):
     """Accept one augmented Big row before parsing. An older 18,456-value Big row has no taps."""
