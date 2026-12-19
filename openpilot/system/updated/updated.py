@@ -369,6 +369,11 @@ class Updater:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
   def fetch_update(self) -> None:
+    # avoid the checkout, finalize copy, and git gc when check_for_update found nothing new
+    if self.branches and not self.update_available:
+      cloudlog.info("already up to date, skipping fetch")
+      return
+
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...", block=True)
