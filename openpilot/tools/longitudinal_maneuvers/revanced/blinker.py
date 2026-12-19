@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.desire_helper import LANE_CHANGE_SPEED_MIN
 from openpilot.selfdrive.modeld.constants import ModelConstants as MC
 from openpilot.tools.longitudinal_maneuvers.revanced.live import MAX_FRAME_GAP_NS
 
@@ -24,6 +24,7 @@ APPROACH_MIN_SIGNAL = round(.8 / DT_MDL)
 APPROACH_MAX_SPEED = 8.  # m/s
 APPROACH_SUPPORT = .75
 OPPOSITE_SUPPORT = .05
+TURN_SPEED_MAX = 20 * CV.MPH_TO_MS  # a blinker never selects a turn above this speed
 WEIGHTS = Path(__file__).with_name('blinker.npz')
 
 
@@ -77,7 +78,7 @@ class BlinkerTiming:
     logits = self.weights[:, :-1] @ features + self.weights[:, -1]
     turn, keep = 1. / (1. + np.exp(-np.clip(logits, -40., 40.)))
     # Positive windows are oversampled in training. These scores are not probabilities.
-    if turn >= .75 and turn > keep + .05 and self.speed[-1] <= LANE_CHANGE_SPEED_MIN:
+    if turn >= .75 and turn > keep + .05 and self.speed[-1] <= TURN_SPEED_MAX:
       # Don't spend the single pulse while still slowing into a stop.
       if speed[-5:].mean() < speed[-15:-10].mean() - .1:
         return Desire.none
@@ -110,7 +111,7 @@ class BlinkerTiming:
       return Desire.none
     if change <= -.15 and current_speed + 5. * change <= 1.5:
       return Desire.none
-    if speed[-1] > LANE_CHANGE_SPEED_MIN and change >= -.2:
+    if speed[-1] > TURN_SPEED_MAX and change >= -.2:
       return Desire.none
 
     # Path-trained turn score competes with the keep score, but never issues a keep.
@@ -141,7 +142,7 @@ class BlinkerTiming:
       self.held += 1
 
     # Never reinterpret a lane-change nudge as a request to turn at the next junction.
-    if desire != Desire.none or (side in (1, 2) and car.steeringPressed and car.vEgo >= LANE_CHANGE_SPEED_MIN):
+    if desire != Desire.none or (side in (1, 2) and car.steeringPressed and car.vEgo >= TURN_SPEED_MAX):
       self.cooldown = PULSE_MEMORY
     if not active or not car.canValid or not continuous or not isfinite(car.vEgo) or desire != Desire.none:
       self.fired = True
@@ -157,7 +158,7 @@ class BlinkerTiming:
       candidate = self.candidate(side, speed, features)
       if candidate == Desire.none and self.approach_weights is not None:
         candidate = self.approach(side, car.vEgo, speed, predictions, features)
-    if candidate in (Desire.turnLeft, Desire.turnRight) and car.vEgo > LANE_CHANGE_SPEED_MIN:
+    if candidate in (Desire.turnLeft, Desire.turnRight) and car.vEgo > TURN_SPEED_MAX:
       candidate = Desire.none
     self.count = self.count + 1 if candidate == self.pending else 1
     self.pending = candidate

@@ -1,11 +1,11 @@
 from openpilot.cereal import log
-from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 
-LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
+# the lowest speed of the lane changes in the training labels (6.7 mph)
+LANE_CHANGE_SPEED_MIN = 3.0  # m/s
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 

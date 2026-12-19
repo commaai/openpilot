@@ -25,9 +25,13 @@ class PoseBank:
   (old forward, old right, old yaw, elapsed seconds) relative to this source.
   A masked id points back to the current row. Always use the mask.
   """
-  def __init__(self, max_age=MAX_AGE, max_gap=MAX_GAP):
+  def __init__(self, max_age=MAX_AGE, max_gap=MAX_GAP, stride=1, reuse=False):
     self.max_age = max_age
     self.max_gap = max_gap
+    # slots use only frames a multiple of stride back from the source. Stride 4 = the 5 Hz frames that training has
+    self.stride = stride
+    # reuse: each slot takes its own frame, also when another slot already took it
+    self.reuse = reuse
     self.reset()
 
   def reset(self):
@@ -94,9 +98,10 @@ class PoseBank:
     used = {self.rows[-1]}
 
     def add(slot, values, threshold, tolerance):
-      pos = bisect_right(values, threshold)-1
-      # The next older unique observation is legal only inside the tolerance.
-      while pos >= 0 and self.rows[pos] in used:
+      # small margin: (i + 3) / 20 rounding must not push an exact step one frame further back
+      pos = bisect_right(values, threshold + 1.e-6)-1
+      # The next older usable observation is legal only inside the tolerance.
+      while pos >= 0 and ((not self.reuse and self.rows[pos] in used) or (self.rows[-1] - self.rows[pos]) % self.stride):
         pos -= 1
       if pos < 0 or threshold-values[pos] > tolerance or t-self.times[pos] > self.max_age:
         return

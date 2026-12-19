@@ -18,6 +18,10 @@ SLOTS_S = np.array([3., 8., 20.])
 SLOTS_M = np.array([15., 40., 80.])
 TTL = 300.
 RATE = 20
+# history slots: only frames 4k back from the source frame, and a frame may serve several slots (training holds 5 Hz frames)
+SLOT_STRIDE = 4
+SLOT_REUSE = True
+MEMORY_PHASE = 2
 
 
 @lru_cache(maxsize=1)
@@ -41,11 +45,12 @@ class History:
     self.distance = 0.
     self.tick = -1
 
-  def update(self, speed, summary):
+  def update(self, speed, summary, frame_id):
     self.tick += 1
     self.now = self.tick / RATE
     self.station = self.distance
-    if self.tick % 4 == 0:
+    # keep every 4th camera frame by frame ID, as the training taps (5 Hz), also after a restart
+    if frame_id % 4 == MEMORY_PHASE:
       self.rows.append((self.now, self.station, self.tick + 1 >= 136, project(summary)))
     while self.rows and self.now - self.rows[0][0] > 20.215 and (
         self.now - self.rows[0][0] > TTL or self.station - self.rows[0][1] > 88.):
@@ -86,7 +91,7 @@ class Context:
   def reset(self):
     self.last_frame_id = self.timestamp_ns = None
     self.history = History()
-    self.snap = PoseBank(max_age=TTL)
+    self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
     self.frames = {}
     self.views = deque(maxlen=4)
     self.motion = deque(maxlen=27)
@@ -185,7 +190,7 @@ class Context:
 
   def _advance(self, frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix):
     self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
-    self.history.update(v, summary)
+    self.history.update(v, summary, frame_id)
     i = self.history.tick
     item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + 3) / RATE)
     # store each frame's frame-only cell data once, instead of rebuilding it for every history slot each step

@@ -28,7 +28,7 @@ def test_history_context_unchanged(monkeypatch):
   # drive, stop for longer than the time-to-live, crawl, drive again
   speeds = np.r_[np.full(1200, 12.), np.full(7000, 0.), np.full(600, .4), rng.uniform(0., 25., 2000)]
   for i, speed in enumerate(speeds):
-    history.update(speed, rng.normal(size=512))
+    history.update(speed, rng.normal(size=512), i)
     if i >= 30 and i % 7 == 0:
       older, valid = history.context()
       older_ref, valid_ref = context_copy_all(history)
