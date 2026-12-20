@@ -349,12 +349,13 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
     runner.last_distance_plan, runner.last_requests, runner.last_reverse = result.ui_distance_plan(), result.blinker, result.reverse
-    runner.last_scene = result.scene
+    runner.last_scene, runner.last_horn = result.scene, result.horn
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
     runner.last_action = runner.last_plan = runner.last_distance_plan = runner.last_requests = runner.last_reverse = runner.last_scene = None
+    runner.last_horn = None
   return runner.last_action is not None
 
 
@@ -370,15 +371,17 @@ def parallax_output(runner, model_v2, fallback):
       distance, dx, dy, dheading, dtime = runner.last_distance_plan.T.tolist()
       plan.update(distance=distance, distanceX=dx, distanceY=dy, distanceHeading=dheading, distanceTime=dtime)
     model_v2.parallaxPlan = plan
-  reverse = getattr(runner, 'last_reverse', None)
-  if runner.last_requests is not None or reverse is not None:
-    # selfdrived turns these into blinker / reverse request alerts
+  reverse, horn = getattr(runner, 'last_reverse', None), getattr(runner, 'last_horn', None)
+  if runner.last_requests is not None or reverse is not None or horn is not None:
+    # selfdrived turns the blinker / reverse probabilities into request alerts; the horn is for the UI only
     requests = {'t': list(BLINKER_T)}
     if runner.last_requests is not None:
       left, right = runner.last_requests.T.tolist()
       requests.update(leftBlinkerProbs=left, rightBlinkerProbs=right)
     if reverse is not None:
       requests['reverseProbs'] = reverse.tolist()
+    if horn is not None:
+      requests['hornProbs'] = horn.tolist()
     model_v2.modelRequests = requests
   scene = getattr(runner, 'last_scene', None)
   if scene is not None:

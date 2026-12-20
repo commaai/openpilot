@@ -106,6 +106,7 @@ class UIState:
     self.parallax_v4: bool = False  # the head the V4 switch selects for the next drive (settings)
     self.parallax_plan_view: PlanView = PlanView.TIME  # the plan view the driver picked in the settings
     self.parallax_scene: bool = True  # lane lines, road edges and leads from the Parallax head where it has them (settings)
+    self.parallax_horn: bool = False  # show the model's horn guess on the road view (settings)
     self.usb_connected: bool = False
     self.usb_connected_ts: float | None = None
     self.usb_disconnected_ts: float | None = None
@@ -277,6 +278,7 @@ class UIState:
     plan_view = self.params.get("ParallaxPlanView", return_default=True)
     self.parallax_plan_view = PlanView(plan_view) if plan_view in list(PlanView) else PlanView.TIME
     self.parallax_scene = self.params.get("ParallaxScene", return_default=True)
+    self.parallax_horn = self.params.get("ParallaxHorn", return_default=True)
     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
     now = time.monotonic()
     if cable_connected():

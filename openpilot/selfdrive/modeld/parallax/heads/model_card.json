@@ -1,15 +1,21 @@
 {
-  "name": "V4.1.2",
-  "id": "c73bd77221d7",
+  "name": "V4.1.3",
+  "id": "3aa00cb6b93d",
   "date": "2026-12-20",
-  "summary": "More takeovers and fixed training inputs. No new skill: expect V4.1.1's driving.",
+  "summary": "Side view now trained from the fleet stage. Adds this morning's first drive.",
   "sections": [
+    {
+      "title": "better",
+      "items": [
+        "Turn error a bit lower in tests"
+      ]
+    },
     {
       "title": "watch for",
       "items": [
+        "Does not stop for walkers in sim",
         "Waits long when cross cars come",
-        "Blinker lane moves rarely start",
-        "Too much wheel from a stop",
+        "Highway: speed sag, lane drift?",
         "Tell me: stops, gaps, lag alerts"
       ]
     }

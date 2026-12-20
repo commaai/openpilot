@@ -89,7 +89,7 @@ def toggle_checks():
 
     layout = ModelLayoutMici()
     layout.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
-    v4_row, plan_row, scene_row = layout._v4, layout._plan_view, layout._scene
+    v4_row, plan_row, scene_row, horn_row = layout._v4, layout._plan_view, layout._scene, layout._horn
 
     # offroad, the name of the last drive left over: V4 on makes the path row available at once, without modeld
     ui_state.started = False
@@ -131,6 +131,12 @@ def toggle_checks():
     assert params.get("ParallaxScene", return_default=True) == (not scene) == ui_state.parallax_scene
     tap(plan_row)
     assert params.get("ParallaxPlanView") == PlanView.TIME
+    # the horn guess is off by default and changes live, also engaged
+    assert not params.get("ParallaxHorn", return_default=True) and not horn_row._checked
+    tap(horn_row)
+    assert params.get("ParallaxHorn", return_default=True) and ui_state.parallax_horn
+    tap(horn_row)
+    assert not params.get("ParallaxHorn", return_default=True) and not ui_state.parallax_horn
     gui_app.close()
 
 

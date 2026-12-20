@@ -1,4 +1,4 @@
-"""modelV2.modelRequests: filled from the head's blinker output, held and cleared with the controls, empty without it."""
+"""modelV2.modelRequests: filled from the head's blinker, reverse and horn outputs, held and cleared with the controls, empty without them."""
 import dataclasses
 
 import numpy as np
@@ -56,3 +56,27 @@ def test_reverse_output(monkeypatch):
     np.testing.assert_allclose(m.modelRequests.t, BLINKER_T)
     np.testing.assert_allclose(m.modelRequests.reverseProbs, REVERSE, rtol=1e-6)
     assert len(m.modelRequests.leftBlinkerProbs) == 0
+
+
+HORN = np.linspace(0.01, 0.3, len(BLINKER_T)).astype(np.float32)
+
+
+def test_horn_output(monkeypatch):
+  step = ParallaxRunner.step
+
+  def step_with_horn(self, *args, **kwargs):
+    result = step(self, *args, **kwargs)
+    return None if result is None else dataclasses.replace(result, horn=HORN)
+
+  monkeypatch.setattr(ParallaxRunner, 'step', step_with_horn)
+  messages = [model.modelV2 for model, _ in simulated_messages()]
+  with_plan = [m for m in messages if len(m.parallaxPlan.x)]
+  assert len(with_plan) > 0
+  for m in messages:
+    # the horn comes with the head's plan, from the same forecast
+    assert (len(m.modelRequests.hornProbs) > 0) == (len(m.parallaxPlan.x) > 0)
+  for m in with_plan:
+    # a head with a horn output only: the horn, no blinker or reverse probabilities (no request alerts)
+    np.testing.assert_allclose(m.modelRequests.t, BLINKER_T)
+    np.testing.assert_allclose(m.modelRequests.hornProbs, HORN, rtol=1e-6)
+    assert len(m.modelRequests.leftBlinkerProbs) == 0 and len(m.modelRequests.reverseProbs) == 0

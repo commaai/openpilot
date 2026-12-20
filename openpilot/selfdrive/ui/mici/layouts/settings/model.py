@@ -120,6 +120,23 @@ class SceneToggle(BigToggle):
     ui_state.parallax_scene = self._checked
 
 
+class HornToggle(BigToggle):
+  """Param ParallaxHorn (off by default), read live by the road view: the model's guess that you honk soon, as a line on the road view.
+  It never honks."""
+  def __init__(self):
+    super().__init__("horn guess", "on the road view", initial_state=ui_state.params.get("ParallaxHorn", return_default=True),
+                     description="Shows how likely the model thinks you honk now, in 2 s and in 4 s.\n" +
+                                 "It never honks. Only models that have it show it.")
+
+  def refresh(self):
+    self.set_checked(ui_state.params.get("ParallaxHorn", return_default=True))
+
+  def _handle_mouse_release(self, mouse_pos):
+    super()._handle_mouse_release(mouse_pos)
+    ui_state.params.put_bool("ParallaxHorn", self._checked, block=True)
+    ui_state.parallax_horn = self._checked
+
+
 class ModelLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -132,6 +149,7 @@ class ModelLayoutMici(NavScroller):
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
     self._scene = SceneToggle()
+    self._horn = HornToggle()
     self._v4 = V4Toggle()
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
@@ -146,6 +164,7 @@ class ModelLayoutMici(NavScroller):
       self._plan_view,
       self._blinker_alerts,
       self._scene,
+      self._horn,
       self._v4,
       self._whats_new,
       self._model_name,
@@ -168,4 +187,5 @@ class ModelLayoutMici(NavScroller):
     ui_state.update_params()
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
     self._scene.refresh()
+    self._horn.refresh()
     self._v4.refresh()
