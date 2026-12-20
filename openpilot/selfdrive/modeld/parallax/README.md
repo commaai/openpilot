@@ -72,6 +72,11 @@ V4.1.2 trains on the same recipe with more of his takeovers, more of them with t
 moment in one fold, the side strips of the takeover rows at the camera's full brightness range as the car reads them, and the blinker
 held on where his early cancel would show the car a blinker it does not have.
 
+V4.2.0 trains the side view in the fleet stage too, adds his takeovers of the drives of 2026-12-20 (69 to 72), and adds a content
+read of the image cells (read_* weights): four saliency heads score every early and side cell from the cell itself and read them at
+a low temperature, and a per-channel max takes the strongest cell of the newest two slots (forward, left strip, right strip). The
+result is added to the root before the first decode. Its other inputs, outputs and settings are V4.1.2's.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.

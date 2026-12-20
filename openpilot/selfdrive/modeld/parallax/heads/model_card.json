@@ -1,16 +1,21 @@
 {
-  "name": "V4.1.2",
-  "id": "c73bd77221d7",
+  "name": "V4.2.0",
+  "id": "9a9f503c6e0e",
   "date": "2026-12-20",
-  "summary": "More takeovers and fixed training inputs. No new skill: expect V4.1.1's driving.",
+  "summary": "Reads its camera features better, and today's takeovers are in.",
   "sections": [
+    {
+      "title": "better",
+      "items": [
+        "Uses the side view at stops",
+        "Slows more near walkers in sim"
+      ]
+    },
     {
       "title": "watch for",
       "items": [
-        "Waits long when cross cars come",
-        "Blinker lane moves rarely start",
-        "Too much wheel from a stop",
-        "Tell me: stops, gaps, lag alerts"
+        "Still does not stop for walkers",
+        "Highway lane wander"
       ]
     }
   ]

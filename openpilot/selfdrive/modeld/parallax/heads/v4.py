@@ -1,4 +1,4 @@
-"""Parallax V4.1.2: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
+"""Parallax V4.2.0: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
 vision grid, the early cells of the history slots, its own motion, the lamps, and a summary and memory made from the mean of the
 vision grid (context/v4.py). Same outputs and plan format as heads.head.Head. The weights file holds the network, the plan head,
 the context statistics and the glimpse sizes, so a new file of the same kind replaces it without code changes; parallax_v4.json
@@ -23,7 +23,7 @@ import numpy as np
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
-from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, side_geometry
+from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, _unit, side_geometry
 
 # lane lines and road edges (lane_head): 4 lines x 5 points y, their log std, 2 edges x 5 y, their log std (standardised with lane_mean /
 # lane_std), then 4 line probability logits; points at LANE_X m ahead. leads (lead_head): 3 x (probability logit, then x / 50, y / 5,
@@ -37,12 +37,13 @@ LEAD_SCALE = np.array([50., 5., 10., 3.], np.float32)
 LAMP_NEVER = np.zeros(80, np.float32)
 LAMP_NEVER[[74, 77]], LAMP_NEVER[[75, 78]] = np.log1p(LAMP_CAP_S), np.log1p(LAMP_CAP_M)
 
-NAME = "V4.1.2"  # shown on the home screen
+NAME = "V4.2.0"  # shown on the home screen
 # shown in the model settings, a few plain lines written with the head
 DESCRIPTION = ("Does not use the big model's plan: it decides from the camera features, its memory and the blinker.\n" +
                "Does not read the car's own motion: it predicts it from the camera.\n" +
                "Reads the newest camera frame it has (1 frame old).\n" +
                "Reads the side of the wide camera.\n" +
+               "Picks out the strongest spots in the camera features, so one car or person is not averaged away.\n" +
                "Hears the microphone.\n" +
                "Remembers the last 6 s of the camera and the blinker.\n" +
                "Sees the blind-spot lights and remembers them as it does the blinker.\n" +
@@ -52,6 +53,7 @@ DESCRIPTION = ("Does not use the big model's plan: it decides from the camera fe
 WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
 MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
+READ_T = .25  # the content read's saliency temperature (training: fov/fixed/v4side_net.py READ_T)
 # motion-token columns V4 never reads: Big's plan (7-18, 27-38) and lane lines (3-6, 23-26)
 HIDDEN_COLUMNS = np.array(list(range(3, 19)) + list(range(23, 39)))
 
@@ -129,9 +131,49 @@ class V4Head(Head):
     # encoded in time) has its side cells masked, as in training, so without the wide camera the head runs without side cells.
     self.side = Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}) if "side_cell.weight" in p else None
     self.side_used = False
+    self._side_learned = {}   # id(tokens) -> (tokens, their learned side cells): see _slot_side_cells
     # microphone: present when the weights file carries audio.* weights; no audio (or every step masked) adds exactly 0
     self.has_audio = "audio.out.weight" in p
+    # content read: present when the weights file carries read_* weights. Saliency heads over all cells plus a per-channel max over the
+    # newest two slots, added to the root before the first decode
+    self.has_read = "read_score.weight" in p
     self.dcam = None
+
+  def content_read(self, cells, ok):
+    """cells [8, per, 36], ok [8, per] (True = the cell is read) -> the root term [n, 1, H]. Saliency: one linear score per cell and
+    head plus a slot / position term, softmax at READ_T over the cells; peak: the per-channel max over the cells of the newest two
+    slots (forward, left strip, right strip; a group without cells is 0)."""
+    per = cells.shape[1]
+    where = self.params["read_where"][:, :, :, :per]
+    heads = where.shape[1]
+    score = self._fc("read_score", cells.reshape(1, -1, 36)).reshape(self.n, 8, per, heads).transpose(0, 3, 1, 2)
+    score = (score + where) / np.float32(READ_T)
+    score[:, :, ~ok] = -np.inf
+    seen = (_softmax(score.reshape(self.n, heads, -1)) @ cells.reshape(-1, 36)).reshape(self.n, 1, heads * 36)
+    new = np.where(ok[:2, :, None], cells[:2], -np.inf)
+    half = SIDE_CELLS // 2
+    groups = [new[:, :128], new[:, 128:128 + half], new[:, 128 + half:]] if per > 128 else [new[:, :128]]
+    peak = np.concatenate([g.max(axis=(0, 1)) for g in groups])
+    peak = np.where(np.isfinite(peak), peak, np.float32(0.))
+    x = np.zeros((self.n, 1, heads * 36 + 3 * 36), np.float32)   # a group not present stays 0
+    x[..., :heads * 36] = seen
+    x[..., heads * 36:heads * 36 + len(peak)] = peak
+    return self._fc("read_out.2", self._norm("read_out.0", x))
+
+  def _slot_side_cells(self, side_tokens, delta):
+    """side_cells of the 8 slots' tokens (None = black strips). A frame's tokens stay the same while the frame moves through the
+    slots, so the projection of each is kept from the step that first read it: the same per-slot matmul, so the same result."""
+    kept, projected = {}, []
+    for t in side_tokens:
+      hit = self._side_learned.get(id(t))
+      if hit is None or hit[0] is not t:
+        x = np.zeros((SIDE_CELLS, 32), np.float32) if t is None else np.asarray(t, np.float32).reshape(SIDE_CELLS, -1)
+        hit = (t, self._fc("side_cell", x[None, None])[0, 0])
+      kept[id(t)] = hit   # the entry keeps t, so its id is not used again by another array while it is kept
+      projected.append(hit[1])
+    self._side_learned = kept
+    learned = np.stack(projected) + self.params["side_slot"][0, 0]   # the slot term after the projection, as in side_cells
+    return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def side_cells(self, tokens, delta):
     """tokens [8 slots, 50, C], delta [8, 4] -> [8, 50, 36] cells appended to the slots' Big cells."""
@@ -183,19 +225,21 @@ class V4Head(Head):
     root = motion + .12 * image + .10 * remote
     if self.has_audio and audio is not None and audio[1].any():
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
-    features, out = self._decode(root, signal)
     hidden = None
     have = np.array([t is not None for t in side_tokens]) if self.side is not None and side_tokens is not None else np.zeros(8, bool)
     # no slot with tokens: the head without side cells (exactly)
     self.side_used = bool(have.any())
     if self.side_used:
-      tokens = np.stack([np.zeros((SIDE_CELLS, 32), np.float32) if t is None else np.asarray(t, np.float32).reshape(SIDE_CELLS, -1) for t in side_tokens])
-      cells = np.concatenate((cells, self.side_cells(tokens, delta)), axis=1)
+      cells = np.concatenate((cells, self._slot_side_cells(side_tokens, delta)), axis=1)
       hidden = np.zeros((8, cells.shape[1]), bool)
       hidden[:, 128:] = ~have[:, None]
     per = cells.shape[1]
     spatial = cells.reshape(8 * per, 36)
     missing = ~history
+    if self.has_read:
+      read_ok = history[:, None] & (np.ones((8, per), bool) if hidden is None else ~hidden)
+      root = root + self.content_read(cells, read_ok)
+    features, out = self._decode(root, signal)
     for _ in range(2):
       query = _silu(fc("query.1", self._norm("query.0", features))) + fc("path", out)
       rays = fc("look", query).reshape(self.n, self.looks, 36)
@@ -207,16 +251,17 @@ class V4Head(Head):
       features, out = self._decode(root + .15 * fc("mix.1", view), signal)
     if not np.isfinite(out).all():
       raise ValueError("Nonfinite Parallax V4 forecast")
+    unit = _unit(features)   # the output heads normalise the same features: do it once
     if self.has_plan:
-      self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
+      self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features, unit))))[:, 0].mean(axis=0)
     if self.has_blinker:
-      logits = fc("blink_head.3", _silu(fc("blink_head.1", self._norm("blink_head.0", features))))[:, 0]
+      logits = fc("blink_head.3", _silu(fc("blink_head.1", self._norm("blink_head.0", features, unit))))[:, 0]
       self.blinker = (1. / (1. + np.exp(-logits))).mean(axis=0).reshape(len(BLINKER_HORIZONS), 2)
     if self.has_reverse:
-      logits = fc("reverse_head.3", _silu(fc("reverse_head.1", self._norm("reverse_head.0", features))))[:, 0]
+      logits = fc("reverse_head.3", _silu(fc("reverse_head.1", self._norm("reverse_head.0", features, unit))))[:, 0]
       self.reverse = (1. / (1. + np.exp(-logits))).mean(axis=0)
     if self.has_scene:   # lane lines, road edges and leads (UI only): raw outputs, decoded by scene()
-      self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features))))[:, 0].mean(axis=0)
+      self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features, unit))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
     return out[:, 0]
 
@@ -275,8 +320,9 @@ class V4Head(Head):
       lamp_history = np.asarray(lamp_history, dtype=np.float32)
       if not self.lamp_hist or lamp_history.shape != (self.lamp_hist,) or not np.isfinite(lamp_history).all():
         raise ValueError("Invalid Parallax V4 lamp history")
-    return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                     lamp_history=lamp_history).mean(axis=0) * self.scale
+    with np.errstate(over="ignore"):   # for _silu
+      return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
+                       lamp_history=lamp_history).mean(axis=0) * self.scale
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

@@ -47,9 +47,17 @@ def side_geometry(delta, bearing=SIDE_BEARING, row=SIDE_ROW):
   """delta [8 slots, 4] (old forward, old right, old yaw, age) -> [8, cells, 8], the main cells' motion columns without depth."""
   dx, dy, yaw, age = (delta[:, k:k + 1] for k in range(4))
   b = bearing[None] + yaw
-  ones = np.ones((1, len(bearing)))
-  return np.stack([dx / 40. * ones, dy / 15. * ones, np.broadcast_to(row, b.shape), np.sin(b) * 3.5, np.cos(b),
-                   np.log1p(np.maximum(age, 0.)) / 3. * ones, np.sin(yaw) * ones, (np.cos(yaw) - 1.) * ones], -1).astype(np.float32)
+  # each column is written into the float32 result (one rounding, as a stack and astype), without a float64 copy of all columns
+  out = np.empty((len(delta), len(bearing), 8), np.float32)
+  out[..., 0] = dx / 40.
+  out[..., 1] = dy / 15.
+  out[..., 2] = row
+  out[..., 3] = np.sin(b) * 3.5
+  out[..., 4] = np.cos(b)
+  out[..., 5] = np.log1p(np.maximum(age, 0.)) / 3.
+  out[..., 6] = np.sin(yaw)
+  out[..., 7] = np.cos(yaw) - 1.
+  return out
 
 
 def _frame_rays():
@@ -89,9 +97,19 @@ def _softmax(x):
   return y / y.sum(axis=-1, keepdims=True)
 
 
+def _unit(x):
+  """LayerNorm of the last axis without its weight and bias. np.add.reduce / n is what x.mean does inside, without its Python
+  wrapper (the same float32 result, about 20 us less per call)."""
+  n = x.shape[-1]
+  y = x - np.add.reduce(x, axis=-1, keepdims=True) / n
+  y /= np.sqrt(np.add.reduce(y * y, axis=-1, keepdims=True) / n + 1.e-5)
+  return y
+
+
 def _silu(x):
-  with np.errstate(over="ignore"):
-    return x / (1. + np.exp(-x))
+  """x / (1 + exp(-x)). exp can overflow to inf for a large negative x (the result is then -0): the callers set
+  np.errstate(over="ignore") once for the whole step, as one errstate per call costs more than the SiLU."""
+  return x / (1. + np.exp(-x))
 
 
 def _inputs(args):
@@ -152,9 +170,9 @@ class Head:
       y += b[:, None, :]
     return y
 
-  def _norm(self, name, x):
-    y = x - x.mean(-1, keepdims=True)
-    y /= np.sqrt((y * y).mean(-1, keepdims=True) + 1.e-5)
+  def _norm(self, name, x, unit=None):
+    """LayerNorm name of x. unit: _unit(x) when the caller has it already (several norms of the same x)."""
+    y = _unit(x) if unit is None else unit
     return y * self.params[name+".weight"][:, None, :] + self.params[name+".bias"][:, None, :]
 
   def _recent(self, prefix, x, valid, heads):
@@ -266,7 +284,8 @@ class Head:
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
         raise ValueError("Invalid Parallax audio input")
       audio = (mel, ok)
-    return self._raw(*values, audio=audio, side_tokens=side_tokens, delta=delta, dcam_tokens=dcam_tokens).mean(axis=0) * self.scale
+    with np.errstate(over="ignore"):   # for _silu
+      return self._raw(*values, audio=audio, side_tokens=side_tokens, delta=delta, dcam_tokens=dcam_tokens).mean(axis=0) * self.scale
 
   def path(self, speed):
     """The last predict() call's plan of the driver's path, or None without plan weights.
