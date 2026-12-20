@@ -49,8 +49,8 @@ The V4 head does not read Big's plan or lane lines. It reads Big's vision, the h
 (heads/v4.py, context/v4.py). Turn it on with `echo -n 1 > /data/params/d/ParallaxV4` and restart openpilot; `echo -n 0` turns it
 off. modeld reads the param once at start. If the param cannot be read or V4 does not load, modeld uses the current head. A new
 weights file of the same kind (heads/parallax_v4.npz with its SHA-256 in heads/parallax_v4.json) replaces the current one without code
-changes. The V4.0 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
-driving and on his takeovers whose V4 inputs match the car's (the recovery stage). The V4 plan for the UI is a 6 s time plan.
+changes. The V4.0.1 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
+driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). The V4 plan for the UI is a 6 s time plan.
 
 ## Quick start
 
