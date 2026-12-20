@@ -217,3 +217,49 @@ class TestDroppedFrame(unittest.TestCase):
     self.assertGreater(compared, 200)
     if full.past_count:
       self.assertGreater(masked, 0)
+
+
+class TestBlindSpotHistory(unittest.TestCase):
+  def test_blind_spot_columns_follow_the_blinker_layout(self):
+    """A head with 160 lamp-history columns reads the blinkers' 80, then the blind spots' 80 in the same layout (the same history
+    lists from the index module): a blind-spot sequence gives exactly the columns the same sequence gives as blinkers, and a signal
+    that never came on reads "never seen" (LAMP_NEVER)."""
+    tick = 50_000_000
+    lamp, spot = V4Context(max_bridge=2), V4Context(max_bridge=2)
+    for ctx in (lamp, spot):
+      ctx.lamp_hist, ctx.lamp_width = True, 160
+    compared = 0
+    for frame in range(400):
+      speed, curvature, _, _, *rest = camera_sample(frame)
+      on = (frame // 23 % 3 == 1, frame // 31 % 4 == 2)
+      lamp.blindspot = (False, False)
+      spot.blindspot = on
+      a = lamp.step(frame, frame * tick, speed, curvature, *on, *rest, None)
+      spot.step(frame, frame * tick, speed, curvature, False, False, *rest, None)
+      if a is None:
+        continue
+      self.assertEqual(lamp.lamp_inputs.shape, (160,))
+      np.testing.assert_array_equal(spot.lamp_inputs[80:], lamp.lamp_inputs[:80])
+      np.testing.assert_array_equal(spot.lamp_inputs[:80], lamp.lamp_inputs[80:])
+      np.testing.assert_array_equal(lamp.lamp_inputs[80:], v4.LAMP_NEVER)
+      compared += 1
+    self.assertGreater(compared, 300)
+
+
+class TestMotionMask(unittest.TestCase):
+  def test_masked_motion_columns_do_not_change_the_forecast(self):
+    """A head trained without its own motion (ctx.motion_mask: speed now only) gives the same forecast whatever the other motion
+    columns hold, and a change of the speed now still changes it."""
+    head = V4Head()
+    mask = np.zeros((4, 40), np.float32)
+    mask[0, 0] = 1.
+    head.motion_mask = mask
+    args = list(inputs(0))
+    base = head.predict(*args)
+    other = np.array(args[0], np.float32)
+    other[..., 1:] += 1.5
+    other[..., 1:, 0] -= 2.
+    np.testing.assert_array_equal(head.predict(other, *args[1:]), base)
+    faster = np.array(args[0], np.float32)
+    faster[..., 0, 0] += 1.
+    self.assertFalse(np.array_equal(head.predict(faster, *args[1:]), base))

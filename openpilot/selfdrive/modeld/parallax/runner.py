@@ -142,6 +142,10 @@ class ParallaxRunner:
       self.reset()
       raise
 
+  def set_blindspot(self, left, right):
+    """carState left / rightBlindspot of the next frame (heads with blind-spot history read it; others ignore it)"""
+    self.context.blindspot = (bool(left), bool(right))
+
   def begin(self, frame_id, timestamp_ns, speed, curvature, left, right, *, audio=None):
     """The forecast of this frame before its Big outputs exist (a context with EARLY: V4), for modeld to run during the Big
     wait; finish() or finish_missing() must follow after Big. Equal to step() on the same frames."""

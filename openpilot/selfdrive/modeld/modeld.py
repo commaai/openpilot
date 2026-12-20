@@ -308,6 +308,7 @@ def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid,
   if not (valid and math.isfinite(speed) and math.isfinite(curvature)):
     return False, None
   try:
+    runner.set_blindspot(car_state.leftBlindspot, car_state.rightBlindspot)
     return True, runner.begin(frame_id, timestamp_eof, speed, curvature, car_state.leftBlinker, car_state.rightBlinker, audio=audio)
   except Exception:
     runner.reset()
@@ -339,6 +340,7 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
   # a skipped frame: the context bridges short gaps and restarts after longer ones
   elif valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
     try:
+      runner.set_blindspot(car_state.leftBlindspot, car_state.rightBlindspot)
       result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
                                   car_state.leftBlinker, car_state.rightBlinker, row, audio=audio)
     except Exception:

@@ -50,6 +50,10 @@ class V4Context(runtime.Context):
     self.past_stride = int(w["ctx.past_stride"][0]) if "ctx.past_stride" in w else 1
     self.past_table = v4_module.PastTable(w) if self.past_count else None
     self.lamp_hist = "ctx.lamp_hist" in w
+    # history columns the head reads after the 5 lamp columns: 80 = the blinkers; 160 = the blinkers, then the blind-spot flags in
+    # the same layout (training: timing_grid sidehist.py)
+    self.lamp_width = int(w["signal.embed.weight"].shape[2]) - 5 if self.lamp_hist else 0
+    self.blindspot = (False, False)   # carState left / rightBlindspot of the newest frame (the runner sets it before each step)
     super().__init__(max_bridge=max_bridge)
     # the occupancy mass in the cells is normalised by the shared geometry table; V4 was trained with its own
     shared = head_module.weights()
@@ -66,13 +70,14 @@ class V4Context(runtime.Context):
     self.past = {}
     self.past_inputs = None
     self.lamp_inputs = None
-    # lamp history: one row per frame (frame id, time s, distance m, left, right) and per side the last on time / distance / duration
-    # a ring written twice (row i and i + N), so the last N rows are always one ordered view: no per-frame copy of the history
+    # lamp history: one row per frame (frame id, time s, distance m, left, right lamp, left, right blind spot) and per signal and
+    # side the last on time / distance / duration. A ring written twice (row i and i + N), so the last N rows are always one ordered
+    # view: no per-frame copy of the history
     self.lamp_size = LAMP_ROWS
-    self.lamp_buf = np.zeros((2 * self.lamp_size, 5), np.float64)
+    self.lamp_buf = np.zeros((2 * self.lamp_size, 7), np.float64)
     self.lamp_pos = -1
     self.lamp_count = 0
-    self.lamp_state = [[-np.inf, -np.inf, None, 0.], [-np.inf, -np.inf, None, 0.]]
+    self.lamp_state = [[-np.inf, -np.inf, None, 0.] for _ in range(4)]   # left lamp, right lamp, left blind spot, right blind spot
     self.lamp_t = self.lamp_m = 0.
 
   def _advance_post(self, i, frame_id, timestamp_ns, item, grid, summary, stage, real):
@@ -90,8 +95,9 @@ class V4Context(runtime.Context):
       # the car state of this frame (begin / step, and each skipped frame with the last inputs): one ring row per frame ID
       self.lamp_t += 1. / RATE
       self.lamp_m += max(0., float(v)) / RATE
-      for side, on in enumerate((left, right)):
-        st = self.lamp_state[side]
+      signals = (left, right, *self.blindspot)
+      for signal, on in enumerate(signals):
+        st = self.lamp_state[signal]
         if on:
           st[2] = self.lamp_t if st[2] is None else st[2]
           st[0], st[1], st[3] = self.lamp_t, self.lamp_m, self.lamp_t - st[2]
@@ -99,7 +105,7 @@ class V4Context(runtime.Context):
           st[2] = None
       self.lamp_pos = (self.lamp_pos + 1) % self.lamp_size
       self.lamp_count = min(self.lamp_count + 1, self.lamp_size)
-      row = (int(self.last_frame_id), self.lamp_t, self.lamp_m, float(bool(left)), float(bool(right)))
+      row = (int(self.last_frame_id), self.lamp_t, self.lamp_m, *(float(bool(on)) for on in signals))
       self.lamp_buf[self.lamp_pos] = row
       self.lamp_buf[self.lamp_pos + self.lamp_size] = row
     super()._observe(v, k, left, right, lanes, poly)
@@ -117,7 +123,13 @@ class V4Context(runtime.Context):
     return tok, stok, ok
 
   def _lamp_columns(self):
-    """the 80 lamp-history columns at the newest frame (training: v4lamphist.py)"""
+    """the lamp-history columns at the newest frame: the 80 blinker columns (training: v4lamphist.py), then with lamp_width 160 the
+    80 blind-spot columns in the same layout (training: timing_grid sidehist.py)"""
+    out = self._signal_columns(0)
+    return np.concatenate((out, self._signal_columns(1))) if self.lamp_width == 160 else out
+
+  def _signal_columns(self, signal):
+    """the 80 history columns of one signal pair (0 = blinkers, 1 = blind spots) at the newest frame"""
     end = self.lamp_pos + self.lamp_size + 1
     rows = self.lamp_buf[end - self.lamp_count:end]
     frames, t, m = rows[:, 0], rows[:, 1], rows[:, 2]
@@ -125,11 +137,12 @@ class V4Context(runtime.Context):
     now = len(rows) - 1
     # the lamps at frames 4k back (k = 0..31), then 160 and 400 frames back (index = the first held frame at or after each)
     j = np.clip(np.searchsorted(frames, frames[now] - LAMP_FRAMES_BACK), 0, now)
-    out[:68] = rows[j, 3:5].ravel()
+    cols = slice(3 + 2 * signal, 5 + 2 * signal)
+    out[:68] = rows[j, cols].ravel()
     j = np.clip(np.searchsorted(m, m[now] - LAMP_METRES_BACK), 0, now)   # 15, 40 and 80 m back (held rows only, as training)
-    out[68:74] = rows[j, 3:5].ravel()
+    out[68:74] = rows[j, cols].ravel()
     for side in range(2):
-      last_t, last_m, _, dur = self.lamp_state[side]
+      last_t, last_m, _, dur = self.lamp_state[2 * signal + side]
       out[74 + 3 * side] = np.log1p(min(t[now] - last_t, LAMP_CAP_S))
       out[75 + 3 * side] = np.log1p(min(m[now] - last_m, LAMP_CAP_M))
       out[76 + 3 * side] = np.log1p(dur)
