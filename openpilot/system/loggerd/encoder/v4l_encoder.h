@@ -31,11 +31,22 @@ public:
 
 private:
   int fd;
+  int wake_fd = -1;
+  bool is_venus = false;
+  bool venus_downscale_2x = false;
+  uint32_t mem_type_in = V4L2_MEMORY_USERPTR;
+  uint32_t mem_type_out = V4L2_MEMORY_USERPTR;
+  void *mmap_out[BUF_OUT_COUNT] = {};
+  size_t mmap_out_len[BUF_OUT_COUNT] = {};
+  VisionBuf downscale_in[BUF_IN_COUNT];
 
   bool is_open = false;
+  std::atomic<bool> closing{false};
   int segment_num = -1;
   int counter = 0;
+  int gop_size = 0;
   int current_bitrate = -1;
+  std::vector<capnp::byte> cached_header;
   SafeQueue<VisionIpcBufExtra> extras;
   PacketCallback packet_callback;
   InputDoneCallback input_done_callback;

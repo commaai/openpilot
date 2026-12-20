@@ -17,7 +17,17 @@ from openpilot.system.sensord.sensors.lsm6ds3_accel import LSM6DS3_Accel
 from openpilot.system.sensord.sensors.lsm6ds3_gyro import LSM6DS3_Gyro
 from openpilot.system.sensord.sensors.lsm6ds3_temp import LSM6DS3_Temp
 
-I2C_BUS_IMU = 1
+import glob
+
+def _detect_imu_i2c_bus() -> int:
+  for p in sorted(glob.glob("/sys/bus/platform/devices/890000.i2c/i2c-*")):
+    try:
+      return int(os.path.basename(p).removeprefix("i2c-"))
+    except ValueError:
+      continue
+  return 1
+
+I2C_BUS_IMU = _detect_imu_i2c_bus()
 
 def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   pm = messaging.PubMaster([service for sensor, service, interrupt in sensors if interrupt])
@@ -51,13 +61,17 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
     dat = os.read(fd, ctypes.sizeof(gpioevent_data)*16)
     evd = gpioevent_data.from_buffer_copy(dat)
 
-    cur_offset = time.time_ns() - time.monotonic_ns()
-    if abs(cur_offset - offset) > 10 * 1e6:  # ms
-      cloudlog.warning(f"time jumped: {cur_offset} {offset}")
-      offset = cur_offset
-      continue
-
-    ts = evd.timestamp - cur_offset
+    now_mono = time.monotonic_ns()
+    cur_offset = time.time_ns() - now_mono
+    if abs(evd.timestamp - now_mono) < abs((evd.timestamp - cur_offset) - now_mono):
+      # Mainline gpiolib timestamps use CLOCK_MONOTONIC directly.
+      ts = evd.timestamp
+    else:
+      if abs(cur_offset - offset) > 10 * 1e6:  # ms
+        cloudlog.warning(f"time jumped: {cur_offset} {offset}")
+        offset = cur_offset
+        continue
+      ts = evd.timestamp - cur_offset
     for sensor, service, interrupt in sensors:
       if interrupt:
         try:
