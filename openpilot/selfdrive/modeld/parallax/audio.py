@@ -184,7 +184,7 @@ def read(params, prefix, ask, mel, ok):
   key = z @ p['key.weight'].transpose(0, 2, 1)+p['key.bias'][:, None]               # [n, 16, 16]
   value = z @ p['value.weight'].transpose(0, 2, 1)+p['value.bias'][:, None]         # [n, 16, 24]
   score = np.zeros((len(z), 1, STEPS+1), np.float32)
-  score[..., :STEPS] = (ask @ key.swapaxes(-1, -2))/4.
+  score[..., :STEPS] = (ask @ key.swapaxes(-1, -2))/np.float32(key.shape[-1]**.5)   # the ask width: 16 (v3), 32 (V4)
   score[..., :STEPS][..., ~ok] = -np.inf
   e = np.exp(score-score.max(-1, keepdims=True))
   attn = (e/e.sum(-1, keepdims=True))[..., :STEPS]

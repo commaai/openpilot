@@ -12,7 +12,7 @@
 
 ## Changes in v3.10.3
 
-- Personal v3.10.3: microphone input. The head hears the last 1.6 s of `rawAudioData` as 16 steps of 100 ms (64 log-mel bands, mean and max) and reads them like its memory slots. Steps that overlap one of openpilot's own sounds are masked; no audio gives exactly the head without it. V4 does not use audio yet.
+- Personal v3.10.3: microphone input. The head hears the last 1.6 s of `rawAudioData` as 16 steps of 100 ms (64 log-mel bands, mean and max) and reads them like its memory slots. Steps that overlap one of openpilot's own sounds are masked; no audio gives exactly the head without it. V4 reads audio when its weights carry audio weights.
 
 ## Changes in v3.10.2
 
@@ -49,9 +49,12 @@ The V4 head does not read Big's plan or lane lines. It reads Big's vision, the h
 (heads/v4.py, context/v4.py). Turn it on with `echo -n 1 > /data/params/d/ParallaxV4` and restart openpilot; `echo -n 0` turns it
 off. modeld reads the param once at start. If the param cannot be read or V4 does not load, modeld uses the current head. A new
 weights file of the same kind (heads/parallax_v4.npz with its SHA-256 in heads/parallax_v4.json) replaces the current one without code
-changes. The V4.0.2 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
+changes. The V4.0.4 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
 driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). At a stop the curvature output is trained
-to his wheel's curvature 250 ms later. The V4 plan for the UI is a 6 s time plan.
+to his wheel's curvature 250 ms later. V4 also reads the side view: the same wide camera strips and tokens as v3.10.4 at its 8
+history slots, as extra look cells. A slot frame without tokens has its side cells masked, so without the wide camera V4 runs
+without side cells. V4.0.4 also hears the microphone the same way as v3.10.4. The V4 plan for the UI is a 6 s
+time plan.
 
 ## Quick start
 

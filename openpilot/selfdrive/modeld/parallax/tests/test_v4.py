@@ -13,6 +13,25 @@ from ..heads.v4 import V4Head, HIDDEN_COLUMNS
 from .test_head import fixture
 
 REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
+# the same network with seed-4242 strips at every history slot (weights with a side view; pack_ref_side.py)
+SIDE_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("side_reference")
+# the same network with seed-5 log-mel steps, every step on, no side view (weights with audio; pack_ref_side.py)
+AUDIO_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("audio_reference")
+
+
+def audio_input(seed=5):
+  return np.random.RandomState(seed).normal(-6., 2., size=(16, 128)).astype(np.float32), np.ones(16, bool)
+
+
+def strips(seed=4242):
+  return np.random.RandomState(seed).randint(0, 256, size=(8, 2, 2, 80, 80)).astype(np.uint8)
+
+
+def side_inputs(case):
+  base, raw, early, delta = fixture(case)
+  occ = np.stack([from_grid(grid) for grid in raw])
+  cells = make_cells(early, occ, delta)
+  return (*base[:-1], cells[0], base[-1]), delta
 
 def inputs(case):
   base, raw, early, delta = fixture(case)
@@ -50,6 +69,43 @@ class TestV4Head(unittest.TestCase):
     args[5][~args[6]] -= 5.
     args[7][~args[8]] += 5.
     np.testing.assert_array_equal(self.model.predict(*args), actual)
+
+  def test_side_view(self):
+    if self.model.side is None:
+      self.skipTest("weights without a side view")
+    s = strips()
+    tokens = [self.model.side.tokens(s[j]) for j in range(8)]
+    for case, expected in enumerate(SIDE_REFERENCE):
+      args, delta = side_inputs(case)
+      np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta), expected, atol=.0002, rtol=.0001)
+      # no tokens at any slot is the head without side cells (a car without the wide camera)
+      plain = self.model.predict(*args)
+      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=[None] * 8, delta=delta), plain)
+      np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
+      # a slot without tokens masks that slot's side cells only: its strips have no influence
+      j = int(np.flatnonzero(args[8])[0])   # a slot the history mask keeps
+      partial = list(tokens)
+      partial[j] = None
+      other = list(tokens)
+      other[j] = self.model.side.tokens(strips(7)[j])
+      self.assertFalse(np.array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
+                                      self.model.predict(*args, side_tokens=other, delta=delta)))
+      masked = list(other)
+      masked[j] = None
+      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
+                                    self.model.predict(*args, side_tokens=masked, delta=delta))
+
+  def test_audio(self):
+    if not self.model.has_audio:
+      self.skipTest("weights without audio")
+    mel, ok = audio_input()
+    for case, expected in enumerate(AUDIO_REFERENCE):
+      args = inputs(case)
+      np.testing.assert_allclose(self.model.predict(*args, audio=(mel, ok)), expected, atol=.0002, rtol=.0001)
+      # no audio, or every step masked, is exactly the head without the microphone
+      plain = self.model.predict(*args)
+      np.testing.assert_array_equal(self.model.predict(*args, audio=(mel, np.zeros(16, bool))), plain)
+      np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
 
   def test_plan(self):
     self.model.predict(*inputs(0))
