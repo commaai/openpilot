@@ -10,7 +10,7 @@ from ..heads.edge import LAYERS
 from ..heads.geometry import from_grid, make_cells
 from ..heads.head import Head
 from ..runner import ParallaxRunner
-from ..vision.side import FULL_RANGE, SIZE, SideStrips
+from ..vision.side import FULL_RANGE, HALF_RANGE, SIZE, SideStrips
 from ..vision.taps import WIDTH
 from .test_head import fixture
 
@@ -96,7 +96,7 @@ def test_strips_match_direct_sampling():
   cam = DEVICE_CAMERAS[('mici', 'os04c10')].wide_road
   side = SideStrips(cam.intrinsics)
   luma = np.random.default_rng(7).integers(0, 256, (cam.height, cam.width), dtype=np.uint8)
-  half = np.floor(FULL_RANGE[luma].reshape(cam.height // 2, 2, cam.width // 2, 2).astype(float).mean(axis=(1, 3)) + .5)
+  half = HALF_RANGE[luma.reshape(cam.height // 2, 2, cam.width // 2, 2).astype(int).sum(axis=(1, 3))].astype(float)
   padded = np.pad(half, 400)  # 0 outside the image
   for rpy in ([0., 0., 0.], [.01, .06, -.05], [0., -.09, .08]):
     side.calibrate(np.array(rpy))
@@ -107,6 +107,16 @@ def test_strips_match_direct_sampling():
     expected = (padded[y0, x0] * (1 - fx) * (1 - fy) + padded[y0, x0 + 1] * fx * (1 - fy) +
                 padded[y0 + 1, x0] * (1 - fx) * fy + padded[y0 + 1, x0 + 1] * fx * fy)
     np.testing.assert_array_equal(side.extract(luma), np.floor(expected + .5).reshape(2, SIZE, SIZE))
+
+
+def test_half_range_map():
+  # the halved pixel of a flat 2x2 block equals the full-range map of that value; a block inside the camera's limited range
+  # (16 to 235, where the map does not clip) is within 1 level of map-then-mean
+  rng = np.random.default_rng(1)
+  assert all(HALF_RANGE[4 * v] == FULL_RANGE[v] for v in range(256))
+  blocks = rng.integers(16, 236, (20000, 4))
+  exact = np.floor(FULL_RANGE[blocks].mean(axis=1) + .5)
+  assert np.abs(HALF_RANGE[blocks.sum(axis=1)] - exact).max() <= 1
 
 
 def test_full_range_map():
@@ -173,7 +183,8 @@ def test_modeld_side_failures(monkeypatch):
   for failure in (no_cut, slow):
     actual, runner = drive(failure)
     assert actual is not None, failure.__name__
-    # frame 59 would have encoded source frame 56: it has no tokens now
+    # frame 59 would have encoded source frame 56: it has no tokens now, and its slot reads frame 55's tokens (not black strips)
     assert 56 not in runner.context.side_tokens and 55 in runner.context.side_tokens, failure.__name__
+    assert runner.context.side_inputs[0][0] is runner.context.side_tokens[55], failure.__name__
   without, _ = drive(lambda *_: None)
   assert not np.array_equal(reference.prediction, without.prediction)

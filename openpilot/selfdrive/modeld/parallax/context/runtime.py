@@ -19,6 +19,7 @@ SLOTS_M = np.array([15., 40., 80.])
 TTL = 300.
 RATE = 20
 SIDE_PAST = 10  # the older side strip, frames before the slot frame (training: strips.PAST)
+SIDE_REUSE = 4  # frames: a slot frame without tokens reads the newest tokens up to 0.2 s older
 SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by 3 frames, plus SIDE_PAST and a bridge
 # history slots: only frames 4k back from the source frame, and a frame may serve several slots (training holds 5 Hz frames)
 SLOT_STRIDE = 4
@@ -146,7 +147,7 @@ class Context:
     older, available = self.history.context()
     cells = cells_from_slots([self.frames[int(j)] for j in idx], delta)
     # side view: the tokens of each slot's frame (None where that frame has none) and the slot poses, for heads with a side view
-    self.side_inputs = ([self.side_tokens.get(self.tick_frame.get(int(j), -1)) for j in idx], np.asarray(delta, np.float64))
+    self.side_inputs = ([self.slot_tokens(self.tick_frame.get(int(j), -1)) for j in idx], np.asarray(delta, np.float64))
     self.dcam_inputs = [self.dcam_tokens.get(self.tick_frame.get(int(j), -1)) for j in idx]
     base = (x[:, MOTION], np.ones(4, bool), lamps, project(summary), visual, older, available)
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
@@ -164,6 +165,14 @@ class Context:
     if now is None:
       return None
     return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
+
+  def slot_tokens(self, frame_id):
+    """The tokens of a slot's frame. A frame whose encode was skipped (late or failed) takes the tokens of the newest frame up to
+    SIDE_REUSE frames before it, so one late frame does not read as a dark side view; None (black strips) only without any."""
+    for f in range(int(frame_id), int(frame_id) - SIDE_REUSE - 1, -1):
+      if f in self.side_tokens:
+        return self.side_tokens[f]
+    return None
 
   def add_side_tokens(self, frame_id, tokens):
     """Keep the tokens of one frame for as long as its tick can be a history slot."""

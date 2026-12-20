@@ -213,7 +213,7 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
 SIDE_LOG_TIME = [-1e9]
-SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. Cutting the strips takes 1 to 4 ms and encoding them 4 to 7 ms
+SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. On a comma four the cut takes 2.1 ms and the encode 4.4 ms (p99)
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
 PARALLAX_SEEDS = (43,)
 

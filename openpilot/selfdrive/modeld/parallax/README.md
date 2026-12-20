@@ -4,9 +4,10 @@
 
 - Side view: the head reads two 80x80 strips of the wide camera, 28 to 58 deg left and right, at its 8 history slots (now,
   0.5, 1, 1.5, 3 s, 15, 40, 80 m back). modeld cuts the strips from the wide camera buffer and encodes them while the GPU runs
-  Big (5.9 ms on one core of a comma four, measured on the rack); the head reads 50 extra cells per slot (+0.4 ms). The cut
-  maps the camera's limited-range luma to full range, as the training video decode does. Without the wide camera the slots
-  read the tokens of black strips.
+  Big (6.4 ms p99 on one core of a comma four, measured on the rack: cut 2.1 ms, encode 4.4 ms); the head reads 50 extra cells
+  per slot (+0.4 ms). The cut maps the camera's limited-range luma to full range, as the training video decode does. Without
+  the wide camera the slots read the tokens of black strips; a frame whose encode was skipped takes the tokens of the newest
+  frame up to 0.2 s older.
 - Personal v3.10.4: the v3.10.3 recipe (all of the driver's rows, microphone input) trained together with the side view.
 
 ## Changes in v3.10.3

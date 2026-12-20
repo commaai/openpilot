@@ -17,6 +17,9 @@ FL = SIZE / 2 / np.tan(np.radians(FOV / 2))
 # training decodes the wide video with PyAV as 'gray', which maps the limited-range luma to full range: (Y - 16) * 255 / 219, rounded
 # and clipped. The camera buffer holds the raw Y, so the same map is applied here before the strips are cut.
 FULL_RANGE = np.clip(np.round((np.arange(256) - 16) * 255 / 219.), 0, 255).astype(np.uint8)
+# the same map on the sum of a 2x2 block (0 to 1020): it gives the halved pixel in one lookup on the quarter-size image. Training
+# rounds after each step (map, then INTER_AREA mean); inside the limited range (16 to 235) this differs from it by at most 1 grey level.
+HALF_RANGE = np.clip(np.round((np.arange(1021) / 4. - 16) * 255 / 219.), 0, 255).astype(np.uint8)
 PIXELS = np.stack([*np.mgrid[0:SIZE, 0:SIZE][::-1].reshape(2, -1), np.ones(SIZE * SIZE)])  # u, v, 1
 PIX_TO_RAY = np.array([[0., 0., 1.], [1 / FL, 0., -SIZE / 2 / FL], [0., 1 / FL, -CY / FL]])
 
@@ -80,10 +83,10 @@ class SideStrips:
       self._build(luma.shape)
     out = np.empty((2, SIZE * SIZE), np.uint8)
     for side, (rows, cols, corners) in enumerate(self.table):
-      # halve by 2x2 mean, rounded (cv2.resize INTER_AREA at exactly 2x)
-      box = FULL_RANGE[luma[rows, cols]]
+      # halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x) and map to full range in one lookup
+      box = luma[rows, cols]
       half = np.add(box[::2], box[1::2], dtype=np.uint16)
-      half = (half[:, ::2] + half[:, 1::2] + 2) >> 2
+      half = HALF_RANGE[half[:, ::2] + half[:, 1::2]]
       v = np.full(SIZE * SIZE, .5)
       for index, weight in corners:
         v += half.take(index) * weight
