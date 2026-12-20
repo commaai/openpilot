@@ -24,6 +24,7 @@ import pickle
 import threading
 import time
 import numpy as np
+from PIL import Image
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
@@ -51,6 +52,7 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -209,6 +211,8 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
+SIDE_LOG_TIME = [-1e9]
+SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. Cutting the strips takes 1 to 4 ms and encoding them 4 to 7 ms
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
 PARALLAX_SEEDS = (43,)
 
@@ -243,6 +247,41 @@ def replay_graph(chestnut: bool):
   except Exception:
     cloudlog.exception('Parallax v2 unavailable, using the stock Big model')
     return None
+
+
+def prepare_side(runner, strips, rpy, buf, frame_id):
+  """Cut the wide camera's side strips and encode them. After a failure or a slow cut, v3 runs this frame without them."""
+  start = time.monotonic()
+  try:
+    strips.calibrate(rpy)
+    luma = np.frombuffer(buf.data, dtype=np.uint8, count=buf.stride * buf.height).reshape(buf.height, buf.stride)
+    cut = strips.extract(luma[:, :buf.width])
+    runner.prepare_side(frame_id, cut, encode=time.monotonic() - start < SIDE_CUT_LIMIT)
+  except Exception:
+    # a traceback every frame slows modeld down, log at most every 10 s
+    if start - SIDE_LOG_TIME[0] > 10.:
+      SIDE_LOG_TIME[0] = start
+      cloudlog.exception('Parallax side strips failed')
+
+
+DRIVER_LOG_TIME = [-1e9]
+
+
+def prepare_driver(runner, client):
+  """Take the newest driver-camera frame (the head's whole-frame driver view), resize its luma to 160x96 as training, encode the
+  source frame's pair. Without a frame or after a failure, those slots have no driver cells."""
+  start = time.monotonic()
+  try:
+    buf = client.recv(0)
+    if buf is None:
+      return
+    luma = np.frombuffer(buf.data, dtype=np.uint8, count=buf.stride * buf.height).reshape(buf.height, buf.stride)[:, :buf.width]
+    frame = np.asarray(Image.fromarray(luma).resize((160, 96), Image.BOX))
+    runner.prepare_driver(client.frame_id, frame, encode=time.monotonic() - start < SIDE_CUT_LIMIT)
+  except Exception:
+    if start - DRIVER_LOG_TIME[0] > 10.:
+      DRIVER_LOG_TIME[0] = start
+      cloudlog.exception('Parallax driver frame failed')
 
 
 def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid, audio=None):
@@ -506,6 +545,8 @@ def main(demo=False):
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
   extrinsics_calibration_seen = False
+  side_strips = None  # side-view strips of the wide camera for a Parallax head with a side input
+  driver_client = None  # driver camera stream for a Parallax head with a driver view (connected on first use)
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
   meta_extra = FrameMeta()
@@ -592,6 +633,8 @@ def main(demo=False):
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
       extrinsics_calibration_seen = True
+      if has_wide_camera and side_strips is None:
+        side_strips = SideStrips(dc.wide_road.intrinsics)
 
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
@@ -639,7 +682,25 @@ def main(demo=False):
     try:
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
-      model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+      after = chestnut_state.send if send_chestnut else None
+      runner = model.parallax_runner
+      cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
+      if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
+        # cut and encode the side strips while the GPU runs Big
+        def after(send=after, runner=runner, strips=side_strips, rpy=device_from_calib_euler, buf=buf_extra, fid=meta_main.frame_id):
+          if send is not None:
+            send()
+          prepare_side(runner, strips, rpy, buf, fid)
+      if runner is not None and getattr(runner.heads, 'dcam', None) is not None:
+        if driver_client is None:
+          driver_client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_DRIVER, True)
+        if driver_client.is_connected() or driver_client.connect(False):
+          # the driver frame after the strips, still inside the GPU wait (8.4 ms measured on the rack)
+          def after(send=after, runner=runner, client=driver_client):
+            if send is not None:
+              send()
+            prepare_driver(runner, client)
+      model_output = model.run(bufs, transforms, inputs, after)
     except Exception:
       if not model.chestnut:
         raise

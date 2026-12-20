@@ -1,8 +1,12 @@
-"""Parallax Personal v3.10.3. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
+"""Parallax Personal v3.10.4. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
 ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers
 (his own steering and pedals once openpilot was off, 3x weight beside as many of his slow turns, also in the fleet base
 step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input,
-microphone input (the last 1.6 s as 16 log-mel steps; no audio gives the head without it)."""
+microphone input (the last 1.6 s as 16 log-mel steps; no audio gives the head without it).
+Side view: two 80x80 strips of the wide camera, 28 to 58 deg left and right (that frame and 10 frames before), encoded once
+per frame into 50 tokens and read at the head's 8 history slots as extra cells (heads/edge.py). Without the wide camera the
+slots read the tokens of black strips. A head file with dcam_* weights also reads the whole driver-camera frame the same way;
+slots without a driver frame have no driver cells."""
 from functools import lru_cache
 import hashlib
 import io
@@ -11,15 +15,46 @@ from pathlib import Path
 import numpy as np
 
 from ..audio import STEPS, read as audio_read
+from openpilot.selfdrive.modeld.parallax.heads.edge import Encoder, FrameEncoder
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "deb7a1c19f2f4977dcb9c089ee4d4897c69fdc28e13efb8877adbbdbe0ce7a07"
-SIGNATURE = "5a3ca5658d8b63b7f4c45af5afbbbb479cf01e05b555536f9f6d3835a3443226"
+SHA256 = "45b9986ce9d3df0a8e7a30869aa7e43d773edf1fc9d20ad4bc8162df7f0adbf2"
+SIGNATURE = "f9ec31b515fd0f1df24a03c8e7ce21a26b036ae682fe2b13288ad9d9f8501920"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
 SHAPES = ((4, 40), (4,), (4, 5), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
 PLAN_CHANNELS = ("x", "y", "speed", "accel", "heading")
+# side view (arm C): 50 tokens per history slot, 5 x 5 per side of the wide camera, 28 to 58 deg left and right
+SIDE_YAW, SIDE_FOV, SIDE_CELLS = 43., 30., 50
+_COLUMN = (np.arange(5) + .5) / 5 * SIDE_FOV - SIDE_FOV / 2
+# bearing (rad, + = right) and row of each token; the encoder mirrors the left strip, so its columns run outward on both sides
+SIDE_BEARING = np.radians(np.repeat(np.concatenate([-(SIDE_YAW + _COLUMN), SIDE_YAW + _COLUMN]).reshape(2, 1, 5), 5, 1).reshape(-1))
+SIDE_ROW = np.tile(np.repeat(np.arange(5), 5), 2) / 2. - 1.
+
+
+def side_geometry(delta, bearing=SIDE_BEARING, row=SIDE_ROW):
+  """delta [8 slots, 4] (old forward, old right, old yaw, age) -> [8, cells, 8], the main cells' motion columns without depth."""
+  dx, dy, yaw, age = (delta[:, k:k + 1] for k in range(4))
+  b = bearing[None] + yaw
+  ones = np.ones((1, len(bearing)))
+  return np.stack([dx / 40. * ones, dy / 15. * ones, np.broadcast_to(row, b.shape), np.sin(b) * 3.5, np.cos(b),
+                   np.log1p(np.maximum(age, 0.)) / 3. * ones, np.sin(yaw) * ones, (np.cos(yaw) - 1.) * ones], -1).astype(np.float32)
+
+
+def _frame_rays():
+  """bearing (rad, + = right) and elevation of each whole-driver-frame token (6 x 10 grid of the 1344x760 cabin camera: equidistant
+  fisheye, f 425 px, looking backward: camera x = -device y, camera y = device z, camera z = -device x), zero calibration."""
+  u, v = np.meshgrid((np.arange(10) + .5) / 10 * 1344., (np.arange(6) + .5) / 6 * 760.)
+  du, dv = u.ravel() - 672., v.ravel() - 380.
+  theta, phi = np.hypot(du, dv) / 425., np.arctan2(dv, du)
+  cam = np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)], -1)
+  dev = cam @ np.array([[0., -1., 0.], [0., 0., 1.], [-1., 0., 0.]])
+  return np.arctan2(dev[:, 1], dev[:, 0]), -np.arctan2(-dev[:, 2], np.hypot(dev[:, 0], dev[:, 1])) / .5
+
+
+FRAME_BEARING, FRAME_ROW = _frame_rays()
+FRAME_CELLS = 60
 
 
 @lru_cache(maxsize=1)
@@ -87,6 +122,13 @@ class Head:
     self.has_plan = "plan_head.1" in self.linear
     self.has_audio = "audio.out.weight" in p
     self.plan = None
+    # side view: present when the head file carries side_* weights (one seed)
+    self.side = Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}) if "side_cell.weight" in p else None
+    self.side_used = False
+    # tokens of black strips, made once here so a step never runs the encoder after the GPU wait
+    self._zero = np.repeat(self.side.tokens(np.zeros((2, 2, 80, 80), np.uint8))[None], 8, axis=0) if self.side is not None else None
+    # driver camera (whole frame): present when the head file carries dcam_* weights
+    self.dcam = FrameEncoder({k: v[0] for k, v in p.items() if k.startswith("dcam_enc.")}) if "dcam_cell.weight" in p else None
 
   def _fc(self, name, x):
     w, b = self.linear[name]
@@ -120,7 +162,12 @@ class Head:
       result.append(fc("read."+i, motion + branch))
     return features, np.concatenate(result, axis=-1)
 
-  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None):
+  def side_cells(self, tokens, delta):
+    """tokens [8 slots, 50, C] of the slot frames, delta [8, 4] -> [8, 50, 36] cells appended to the slots' Big cells."""
+    learned = self._fc("side_cell", np.asarray(tokens, np.float32)[None])[0] + self.params["side_slot"][0, 0]
+    return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
+
+  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None, side_tokens=None, delta=None, dcam_tokens=None):
     fc = self._fc
     motion = self._recent("motion", x, valid, 3) + .18 * fc("summary.1", summary[None])
     signal = self._recent("signal", sig, valid, 2)
@@ -142,13 +189,31 @@ class Head:
     if self.has_audio and audio is not None and audio[1].any():
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
     features, out = self._decode(root, signal)
-    spatial = cells.reshape(1024, 36)
+    self.side_used = self.side is not None
+    if self.side_used:
+      # without the tokens (no wide camera, or offline tools with Big's inputs only) the side cells come from black strips
+      tokens = self.zero_tokens() if side_tokens is None else side_tokens
+      cells = np.concatenate((cells, self.side_cells(tokens, delta)), axis=1)
+    hidden = None
+    if self.dcam is not None:
+      # driver-frame cells of the slots whose frame has tokens; the others are masked (no driver frame, as training)
+      view = np.array([t is not None for t in dcam_tokens]) if dcam_tokens is not None else np.zeros(8, bool)
+      tokens = np.stack([np.zeros((FRAME_CELLS, 32), np.float32) if t is None else np.asarray(t, np.float32) for t in (dcam_tokens or [None] * 8)])
+      learned = self._fc("dcam_cell", tokens[None])[0] + self.params["dcam_slot"][0, 0]
+      per0 = cells.shape[1]
+      cells = np.concatenate((cells, np.concatenate((learned, side_geometry(delta, FRAME_BEARING, FRAME_ROW)), axis=-1)), axis=1)
+      hidden = np.zeros((8, cells.shape[1]), bool)
+      hidden[:, per0:] = ~view[:, None]
+    per = cells.shape[1]
+    spatial = cells.reshape(8 * per, 36)
     missing = ~history
     for _ in range(2):
       query = _silu(fc("query.1", self._norm("query.0", features))) + fc("path", out)
       rays = fc("look", query).reshape(self.n, 2, 36)
       scores = (rays @ spatial.T) / 6.
-      scores.reshape(self.n, 2, 8, 128)[:, :, missing, :] = -np.inf
+      scores.reshape(self.n, 2, 8, per)[:, :, missing, :] = -np.inf
+      if hidden is not None:
+        scores.reshape(self.n, 2, 8, per)[:, :, hidden] = -np.inf
       view = (_softmax(scores) @ spatial).reshape(self.n, 1, 72)
       features, out = self._decode(root + .15 * fc("mix.1", view), signal)
     if not np.isfinite(out).all():
@@ -157,19 +222,30 @@ class Head:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
     return out[:, 0]
 
-  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None):
+  def zero_tokens(self):
+    """tokens of black strips for all 8 slots (as training, where a slot frame has no strips)."""
+    return self._zero
+
+  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None, side_tokens=None, delta=None, dcam_tokens=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °].
 
     Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
     0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
+    if self.side is not None:
+      # slot poses for the side cells' geometry; offline tools without them get zero poses (the cells still read)
+      delta = np.zeros((8, 4)) if delta is None else np.asarray(delta, np.float64).reshape(8, 4)
+      if side_tokens is not None:
+        # one entry per slot; a slot frame without tokens (no strips, or not encoded in time) reads black strips, as training
+        zero = self.zero_tokens()
+        side_tokens = np.stack([zero[j] if t is None else np.asarray(t, np.float32).reshape(SIDE_CELLS, -1) for j, t in enumerate(side_tokens)])
     self.plan = None
     if audio is not None:
       mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
         raise ValueError("Invalid Parallax audio input")
       audio = (mel, ok)
-    return self._raw(*values, audio=audio).mean(axis=0) * self.scale
+    return self._raw(*values, audio=audio, side_tokens=side_tokens, delta=delta, dcam_tokens=dcam_tokens).mean(axis=0) * self.scale
 
   def path(self, speed):
     """The last predict() call's plan of the driver's path, or None without plan weights.

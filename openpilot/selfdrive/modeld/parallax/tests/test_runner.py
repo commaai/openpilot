@@ -101,7 +101,7 @@ class TestRunner(unittest.TestCase):
     lanes, path = decode_plan(row)
     runner = ParallaxRunner()
     # Inject a known head output after all temporal features become eligible.
-    runner.heads.predict = lambda *_: np.array([3., 10., 0., 0., 0., 0.], np.float32)
+    runner.heads.predict = lambda *_, **__: np.array([3., 10., 0., 0., 0., 0.], np.float32)
 
     def step(frame, speed):
       return runner.step(frame, frame * TICK_NS, speed, .0, False, False, lanes, path, np.zeros((32, 512)),
@@ -113,11 +113,11 @@ class TestRunner(unittest.TestCase):
     self.assertEqual(command.acceleration, 2.)
     self.assertFalse(command.should_stop)
     # no curve speed limit: the head's acceleration goes out as is, also in a turn
-    runner.heads.predict = lambda *_: np.array([1.5, 40., 0., 0., 0., 0.], np.float32)
+    runner.heads.predict = lambda *_, **__: np.array([1.5, 40., 0., 0., 0., 0.], np.float32)
     command = step(31, 10.)
     self.assertAlmostEqual(command.curvature, np.deg2rad(40.) / 10.)
     self.assertEqual(command.acceleration, 1.5)
-    runner.heads.predict = lambda *_: np.array([-4., 0., 0., 0., 0., 0.], np.float32)
+    runner.heads.predict = lambda *_, **__: np.array([-4., 0., 0., 0., 0., 0.], np.float32)
     command = step(32, .299)
     self.assertTrue(command.should_stop)
     self.assertEqual(command.acceleration, -3.5)
@@ -128,7 +128,7 @@ def test_curvature_output_blend():
   lanes, path = decode_plan(row)
   runner = ParallaxRunner()
   # yaw 20 deg/s, curvature output 2 x 3 deg/m: two different curvatures, so the blend is visible
-  runner.heads.predict = lambda *_: np.array([0., 20., 6., 0., 0., 0.], np.float32)
+  runner.heads.predict = lambda *_, **__: np.array([0., 20., 6., 0., 0., 0.], np.float32)
   from_curvature = np.deg2rad(3.)
 
   def curvature(frame, speed):

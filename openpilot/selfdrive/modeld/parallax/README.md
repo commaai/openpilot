@@ -1,4 +1,13 @@
-# Parallax Personal v3.10.3
+# Parallax Personal v3.10.4
+
+## Changes in v3.10.4
+
+- Side view: the head reads two 80x80 strips of the wide camera, 28 to 58 deg left and right, at its 8 history slots (now,
+  0.5, 1, 1.5, 3 s, 15, 40, 80 m back). modeld cuts the strips from the wide camera buffer and encodes them while the GPU runs
+  Big (5.9 ms on one core of a comma four, measured on the rack); the head reads 50 extra cells per slot (+0.4 ms). The cut
+  maps the camera's limited-range luma to full range, as the training video decode does. Without the wide camera the slots
+  read the tokens of black strips.
+- Personal v3.10.4: the v3.10.3 recipe (all of the driver's rows, microphone input) trained together with the side view.
 
 ## Changes in v3.10.3
 
@@ -9,7 +18,6 @@
 - Personal v3.10.2: trained on all of the driver's rows (the rows held out for validation are now in the weights).
 
 ## Changes in v3.10.1
-
 - Personal v3.10.1: trained with one more daylight drive.
 
 ## Changes in v3.10
@@ -32,7 +40,7 @@ python -m pytest -q openpilot/selfdrive/modeld/parallax/tests/test_modeld.py
 
 The fast test uses generated Big output rows. It exercises the actual modeld parser, message builders and action selection and checks that both controls replace the fallback only after warm-up. It requires no recorded route, network model file, physical camera or vehicle.
 
-With Chestnut, modeld drives with Parallax Personal v3.10.3 by default. It loads `models/big_driving_parallax_tinygrad.pkl` (set `PARALLAX_V3_MODEL` to use another path) in place of the stock Big graph. The compiled graph must match SHA-256 `878e30aee913f0a35290feb86d0073cb3fd31aee6df7f92b7d68837baeec82cb`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available. Missing or incompatible artifacts load the stock Big model and the old action path. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up, and the old action is used until it ends.
+With Chestnut, modeld drives with Parallax Personal v3.10.4 by default. It loads `models/big_driving_parallax_tinygrad.pkl` (set `PARALLAX_V3_MODEL` to use another path) in place of the stock Big graph. The compiled graph must match SHA-256 `878e30aee913f0a35290feb86d0073cb3fd31aee6df7f92b7d68837baeec82cb`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available. Missing or incompatible artifacts load the stock Big model and the old action path. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up, and the old action is used until it ends.
 
 ## V4 head (switch, off by default)
 
@@ -103,7 +111,7 @@ Blinker switches feed causal signal history. Big receives the actual one-frame r
 ## Stream contract
 
 - Instantiate `CameraRunner` from `pipeline` with a `vision.replay.Replay` instance for packed images. Call `reset()` at boundaries. Duplicate, decreasing or malformed samples clear both states and raise an error. A positive frame gap or an interval outside 35–65 ms clears both before that frame. For precomputed rows, the producer must reset the recurrent network at those same boundaries.
-- `ParallaxRunner.step_output` takes frame ID, timestamp, measured speed and curvature, the two current lamp states and the augmented row. Its plan and lane metadata are current. Visual features and the transformer summary are delayed by three exposures, nominally 150 ms. The packaged weights are Personal v3.10.3, seed 43, without averaging.
+- `ParallaxRunner.step_output` takes frame ID, timestamp, measured speed and curvature, the two current lamp states and the augmented row. Its plan and lane metadata are current. Visual features and the transformer summary are delayed by three exposures, nominally 150 ms. The packaged weights are Personal v3.10.4, seed 43, without averaging.
 - The six outputs are mean acceleration and yaw rate in degrees/s over 0.5 s, curvature as 2 x degrees/m, then rightward displacement, speed change and heading change in degrees over 2 s. The acceleration request is the acceleration output clipped to −3.5 through +2 m/s². The longitudinal planner applies the curve-speed limiter once, the same as for the stock model. The curvature request is yaw rate in radians/s divided by speed with a 1 m/s floor above 5 m/s, the curvature output below 3 m/s (also at a standstill), and a linear blend of the two between. The stop bit comes from the existing `should_stop` helper, separate from any vehicle brake latch.
 - The head also predicts the driver's own path: x, y, speed, acceleration and heading at 0.25, 0.5, 1, 1.5, 2, 3, 4 and 6 s (`Forecast.plan`). A branch on the head's last latent predicts it. It was trained on the detached latent, so the six outputs above are the same as without it. modeld publishes it moved to Big's plan point as `modelV2.parallaxPlan`. Only the onroad UI reads that field. The UI draws it instead of Big's path and draws Big's path when the field is empty or invalid.
 - `Forecast.as_action()` returns a field mapping for an offline action builder. No automatic fallback or activation is installed. The caller owns the camera transforms, timestamps, raw signal observations and desire edge generation. Application startup, hardware compilation, compute scheduling, actuator delays and deployment safety are outside this replay. Row timings exclude Big inference. Packed timings include CPU inference and exclude image preparation.
