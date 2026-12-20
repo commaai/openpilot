@@ -1,6 +1,6 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, next_view
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigToggle, GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PLAN_VIEW_NAMES = {
@@ -55,6 +55,10 @@ class ModelLayoutMici(NavScroller):
                                      toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked, block=True),
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
+    self._v4 = BigParamControl("V4 model", "ParallaxV4",
+                               description="Drive with the V4 model, which does not use Big's plan.\n" +
+                                           "Takes effect at the next drive start. Change it with the car off.")
+    self._v4.set_enabled(lambda: ui_state.is_offroad())
     # the model driving now, from modeld's last start
     self._model_name = GreyBigButton("driving", "")
     self._model_name.set_visible(lambda: ui_state.parallax_model_name is not None)
@@ -62,6 +66,7 @@ class ModelLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._plan_view,
       self._blinker_alerts,
+      self._v4,
       self._model_name,
     ])
 
@@ -75,4 +80,5 @@ class ModelLayoutMici(NavScroller):
     ui_state.update_params()
     self._plan_view.refresh()
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
+    self._v4.refresh()
     self._model_name.set_value(ui_state.parallax_model_name or "")
