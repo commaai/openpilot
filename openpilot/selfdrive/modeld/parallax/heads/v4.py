@@ -1,10 +1,10 @@
-"""Parallax V4.0.1: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
+"""Parallax V4.0.2: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
 vision grid, the early cells of the history slots, its own motion, the lamps, and a summary and memory made from the mean of the
 vision grid (context/v4.py). Same outputs and plan format as heads.head.Head. The weights file holds the network, the plan head,
 the context statistics and the glimpse sizes, so a new file of the same kind replaces it without code changes; parallax_v4.json
-holds the file's SHA-256. The V4.0.1 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's
-normal manual driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). The plan for the UI is a
-6 s time plan."""
+holds the file's SHA-256. The V4.0.2 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's
+normal manual driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). At a stop the curvature
+output is trained to his wheel's curvature 250 ms later. The plan for the UI is a 6 s time plan."""
 from functools import lru_cache
 import hashlib
 import io
@@ -15,11 +15,12 @@ import numpy as np
 
 from .head import Head, PLAN_CHANNELS, _inputs, _silu, _softmax
 
-NAME = "V4.0.1"  # shown on the home screen
+NAME = "V4.0.2"  # shown on the home screen
 # shown in the model settings, a few plain lines written with the head
 DESCRIPTION = ("Does not use the big model's plan: it decides from the camera features, its memory and the blinker.\n" +
                "No side view or microphone yet.\n" +
-               "Trained on the driver's drives and all of his takeovers.")
+               "Trained on the driver's drives and all of his takeovers.\n" +
+               "Learns his wheel at a stop.")
 WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
 MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
