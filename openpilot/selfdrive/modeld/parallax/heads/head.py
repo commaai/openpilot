@@ -18,6 +18,10 @@ from ..audio import STEPS, read as audio_read
 from openpilot.selfdrive.modeld.parallax.heads.edge import Encoder, FrameEncoder
 
 NAME = "v3.10.4"  # shown on the home screen, the same as the README title (tests/test_name.py)
+# shown in the model settings, a few plain lines written with the head
+DESCRIPTION = ("Follows the big model's plan and corrects it.\n" +
+               "Reads the wide camera's side view and the microphone.\n" +
+               "Trained on all of the driver's drives and takeovers.")
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
 SHA256 = "45b9986ce9d3df0a8e7a30869aa7e43d773edf1fc9d20ad4bc8162df7f0adbf2"
 SIGNATURE = "f9ec31b515fd0f1df24a03c8e7ce21a26b036ae682fe2b13288ad9d9f8501920"

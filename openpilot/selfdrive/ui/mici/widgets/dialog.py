@@ -39,29 +39,35 @@ class BigDialog(BigDialogBase):
     ))
 
 
+def description_cards(description: str) -> list[GreyBigButton]:
+  """Grey text cards for a description, each filled with as many words as fit"""
+  cards = []
+  # Explicit lines are authored cards; otherwise prefer sentence boundaries.
+  paragraphs = description.splitlines() if "\n" in description else re.split(r"(?<=[.!?])\s+", description.strip())
+  # Measure each card so longer text still fits with the actual font and padding.
+  for sentence in paragraphs:
+    card = GreyBigButton("", "")
+    words: list[str] = []
+    for word in sentence.split():
+      card.set_value(" ".join([*words, word]))
+      height = card._sub_label.get_content_height(card._subtitle_width_hint())
+      if words and height > card.rect.height - 2 * card.LABEL_VERTICAL_PADDING:
+        card.set_value(" ".join(words))
+        cards.append(card)
+        card = GreyBigButton("", "")
+        words = []
+      words.append(word)
+    if words:
+      card.set_value(" ".join(words))
+      cards.append(card)
+  return cards
+
+
 class SettingDescriptionDialog(NavScroller):
   def __init__(self, title: str, description: str, icon: Union[rl.Texture, None] = None):
     super().__init__()
     cards = [GreyBigButton(title, "scroll for details", icon or gui_app.texture("icons_mici/setup/green_info.png", 64, 64))]
-    # Explicit lines are authored cards; otherwise prefer sentence boundaries.
-    paragraphs = description.splitlines() if "\n" in description else re.split(r"(?<=[.!?])\s+", description.strip())
-    # Measure each card so longer text still fits with the actual font and padding.
-    for sentence in paragraphs:
-      card = GreyBigButton("", "")
-      words: list[str] = []
-      for word in sentence.split():
-        card.set_value(" ".join([*words, word]))
-        height = card._sub_label.get_content_height(card._subtitle_width_hint())
-        if words and height > card.rect.height - 2 * card.LABEL_VERTICAL_PADDING:
-          card.set_value(" ".join(words))
-          cards.append(card)
-          card = GreyBigButton("", "")
-          words = []
-        words.append(word)
-      if words:
-        card.set_value(" ".join(words))
-        cards.append(card)
-    self._scroller.add_widgets(cards)
+    self._scroller.add_widgets(cards + description_cards(description))
 
 
 class BigConfirmationDialog(BigDialogBase):

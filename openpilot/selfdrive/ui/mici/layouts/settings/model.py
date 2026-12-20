@@ -1,6 +1,9 @@
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.selfdrive.modeld.parallax.heads import head as current_head, v4 as v4_head
 from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, next_view
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle, GreyBigButton
+from openpilot.selfdrive.ui.mici.widgets.dialog import description_cards
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PLAN_VIEW_NAMES = {
@@ -8,6 +11,25 @@ PLAN_VIEW_NAMES = {
   PlanView.DISTANCE: "metre path",
 }
 NOT_AVAILABLE = "not in this model"
+# the heads the V4 switch selects between: (ParallaxV4 value, head module with NAME and DESCRIPTION)
+SWITCH_HEADS = ((False, current_head), (True, v4_head))
+
+
+def model_status(v4: bool, name: str) -> str:
+  """'driving now' and / or 'next drive' for a model of the V4 switch"""
+  labels = (("driving now", ui_state.parallax_model_name == name), ("next drive", v4 == ui_state.params.get_bool("ParallaxV4")))
+  return ", ".join(label for label, on in labels if on)
+
+
+class ModelsDialog(NavScroller):
+  """What a long press on the V4 row opens: each model the switch selects, its status and its description"""
+  def __init__(self):
+    super().__init__()
+    cards = [GreyBigButton("models", "scroll for details", gui_app.texture("icons_mici/setup/green_info.png", 64, 64))]
+    for v4, module in SWITCH_HEADS:
+      cards.append(GreyBigButton(module.NAME, model_status(v4, module.NAME)))
+      cards += description_cards(module.DESCRIPTION)
+    self._scroller.add_widgets(cards)
 
 
 class PlanViewToggle(BigMultiToggle):
@@ -45,6 +67,20 @@ class PlanViewToggle(BigMultiToggle):
       self._draw_pill(x, btn_y + 35 * i, False)
 
 
+class V4Toggle(BigParamControl):
+  """Param ParallaxV4, read by modeld at start: a tap changes it with the car off and shakes onroad.
+  A long press shows the models it selects between, also onroad."""
+  def __init__(self):
+    super().__init__("V4 model", "ParallaxV4")
+    self.set_long_press_callback(lambda: gui_app.push_widget(ModelsDialog()))
+
+  def _handle_mouse_release(self, mouse_pos):
+    if ui_state.is_offroad():
+      super()._handle_mouse_release(mouse_pos)
+    else:
+      self.trigger_shake()
+
+
 class ModelLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -55,10 +91,7 @@ class ModelLayoutMici(NavScroller):
                                      toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked, block=True),
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
-    self._v4 = BigParamControl("V4 model", "ParallaxV4",
-                               description="Drive with the V4 model, which does not use Big's plan.\n" +
-                                           "Takes effect at the next drive start. Change it with the car off.")
-    self._v4.set_enabled(lambda: ui_state.is_offroad())
+    self._v4 = V4Toggle()
     # the model driving now, from modeld's last start
     self._model_name = GreyBigButton("driving", "")
     self._model_name.set_visible(lambda: ui_state.parallax_model_name is not None)

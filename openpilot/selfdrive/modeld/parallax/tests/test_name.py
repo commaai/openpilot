@@ -2,9 +2,17 @@
 change all three."""
 from pathlib import Path
 
-from openpilot.selfdrive.modeld.parallax.heads import head
+from openpilot.selfdrive.modeld.parallax.heads import head, v4
 
 README = Path(__file__).resolve().parents[1] / "README.md"
+
+
+def test_every_head_has_name_and_description():
+  # the model settings show both for each head the V4 switch selects between
+  for module, cls in ((head, head.Head), (v4, v4.V4Head)):
+    assert isinstance(module.NAME, str) and len(module.NAME) > 0, f"{module.__name__} has no NAME"
+    assert isinstance(module.DESCRIPTION, str) and len(module.DESCRIPTION.strip()) > 0, f"{module.__name__} has no DESCRIPTION"
+    assert cls.name == module.NAME
 
 
 def test_name_matches_readme_and_docstring():

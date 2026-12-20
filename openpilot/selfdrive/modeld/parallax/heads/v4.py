@@ -16,6 +16,10 @@ import numpy as np
 from .head import Head, PLAN_CHANNELS, _inputs, _silu, _softmax
 
 NAME = "V4.0"  # shown on the home screen
+# shown in the model settings, a few plain lines written with the head
+DESCRIPTION = ("Does not use the big model's plan: it decides from the camera features, its memory and the blinker.\n" +
+               "No side view or microphone yet.\n" +
+               "Trained on the driver's drives and the takeovers of the newest drive.")
 WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
 MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
