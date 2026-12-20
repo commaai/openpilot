@@ -12,7 +12,14 @@ if [[ "$CI" ]]; then
   export BLOCK="${BLOCK},ui"
 fi
 
-python3 -c "from openpilot.selfdrive.test.helpers import set_params_enabled; set_params_enabled()"
+python3 -c '
+from openpilot.common.params import Params
+from openpilot.selfdrive.test.helpers import set_params_enabled
+
+set_params_enabled()
+# SimulatedSensors publishes u-blox fixes on gpsLocationExternal.
+Params().put_bool("UbloxAvailable", True, block=True)
+'
 
 SCRIPT_DIR=$(dirname "$0")
 OPENPILOT_DIR=$SCRIPT_DIR/../../
