@@ -293,25 +293,57 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   return parallax_output(runner, model_v2, fallback)
 
 
-def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None):
-  """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip."""
+def parallax_log_failure():
+  # a traceback every frame slows modeld down, log at most every 10 s
+  now = time.monotonic()
+  if now - PARALLAX_LOG_TIME[0] > 10.:
+    PARALLAX_LOG_TIME[0] = now
+    cloudlog.exception('Parallax replay frame rejected')
+
+
+def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid, audio=None):
+  """For a head that reads no output of this frame's Big run (V4): its forecast during the Big wait. Returns
+  (begun, forecast); parallax_step then adds the Big row (finish) or marks the frame missing."""
+  speed = max(0., car_state.vEgo)
+  if not (valid and math.isfinite(speed) and math.isfinite(curvature)):
+    return False, None
+  try:
+    return True, runner.begin(frame_id, timestamp_eof, speed, curvature, car_state.leftBlinker, car_state.rightBlinker, audio=audio)
+  except Exception:
+    runner.reset()
+    parallax_log_failure()
+    return False, None
+
+
+def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None, early=None):
+  """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip.
+  early: parallax_begin's (begun, forecast) for a head that ran during the Big wait; None runs the whole step here."""
   # every frame tells which head runs, so a log never depends on when the ParallaxModelName param was written
   model_v2.parallaxHead = runner.heads.name
   result = None
   # Tesla reports small negative speeds when stopped or rolling back
   speed = max(0., car_state.vEgo)
+  if early is not None:
+    begun, forecast = early
+    if begun:
+      try:
+        if valid and row is not None:
+          runner.finish(row)
+          result = forecast
+        else:
+          # no Big row for this frame: it is held as a skipped frame and its forecast is not used
+          runner.finish_missing()
+      except Exception:
+        runner.reset()
+        parallax_log_failure()
   # a skipped frame: the context bridges short gaps and restarts after longer ones
-  if valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
+  elif valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
     try:
       result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
                                   car_state.leftBlinker, car_state.rightBlinker, row, audio=audio)
     except Exception:
       runner.reset()
-      # a traceback every frame slows modeld down, log at most every 10 s
-      now = time.monotonic()
-      if now - PARALLAX_LOG_TIME[0] > 10.:
-        PARALLAX_LOG_TIME[0] = now
-        cloudlog.exception('Parallax replay frame rejected')
+      parallax_log_failure()
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
     runner.last_distance_plan, runner.last_requests, runner.last_reverse = result.ui_distance_plan(), result.blinker, result.reverse
@@ -647,12 +679,25 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    # audio up to the moment the frame's car state is read, as in training; any error only drops the audio for this frame
+    # audio up to the moment the frame's car state is read, as in training: drained now, its features made during the Big wait
+    # (audio_features); any error only drops the audio for this frame
+    audio_t_read = time.monotonic_ns()
     try:
-      audio = audio_buffer.step(messaging.drain_sock(audio_sock), messaging.drain_sock(alert_sock), time.monotonic_ns(), cloudlog.error)
+      audio_msgs = (messaging.drain_sock(audio_sock), messaging.drain_sock(alert_sock))
     except Exception:
-      audio = None
-      audio_buffer.reset()
+      audio_msgs = None
+    audio_out = {}
+
+    def audio_features(msgs=audio_msgs, t_read=audio_t_read, out=audio_out):
+      if 'audio' in out:
+        return out['audio']
+      try:
+        out['audio'] = None if msgs is None else audio_buffer.step(msgs[0], msgs[1], t_read, cloudlog.error)
+      except Exception:
+        out['audio'] = None
+      if msgs is None or out['audio'] is None:
+        audio_buffer.reset()
+      return out['audio']
     # The driving model gets lane changes only. Parallax reads the blinkers directly.
     desire = DH.desire
     controls_valid = sm['carControl'].latActive and sm.all_checks(['carState', 'carControl', 'controlsState'])
@@ -736,6 +781,18 @@ def main(demo=False):
             if send is not None:
               send()
             prepare_driver(runner, client)
+      # last in the GPU wait: the audio features, then for a head that reads no output of this frame's Big run (V4) its whole
+      # forecast, so only adding the Big row to its context is left after Big (a frame over 50 ms makes modeld skip a frame)
+      early_mode = runner is not None and getattr(runner.context, 'EARLY', False)
+      early = (False, None) if early_mode else None
+
+      def after(send=after, runner=runner, early_mode=early_mode, fid=meta_main.frame_id, eof=meta_main.timestamp_eof, valid=parallax_valid):
+        nonlocal early
+        if send is not None:
+          send()
+        audio = audio_features()
+        if early_mode:
+          early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
       model_output = model.run(bufs, transforms, inputs, after)
     except Exception:
       if not model.chestnut:
@@ -786,7 +843,7 @@ def main(demo=False):
       # 50 ms makes modeld skip a camera frame, which jerks Big's plan and so the wheel.
       parallax_drives = model.parallax_runner is not None and parallax_step(
         model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
-        parallax_valid and modelv2_send.valid, audio)
+        parallax_valid and modelv2_send.valid, audio_features(), early if model.parallax_runner is runner else None)
       fit_accel = long_fit.estimate() if fit_warm and not parallax_drives else None
 
       fit_curvature = None

@@ -1,6 +1,6 @@
 """Causal 20 Hz Parallax v3 inputs in the original simulator's camera and signal convention."""
 from bisect import bisect_right
-from collections import deque
+from collections import OrderedDict, deque
 from functools import lru_cache
 import hashlib
 from operator import itemgetter
@@ -25,6 +25,8 @@ SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by 3 f
 SLOT_STRIDE = 4
 SLOT_REUSE = True
 MEMORY_PHASE = 2
+# the head reads the Big outputs of the frame 3 frames older than the newest (its source frame)
+SOURCE_LAG = 3
 
 
 @lru_cache(maxsize=1)
@@ -42,6 +44,14 @@ def project(summary):
   return (row.clip(-6., 6.) @ s['proj']).clip(-6., 6.).astype(np.float32)
 
 
+def prune_front(store, bound):
+  """Drop the entries with a frame ID below bound from an OrderedDict filled in frame ID order, oldest first: only the dropped
+  entries are visited, so the cost does not grow with the store (a plain dict's first entry is found by skipping the entries
+  deleted before it, which grows over a drive)."""
+  while store and next(iter(store)) < bound:
+    store.popitem(last=False)
+
+
 class History:
   def __init__(self):
     self.rows = deque()
@@ -49,16 +59,26 @@ class History:
     self.tick = -1
 
   def update(self, speed, summary, frame_id):
+    self.advance(speed)
+    self.add_row(summary, frame_id)
+
+  def advance(self, speed):
+    """The tick of a new frame: time, station and pruning; its memory row comes with add_row (after Big, for an early step)."""
     self.tick += 1
     self.now = self.tick / RATE
     self.station = self.distance
-    # keep every 4th camera frame by frame ID, as the training taps (5 Hz), also after a restart
-    if frame_id % 4 == MEMORY_PHASE:
-      self.rows.append((self.now, self.station, self.tick + 1 >= 136, project(summary)))
     while self.rows and self.now - self.rows[0][0] > 20.215 and (
         self.now - self.rows[0][0] > TTL or self.station - self.rows[0][1] > 88.):
       self.rows.popleft()
     self.distance += min(45., max(0., speed)) * .05
+
+  def add_row(self, summary, frame_id):
+    # keep every 4th camera frame by frame ID, as the training taps (5 Hz), also after a restart
+    if frame_id % 4 == MEMORY_PHASE:
+      self.rows.append((self.now, self.station, self.tick + 1 >= 136, self.project_row(summary)))
+
+  def project_row(self, summary):
+    return project(summary)
 
   def context(self):
     # binary search on the rows: copying all of them every frame costs ~1 ms on the device after a few minutes stopped
@@ -84,6 +104,9 @@ class Context:
   max_bridge: skipped frames filled with the last inputs instead of a reset (0 for offline replay,
   where Big restarts with the context)."""
 
+  # True for a context whose head can run before this frame's Big outputs exist (begin / finish); the v3 head reads them
+  EARLY = False
+
   def __init__(self, max_bridge=0):
     self.stats = statistics()
     self.max_bridge = max_bridge
@@ -96,7 +119,9 @@ class Context:
     self.history = History()
     self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
     self.frames = {}
-    self.views = deque(maxlen=4)
+    # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
+    self.views = deque(maxlen=SOURCE_LAG + 1)
+    self.pending = None
     self.motion = deque(maxlen=27)
     self.tokens = deque(maxlen=31)
     self.side = self.lamp_ticks = 0
@@ -105,12 +130,12 @@ class Context:
     self.last_inputs = None
     # side view: the strips of the recent frames, the tokens of each source frame and the frame ID of each tick, by frame ID
     self.strips = {}
-    self.side_tokens = {}
-    self.tick_frame = {}
+    self.side_tokens = OrderedDict()
+    self.tick_frame = OrderedDict()
     self.side_inputs = None
     # driver camera: the resized frames of the recent frames and the tokens of each source frame, by frame ID
     self.driver = {}
-    self.dcam_tokens = {}
+    self.dcam_tokens = OrderedDict()
     self.dcam_inputs = None
 
   def _observe(self, v, k, left, right, lanes, poly):
@@ -142,7 +167,7 @@ class Context:
                          (states[0] - states - s['diffmean']) / s['diffstd'])).clip(-6., 6.).astype(np.float32)
     raw = states[:, 19:23]
     lamps = np.column_stack((raw[:, 0] < 0, raw[:, 0] > 0, raw[:, 2] / 3., raw[:, 3] / 5., np.full(4, float(self.rhd)))).astype(np.float32)
-    self.source_frame, self.source_timestamp_ns, grid, summary, (idx, mask, delta) = self.views[0]
+    self.source_frame, self.source_timestamp_ns, grid, summary, (idx, mask, delta) = self.source()
     visual = (grid - s['grid_mean']) / s['grid_std']
     older, available = self.history.context()
     cells = cells_from_slots([self.frames[int(j)] for j in idx], delta)
@@ -151,6 +176,10 @@ class Context:
     self.dcam_inputs = [self.dcam_tokens.get(self.tick_frame.get(int(j), -1)) for j in idx]
     base = (x[:, MOTION], np.ones(4, bool), lamps, project(summary), visual, older, available)
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
+
+  def source(self):
+    """(frame ID, timestamp, grid, summary, slot item) of the source frame: SOURCE_LAG frames older than the newest"""
+    return self.views[-1 - SOURCE_LAG][:5]
 
   def add_strips(self, frame_id, strips):
     """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame)."""
@@ -177,9 +206,12 @@ class Context:
   def add_side_tokens(self, frame_id, tokens):
     """Keep the tokens of one frame for as long as its tick can be a history slot."""
     self.side_tokens[int(frame_id)] = tokens
-    oldest = min(self.tick_frame.values()) if self.tick_frame else int(frame_id)
-    for old in [f for f in self.side_tokens if f < oldest - SIDE_KEEP]:
-      del self.side_tokens[old]
+    prune_front(self.side_tokens, self.oldest_frame(frame_id) - SIDE_KEEP)
+
+  def oldest_frame(self, frame_id):
+    """The frame ID of the oldest tick that can still be a history slot: tick_frame is filled and pruned in tick order, so it is
+    the first entry (a scan of all entries grew to a few ms per frame on the device over a drive)"""
+    return next(iter(self.tick_frame.values())) if self.tick_frame else int(frame_id)
 
   def add_driver(self, frame_id, frame):
     """Store one resized driver-camera frame [96, 160] (modeld, every frame it receives)."""
@@ -196,9 +228,7 @@ class Context:
 
   def add_dcam_tokens(self, frame_id, tokens):
     self.dcam_tokens[int(frame_id)] = tokens
-    oldest = min(self.tick_frame.values()) if self.tick_frame else int(frame_id)
-    for old in [f for f in self.dcam_tokens if f < oldest - SIDE_KEEP]:
-      del self.dcam_tokens[old]
+    prune_front(self.dcam_tokens, self.oldest_frame(frame_id) - SIDE_KEEP)
 
   def discontinuous(self, frame_id, timestamp_ns):
     if type(frame_id) is bool or type(timestamp_ns) is bool or not isinstance(frame_id, (int, np.integer)) or not isinstance(timestamp_ns, (int, np.integer)):
@@ -221,49 +251,123 @@ class Context:
     Path holds the two drivingModelData polynomials in x then y order. Optional prefix advances
     visual and summary history before the ordinary 100-frame camera warmup.
     """
+    frame_id, timestamp_ns = self._continue(frame_id, timestamp_ns)
+    if prefix and self.tokens:
+      raise ValueError('Extra prefix must precede the main sequence')
+    v, k = self._motion(speed, curvature)
+    grid, summary, stage = self._taps(visual, early, off_summary)
+    poly = lines = None
+    if not prefix:
+      lines, poly = self._plan(lanes, path, left, right)
+    self._bridge(frame_id, timestamp_ns)
+    return self._advance(frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix)
+
+  def begin(self, frame_id, timestamp_ns, speed, curvature, left, right):
+    """The first half of step() for a head that reads no output of this frame's Big run (V4: the source frame is SOURCE_LAG
+    frames old, the memory rows at least 2 s old, and its lane and path columns are hidden): the inputs of this frame from the
+    car state alone, so the head can run while the GPU runs Big. finish() then adds this frame's Big outputs; finish_missing()
+    when the frame has none. The lane and path token columns of this frame repeat the last ones (the head does not read them)."""
+    if self.pending is not None:
+      raise ValueError('begin() without finish()')
+    frame_id, timestamp_ns = self._continue(frame_id, timestamp_ns)
+    v, k = self._motion(speed, curvature)
+    if left not in (0, 1) or right not in (0, 1):
+      self.reset()
+      raise ValueError('Invalid signal data')
+    self._bridge(frame_id, timestamp_ns)
+    lines, poly = (self.last_inputs[4], self.last_inputs[5]) if self.last_inputs is not None else (np.zeros(4), np.zeros((2, 5)))
+    i, item = self._advance_pre(frame_id, timestamp_ns, v, k)
+    self.views.append((frame_id, timestamp_ns, None, None, item, False))
+    self.pending = (i, frame_id, timestamp_ns, item, v, k, left, right)
+    self._observe(v, k, left, right, lines, poly)
+    return self._inputs() if len(self.tokens) == 31 else None
+
+  def finish(self, lanes, path, visual, early, off_summary):
+    """Add the Big outputs of the frame begin() started (as step() would have)."""
+    if self.pending is None:
+      raise ValueError('finish() without begin()')
+    i, frame_id, timestamp_ns, item, v, k, left, right = self.pending
+    grid, summary, stage = self._taps(visual, early, off_summary)
+    lines, poly = self._plan(lanes, path, left, right)
+    self.pending = None
+    self._advance_post(i, frame_id, timestamp_ns, item, grid, summary, stage, True)
+    self.last_inputs = (v, k, left, right, lines, poly, grid, summary, stage)
+
+  def finish_missing(self):
+    """The frame begin() started has no Big outputs: it holds the last ones (as a skipped frame)."""
+    if self.pending is None:
+      raise ValueError('finish_missing() without begin()')
+    i, frame_id, timestamp_ns, item, *_ = self.pending
+    self.pending = None
+    grid, summary, stage = self.last_inputs[6:9]
+    self._advance_post(i, frame_id, timestamp_ns, item, grid, summary, stage, False)
+
+  def _continue(self, frame_id, timestamp_ns):
     try:
       if self.discontinuous(frame_id, timestamp_ns):
         self.reset()
     except ValueError:
       self.reset()
       raise
-    frame_id, timestamp_ns = int(frame_id), int(timestamp_ns)
-    if prefix and self.tokens:
-      raise ValueError('Extra prefix must precede the main sequence')
+    return int(frame_id), int(timestamp_ns)
+
+  def _motion(self, speed, curvature):
     v, k = float(speed), float(curvature)
+    if not np.isfinite([v, k]).all():
+      self.reset()
+      raise ValueError('Nonfinite motion or image taps')
+    return v, k
+
+  def _taps(self, visual, early, off_summary):
     grid = np.asarray(visual, dtype=np.float32).reshape(32, 512).copy()
     summary = np.asarray(off_summary).reshape(512).copy()
     stage = np.asarray(early).reshape(128, 24).astype(np.float16)
-    if not (np.isfinite([v, k]).all() and np.isfinite(stage).all() and np.isfinite(grid).all() and np.isfinite(summary).all()):
+    if not (np.isfinite(stage).all() and np.isfinite(grid).all() and np.isfinite(summary).all()):
       self.reset()
       raise ValueError('Nonfinite motion or image taps')
-    poly = lines = None
-    if not prefix:
-      poly = np.asarray(path, dtype=float).reshape(2, 5)
-      lines = np.asarray(lanes, dtype=float).reshape(4)
-      if left not in (0, 1) or right not in (0, 1) or not np.isfinite(poly).all() or not np.isfinite(lines).all():
-        self.reset()
-        raise ValueError('Invalid lane, path or signal data')
+    return grid, summary, stage
+
+  def _plan(self, lanes, path, left, right):
+    poly = np.asarray(path, dtype=float).reshape(2, 5)
+    lines = np.asarray(lanes, dtype=float).reshape(4)
+    if left not in (0, 1) or right not in (0, 1) or not np.isfinite(poly).all() or not np.isfinite(lines).all():
+      self.reset()
+      raise ValueError('Invalid lane, path or signal data')
+    return lines, poly
+
+  def _bridge(self, frame_id, timestamp_ns):
     if self.last_frame_id is not None and frame_id > self.last_frame_id + 1:
-      # a short gap: repeat the last inputs on the 20 Hz grid so the history keeps going
+      # a short gap: each skipped frame holds the last inputs on the 20 Hz grid, so every history stays indexed by frame ID
       first_id, first_ts, missing = self.last_frame_id, self.timestamp_ns, frame_id - self.last_frame_id
       for j in range(1, missing):
-        self._advance(first_id + j, first_ts + (timestamp_ns - first_ts) * j // missing, *self.last_inputs, False)
-    return self._advance(frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix)
+        self._advance(first_id + j, first_ts + (timestamp_ns - first_ts) * j // missing, *self.last_inputs, False, real=False)
 
-  def _advance(self, frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix):
-    self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
-    self.history.update(v, summary, frame_id)
-    i = self.history.tick
-    item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + 3) / RATE)
-    # store each frame's frame-only cell data once, instead of rebuilding it for every history slot each step
-    self.frames[i] = prepare_slot(stage.astype(np.float32), from_grid(grid))
-    self.frames.pop(i - int(TTL * RATE) - 6, None)
-    self.tick_frame[i] = frame_id
-    self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
-    self.views.append((frame_id, timestamp_ns, grid, summary, item))
+  def _advance(self, frame_id, timestamp_ns, v, k, left, right, lines, poly, grid, summary, stage, prefix, real=True):
+    i, item = self._advance_pre(frame_id, timestamp_ns, v, k)
+    self.views.append(None)
+    self._advance_post(i, frame_id, timestamp_ns, item, grid, summary, stage, real)
     if prefix:
       return None
     self.last_inputs = (v, k, left, right, lines, poly, grid, summary, stage)
     self._observe(v, k, left, right, lines, poly)
     return self._inputs() if len(self.tokens) == 31 else None
+
+  def _advance_pre(self, frame_id, timestamp_ns, v, k):
+    self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
+    self.history.advance(v)
+    i = self.history.tick
+    item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + 3) / RATE)
+    self.tick_frame[i] = frame_id
+    self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
+    return i, item
+
+  def _advance_post(self, i, frame_id, timestamp_ns, item, grid, summary, stage, real):
+    self.history.add_row(summary, frame_id)
+    # store each frame's frame-only cell data once, instead of rebuilding it for every history slot each step; a skipped
+    # frame holds the last frame's data, so it shares that frame's prepared slot
+    if not real and len(self.views) > 1 and self.views[-2] is not None and self.views[-2][2] is grid and i - 1 in self.frames:
+      self.frames[i] = self.frames[i - 1]
+    else:
+      self.frames[i] = prepare_slot(stage.astype(np.float32), from_grid(grid))
+    self.frames.pop(i - int(TTL * RATE) - 6, None)
+    self.views[-1] = (frame_id, timestamp_ns, grid, summary, item, real)
