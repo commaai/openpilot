@@ -37,6 +37,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
+from openpilot.selfdrive.navigation.odin import NAV_VECTOR_LEN, encode_nav_instruction
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -161,6 +162,11 @@ class ModelState:
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    self.model_metadata = dict(jits['metadata']['metadata'])
+    self.has_map = 'nav_map' in self.input_shapes
+    self.has_navigation = 'navigation' in self.input_shapes
+    self.nav_distance_mode = str(self.model_metadata.get('nav_distance_mode', 'linear'))
+    self.nav_include_destination = str(self.model_metadata.get('nav_include_destination', '0')) == '1'
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
@@ -211,6 +217,18 @@ class ModelState:
     self.prev_desire[:] = inputs['desire_pulse']
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
+    if self.has_map:
+      nav_map = inputs.get('nav_map')
+      if nav_map is not None:
+        self.npy['nav_map'][:] = nav_map
+      else:
+        self.npy['nav_map'].fill(0.0)
+    if self.has_navigation:
+      navigation = inputs.get('navigation')
+      if navigation is not None:
+        self.npy['navigation'][:] = navigation
+      else:
+        self.npy['navigation'].fill(0.0)
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
@@ -321,7 +339,14 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+                  "carControl", "controlsState", "lateralDelay", "navInstruction"],
+                 ignore_alive=["navInstruction"], ignore_avg_freq=["navInstruction"], ignore_valid=["navInstruction"])
+  vipc_client_map = VisionIpcClient("mapsd", VisionStreamType.VISION_STREAM_MAP, True)
+  last_map_connect = -1.0
+  map_buf_shape = model.input_shapes['nav_map'][0] if model.has_map else (1, 1, 256, 256)
+  nav_map_arr = np.zeros(map_buf_shape, dtype=np.float32)
+  nav_vec_arr = np.zeros((1, NAV_VECTOR_LEN), dtype=np.float32)
+  last_map_ts = 0.0
 
   publish_state = PublishState()
   params = Params()
@@ -430,6 +455,35 @@ def main(demo=False):
       'traffic_convention': traffic_convention,
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
+    if model.has_map:
+      now_map = time.monotonic()
+      if not vipc_client_map.is_connected() and (now_map - last_map_connect) >= 1.0:
+        last_map_connect = now_map
+        vipc_client_map.connect(False)
+      if vipc_client_map.is_connected():
+        mbuf = vipc_client_map.recv(timeout_ms=0)
+        if mbuf is not None:
+          if vipc_client_map.timestamp_sof > 0:
+            nav_map_arr[:] = np.frombuffer(mbuf.data, dtype=np.uint8, count=nav_map_arr.size).reshape(nav_map_arr.shape)
+            last_map_ts = now_map
+          else:
+            nav_map_arr.fill(0.0)
+            last_map_ts = 0.0
+      if last_map_ts > 0.0 and (now_map - last_map_ts) > 1.5:
+        nav_map_arr.fill(0.0)
+        last_map_ts = 0.0
+      if last_map_ts > 0.0:
+        vec_desire[[1, 2, 5, 6]] = 0.0
+      inputs['nav_map'] = nav_map_arr
+    if model.has_navigation:
+      ni = sm['navInstruction']
+      nav_ok = sm.valid['navInstruction'] and sm.alive['navInstruction']
+      encode_nav_instruction(
+        ni.maneuverType, ni.maneuverModifier, float(ni.maneuverDistance),
+        valid=nav_ok, distance_mode=model.nav_distance_mode,
+        include_destination=model.nav_include_destination, out=nav_vec_arr,
+      )
+      inputs['navigation'] = nav_vec_arr
 
     mt1 = time.perf_counter()
     try:

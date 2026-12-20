@@ -43,10 +43,11 @@ def along_path(path: np.ndarray, point) -> tuple[float, float]:
 class RouteTracker:
   """Progress of the ego along a route, in meters, and the map pose at that progress."""
 
-  def __init__(self, route: np.ndarray):
+  def __init__(self, route: np.ndarray, heading_half_window: float = HEADING_HALF_WINDOW):
     self.route = np.asarray(route, dtype=np.float64).reshape((-1, 2))
     self.path = local_meters(self.route, self.route[0])
     self.distance = cumulative_distance(self.route)
+    self.heading_half_window = float(heading_half_window)
     self.progress = -np.inf  # the first fix may land anywhere on the route
 
   def project(self, longitude: float, latitude: float) -> float:
@@ -61,8 +62,9 @@ class RouteTracker:
     return self.progress
 
   def pose(self, progress: float) -> tuple[float, float, float]:
-    """(longitude, latitude, bearing) on the route at a progress, headed along the +-50m chord."""
-    ends = np.clip([progress - HEADING_HALF_WINDOW, progress, progress + HEADING_HALF_WINDOW], 0, self.distance[-1])
+    """(longitude, latitude, bearing) on the route at a progress, headed along the +-window chord."""
+    w = self.heading_half_window
+    ends = np.clip([progress - w, progress, progress + w], 0, self.distance[-1])
     (lon0, lon, lon1), (lat0, lat, lat1) = (np.interp(ends, self.distance, self.route[:, axis]) for axis in (0, 1))
     bearing = np.degrees(np.arctan2((lon1 - lon0) * np.cos(np.radians(lat0)), lat1 - lat0)) % 360
     return float(lon), float(lat), float(bearing)

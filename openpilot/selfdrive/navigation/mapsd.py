@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import time
 
 import numpy as np
@@ -11,19 +12,23 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
-from openpilot.selfdrive.navigation.route import RouteTracker
+from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, RouteTracker
 from openpilot.selfdrive.navigation.tiles import RemoteTiles
 
 RETRY_SECONDS = 10
 
 
 class MapsD:
-  def __init__(self):
+  def __init__(self, heading_half_window: float | None = None):
     self.renderer = None
     self.tracker = None
     self.route = np.empty((0, 2))
     self.prefetched = False
     self.retry_at = 0.0
+    env_w = os.getenv('MAPSD_HEADING_HALF_WINDOW')
+    self.heading_half_window = float(env_w) if heading_half_window is None and env_w else (
+      HEADING_HALF_WINDOW if heading_half_window is None else float(heading_half_window)
+    )
 
   def update(self, sm) -> tuple[np.ndarray, int]:
     """The map frame for the latest messages: black with a zero timestamp without a usable map, never stale."""
@@ -31,7 +36,7 @@ class MapsD:
       route = np.array([(c.longitude, c.latitude) for c in sm['navRoute'].coordinates], dtype=np.float64).reshape((-1, 2))
       if not np.array_equal(route, self.route):
         self.route = route
-        self.tracker = RouteTracker(route) if len(route) >= 2 else None  # progress along the route starts over
+        self.tracker = RouteTracker(route, self.heading_half_window) if len(route) >= 2 else None  # progress along the route starts over
         self.prefetched = False
     now = time.monotonic()
     source = latest_gps_source(sm)
