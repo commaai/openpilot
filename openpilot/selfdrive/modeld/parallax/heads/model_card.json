@@ -1,28 +1,15 @@
 {
-  "name": "V4.1.1",
-  "id": "98858280bd85",
+  "name": "V4.1.2",
+  "id": "c73bd77221d7",
   "date": "2026-12-20",
-  "summary": "V4.1.0 retrained with last week's takeovers added. Drives about the same.",
+  "summary": "More takeovers and fixed training inputs. No new skill: expect V4.1.1's driving.",
   "sections": [
-    {
-      "title": "better",
-      "items": [
-        "Turn-in peaks smaller in tests",
-        "Newer roads steer slightly closer"
-      ]
-    },
-    {
-      "title": "worse",
-      "items": [
-        "Lead and light accel a bit off"
-      ]
-    },
     {
       "title": "watch for",
       "items": [
+        "Waits long when cross cars come",
         "Blinker lane moves rarely start",
         "Too much wheel from a stop",
-        "Holds lock late on turn exits",
         "Tell me: stops, gaps, lag alerts"
       ]
     }

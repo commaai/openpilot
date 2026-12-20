@@ -68,6 +68,10 @@ turn-in (+136 vs +115 ms); launch timing is earlier (+101 vs +385 ms).
 V4.1.1 is V4.1.0's recipe trained on more of his takeovers: those of the newer drives (63 to 6c), cases whose car inputs were
 rebuilt, and each takeover moment once. Its inputs, outputs and settings are the same as V4.1.0's.
 
+V4.1.2 trains on the same recipe with more of his takeovers, more of them with the car's inputs, each takeover
+moment in one fold, the side strips of the takeover rows at the camera's full brightness range as the car reads them, and the blinker
+held on where his early cancel would show the car a blinker it does not have.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
