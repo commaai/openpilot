@@ -1,4 +1,5 @@
-# Keep the three small numeric inputs in this offline package available on local checkouts.
+# Keep the small numeric inputs in this offline package available on local checkouts.
 context/stats.npz -filter -diff -merge -text
 heads/parallax_v2.npz -filter -diff -merge -text
+heads/parallax_v4.npz -filter -diff -merge -text
 vision/projection.npz -filter -diff -merge -text

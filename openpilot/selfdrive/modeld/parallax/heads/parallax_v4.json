@@ -1,0 +1,8 @@
+{
+ "sha256": "5a1edb8786f2c5c59bad0401aabf0393de41a1ee4719c852de710da49355fb9f",
+ "source": "weights.npz",
+ "arm": "Vg",
+ "seed": 11,
+ "split": "held",
+ "fold": null
+}

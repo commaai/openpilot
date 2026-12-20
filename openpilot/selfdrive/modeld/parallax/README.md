@@ -30,6 +30,16 @@ The fast test uses generated Big output rows. It exercises the actual modeld par
 
 With Chestnut, modeld drives with Parallax Personal v3.10.2 by default. It loads `models/big_driving_parallax_tinygrad.pkl` (set `PARALLAX_V3_MODEL` to use another path) in place of the stock Big graph. The compiled graph must match SHA-256 `878e30aee913f0a35290feb86d0073cb3fd31aee6df7f92b7d68837baeec82cb`, checkpoint, schema and output dimensions. An ONNX file cannot be substituted for the compiled graph. Keep the stock Big and warp artifacts available. Missing or incompatible artifacts load the stock Big model and the old action path. A valid matched camera pair, calibrated pose and measured vehicle inputs are required. Missing or discontinuous inputs cause a fresh warm-up, and the old action is used until it ends.
 
+## V4 head (switch, off by default)
+
+The V4 head does not read Big's plan or lane lines. It reads Big's vision, the history slots, its own motion and the lamps
+(heads/v4.py, context/v4.py). Turn it on with `echo -n 1 > /data/params/d/ParallaxV4` and restart openpilot; `echo -n 0` turns it
+off. modeld reads the param once at start. If the param cannot be read or V4 does not load, modeld uses the current head. A new
+weights file of the same kind (heads/parallax_v4.npz with its SHA-256 in heads/parallax_v4.json) replaces the current one without code
+changes. These V4 weights were trained on inputs made by the older training code: their motion tokens and slot timing differ from
+what the car computes (the kind of mismatch v3.10 fixed for the current head). Weights retrained on the car's inputs follow. The V4
+plan for the UI is a 6 s time plan.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.

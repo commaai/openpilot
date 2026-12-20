@@ -46,7 +46,9 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
+from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
+from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -223,6 +225,19 @@ def replay_graph(chestnut: bool):
     if (metadata['model_checkpoint'] != CHECKPOINT or metadata['parallax_schema'] != SCHEMA or
         tuple(jits['output_specs']['outputs'][0]) != (1, WIDTH)):
       raise ValueError('Incompatible Parallax replay graph')
+    # ParallaxV4: the head that does not read Big's plan (heads/v4.py), read once at start; the current head when it cannot be read
+    try:
+      use_v4 = Params().get_bool("ParallaxV4")
+    except Exception:
+      cloudlog.exception('Parallax: cannot read ParallaxV4, using the current head')
+      use_v4 = False
+    if use_v4:
+      try:
+        runner = ParallaxRunner(context=V4Context(max_bridge=PARALLAX_MAX_BRIDGE), heads=V4Head())
+        cloudlog.info("Parallax: V4 head")
+        return jits, runner
+      except Exception:
+        cloudlog.exception('Parallax: V4 unavailable, using the current head')
     return jits, ParallaxRunner(context=ParallaxContext(max_bridge=PARALLAX_MAX_BRIDGE), heads=ParallaxHead(PARALLAX_SEEDS))
   except Exception:
     cloudlog.exception('Parallax v2 unavailable, using the stock Big model')
