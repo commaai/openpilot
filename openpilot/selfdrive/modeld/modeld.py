@@ -295,6 +295,8 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
 
 def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None):
   """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip."""
+  # every frame tells which head runs, so a log never depends on when the ParallaxModelName param was written
+  model_v2.parallaxHead = runner.heads.name
   result = None
   # Tesla reports small negative speeds when stopped or rolling back
   speed = max(0., car_state.vEgo)

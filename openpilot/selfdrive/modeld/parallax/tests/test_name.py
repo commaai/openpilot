@@ -3,6 +3,7 @@ change all three."""
 from pathlib import Path
 
 from openpilot.selfdrive.modeld.parallax.heads import head, v4
+from openpilot.selfdrive.modeld.parallax.tests.test_modeld import simulated_messages
 
 README = Path(__file__).resolve().parents[1] / "README.md"
 
@@ -20,3 +21,11 @@ def test_name_matches_readme_and_docstring():
   assert title == f"# Parallax Personal {head.NAME}", f"README title {title!r} does not match heads.head.NAME {head.NAME!r}"
   assert head.__doc__.startswith(f"Parallax Personal {head.NAME}."), f"heads/head.py docstring does not start with {head.NAME}"
   assert head.Head.name == head.NAME
+
+
+def test_head_name_in_every_model_message():
+  # the log tells which head ran on each frame, from the first frame of the drive (also during warm-up)
+  messages = [model.modelV2 for model, _ in simulated_messages()]
+  assert len(messages) > 0 and all(m.parallaxHead == head.NAME for m in messages)
+  # the stock model: no head name
+  assert all(model.modelV2.parallaxHead == "" for model, _ in simulated_messages(parallax=False))

@@ -1121,6 +1121,9 @@ struct ModelDataV2 {
     reverseProbs @3 :List(Float32);
   }
 
+  # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model
+  parallaxHead @30 :Text;
+
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
   leadsDEPRECATED @11 :List(LeadDataV2DEPRECATED);
 
