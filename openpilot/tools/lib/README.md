@@ -24,7 +24,7 @@ for msg in lr:
   print(msg)
 
 # setup a LogReader for the route's second qlog
-lr = LogReader(r.log_paths()[1])
+lr = LogReader(r.qlog_paths()[1])
 
 # print all the steering angles values from the log
 for msg in lr:
