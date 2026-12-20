@@ -1,30 +1,28 @@
 {
-  "name": "V4.1.0",
-  "id": "b5764aa25dec",
+  "name": "V4.1.1",
+  "id": "98858280bd85",
   "date": "2026-12-20",
-  "summary": "No longer reads the car's own motion; works it out from the camera. Reads blind spots.",
+  "summary": "V4.1.0 retrained with last week's takeovers added. Drives about the same.",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Launches sooner (101 ms, was 372)",
-        "Less overshoot after braking"
+        "Turn-in peaks smaller in tests",
+        "Newer roads steer slightly closer"
       ]
     },
     {
       "title": "worse",
       "items": [
-        "Accel noisier (0.25 vs 0.14)",
-        "Creeps more at stops",
-        "Turns a bit worse (17 vs 15 deg)"
+        "Lead and light accel a bit off"
       ]
     },
     {
       "title": "watch for",
       "items": [
-        "More go than you at stop lines",
-        "Late or soft braking for a lead",
-        "No reaction to pedestrians",
+        "Blinker lane moves rarely start",
+        "Too much wheel from a stop",
+        "Holds lock late on turn exits",
         "Tell me: stops, gaps, lag alerts"
       ]
     }

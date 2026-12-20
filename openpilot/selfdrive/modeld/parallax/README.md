@@ -65,6 +65,9 @@ camera as an extra output. It also reads the blind-spot lights with the same his
 held-out drives: accel error about 0.25 vs 0.14 m/s², more go than the driver at stop lines (+0.30 m/s² on average), and a later
 turn-in (+136 vs +115 ms); launch timing is earlier (+101 vs +385 ms).
 
+V4.1.1 is V4.1.0's recipe trained on more of his takeovers: those of the newer drives (63 to 6c), cases whose car inputs were
+rebuilt, and each takeover moment once. Its inputs, outputs and settings are the same as V4.1.0's.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
