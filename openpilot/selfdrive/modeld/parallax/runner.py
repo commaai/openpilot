@@ -43,9 +43,6 @@ class Forecast:
   reverse: np.ndarray | None = None
   # the head's lane lines, road edges and leads (heads.v4.V4Head.scene), None without those weights; the UI draws them
   scene: dict | None = None
-  # probability that the driver presses the horn between now and each of BLINKER_T, float32 [len(BLINKER_T)], None without horn
-  # weights; the UI shows it
-  horn: np.ndarray | None = None
 
   def ui_plan(self):
     """The head's plan moved to Big's plan point, so it starts where Big's path starts. Columns as Head.path."""
@@ -112,7 +109,6 @@ class ParallaxRunner:
     self.last_requests = None  # the last forecast's Forecast.blinker, held with the controls
     self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
     self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
-    self.last_horn = None  # the last forecast's Forecast.horn, held with the controls
     self.held = 0
 
   def reset(self):
@@ -123,7 +119,6 @@ class ParallaxRunner:
     self.last_requests = None
     self.last_reverse = None
     self.last_scene = None
-    self.last_horn = None
     self.held = 0
 
   def plan_views(self) -> set[PlanView]:
@@ -215,9 +210,8 @@ class ParallaxRunner:
     distance_plan = self.heads.distance_path() if hasattr(self.heads, 'distance_path') else None
     reverse = self.heads.reverse_probs() if hasattr(self.heads, 'reverse_probs') else None
     scene = self.heads.scene(speed) if hasattr(self.heads, 'scene') else None
-    horn = self.heads.horn_probs() if hasattr(self.heads, 'horn_probs') else None
     return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
-                    self.context.source_frame, self.context.source_timestamp_ns, plan, blinker, distance_plan, reverse, scene, horn)
+                    self.context.source_frame, self.context.source_timestamp_ns, plan, blinker, distance_plan, reverse, scene)
 
   def prepare_side(self, frame_id, strips, encode=True):
     """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),

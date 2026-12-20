@@ -9,7 +9,7 @@ INDEX_KEYS = ('PAST_FRAME_STEP', 'PAST_STORE_COUNT', 'SLOTS_S', 'SLOTS_M', 'CELL
               'LAMP_METRES_BACK', 'MOTION_TICKS', 'LABEL_AHEAD', 'COLD_START_FRAMES', 'MEMORY_STEP', 'MEMORY_PHASE')
 # the shipped heads, by the first weight of each
 HEADS = (('plan', 'plan_head.3.weight'), ('blinker', 'blink_head.3.weight'), ('reverse', 'reverse_head.3.weight'),
-         ('lane', 'lane_head.3.weight'), ('lead', 'lead_head.3.weight'), ('horn', 'horn_head.3.weight'))
+         ('lane', 'lane_head.3.weight'), ('lead', 'lead_head.3.weight'))
 
 
 def motion_inputs(weights):

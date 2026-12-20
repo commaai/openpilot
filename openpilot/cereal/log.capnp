@@ -1119,8 +1119,6 @@ struct ModelDataV2 {
     leftBlinkerProbs @1 :List(Float32);
     rightBlinkerProbs @2 :List(Float32);
     reverseProbs @3 :List(Float32);
-    # probability that the driver presses the horn between now and each horizon in t (0 = pressed now); for the UI only, no alert
-    hornProbs @4 :List(Float32);
   }
 
   # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model

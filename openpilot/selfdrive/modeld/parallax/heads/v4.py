@@ -1,4 +1,4 @@
-"""Parallax V4.1.3: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
+"""Parallax V4.1.2: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
 vision grid, the early cells of the history slots, its own motion, the lamps, and a summary and memory made from the mean of the
 vision grid (context/v4.py). Same outputs and plan format as heads.head.Head. The weights file holds the network, the plan head,
 the context statistics and the glimpse sizes, so a new file of the same kind replaces it without code changes; parallax_v4.json
@@ -37,7 +37,7 @@ LEAD_SCALE = np.array([50., 5., 10., 3.], np.float32)
 LAMP_NEVER = np.zeros(80, np.float32)
 LAMP_NEVER[[74, 77]], LAMP_NEVER[[75, 78]] = np.log1p(LAMP_CAP_S), np.log1p(LAMP_CAP_M)
 
-NAME = "V4.1.3"  # shown on the home screen
+NAME = "V4.1.2"  # shown on the home screen
 # shown in the model settings, a few plain lines written with the head
 DESCRIPTION = ("Does not use the big model's plan: it decides from the camera features, its memory and the blinker.\n" +
                "Does not read the car's own motion: it predicts it from the camera.\n" +
@@ -112,9 +112,8 @@ class V4Head(Head):
     self.has_plan = "plan_head.1" in self.linear
     self.has_blinker = "blink_head.1" in self.linear
     self.has_reverse = "reverse_head.1" in self.linear
-    self.has_horn = "horn_head.1" in self.linear
     self.has_scene = "lane_head.1" in self.linear and "lead_head.1" in self.linear
-    self.plan = self.blinker = self.reverse = self.horn = self.scene_raw = None
+    self.plan = self.blinker = self.reverse = self.scene_raw = None
     self.ask = p["memoryk.weight"].shape[1]
     self.glimpses = p["content.weight"].shape[1] // 512
     # rich memory: the glimpse positions cover 32 current tokens plus 32 per past frame (0 = no past read)
@@ -216,9 +215,6 @@ class V4Head(Head):
     if self.has_reverse:
       logits = fc("reverse_head.3", _silu(fc("reverse_head.1", self._norm("reverse_head.0", features))))[:, 0]
       self.reverse = (1. / (1. + np.exp(-logits))).mean(axis=0)
-    if self.has_horn:   # the horn between now and each horizon (UI only)
-      logits = fc("horn_head.3", _silu(fc("horn_head.1", self._norm("horn_head.0", features))))[:, 0]
-      self.horn = (1. / (1. + np.exp(-logits))).mean(axis=0)
     if self.has_scene:   # lane lines, road edges and leads (UI only): raw outputs, decoded by scene()
       self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
@@ -252,7 +248,7 @@ class V4Head(Head):
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
-    self.plan = self.blinker = self.reverse = self.horn = self.scene_raw = None
+    self.plan = self.blinker = self.reverse = self.scene_raw = None
     if self.side is None:
       side_tokens = None
     elif side_tokens is not None:

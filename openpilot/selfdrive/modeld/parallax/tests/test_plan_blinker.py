@@ -13,22 +13,20 @@ PACKAGED = v4.weights   # the packaged loader, kept before the tests patch it
 HORIZONS = np.array([.25, .5, 1., 1.5, 2., 3., 4., 6., 8., 10.], np.float32)
 
 
-def with_heads(blink=True, distance=True, reverse=False, horn=False, seed=0):
-  """the packaged V4 weights plus a plan head (time to 10 s, optionally the distance part) and optionally blinker / reverse / horn
-  heads"""
+def with_heads(blink=True, distance=True, reverse=False, seed=0):
+  """the packaged V4 weights plus a plan head (time to 10 s, optionally the distance part) and optionally blinker / reverse heads"""
   p = dict(PACKAGED())
   rng = np.random.default_rng(seed)
   width = p["plan_head.0.weight"].shape[-1]
   n_out = len(HORIZONS) * len(H.PLAN_CHANNELS) + (len(H.PLAN_DISTANCES) * len(H.DISTANCE_CHANNELS) if distance else 0)
-  # the packaged weights may carry their own plan / blinker / reverse / horn heads: the test builds its own
-  for k in [k for k in p if k.startswith(("plan_head.", "plan_mean", "plan_std", "plan_horizons", "blink_head.", "reverse_head.", "horn_head."))]:
+  # the packaged weights may carry their own plan / blinker / reverse heads: the test builds its own
+  for k in [k for k in p if k.startswith(("plan_head.", "plan_mean", "plan_std", "plan_horizons", "blink_head.", "reverse_head."))]:
     del p[k]
 
   def lin(name, i, o):
     p[f"{name}.weight"] = (rng.standard_normal((1, o, i)) / np.sqrt(i)).astype(np.float32)
     p[f"{name}.bias"] = np.zeros((1, o), np.float32)
-  heads = {"plan_head": (128, n_out)} | ({"blink_head": (128, 12)} if blink else {}) | ({"reverse_head": (64, 6)} if reverse else {}) | \
-          ({"horn_head": (64, 6)} if horn else {})
+  heads = {"plan_head": (128, n_out)} | ({"blink_head": (128, 12)} if blink else {}) | ({"reverse_head": (64, 6)} if reverse else {})
   for name, (hidden, out) in heads.items():
     p[f"{name}.0.weight"] = np.ones((1, width), np.float32)
     p[f"{name}.0.bias"] = np.zeros((1, width), np.float32)
@@ -65,20 +63,6 @@ class TestPlanBlinker(unittest.TestCase):
       self.assertIsNone(a.reverse_probs())
       probs = b.reverse_probs()
       self.assertEqual(probs.shape, (len(H.BLINKER_HORIZONS),))
-      self.assertTrue(((probs > 0) & (probs < 1)).all())
-
-  def test_horn_head_does_not_change_actions(self):
-    a, b = self.head(reverse=True), self.head(reverse=True, horn=True)
-    for case in range(3):
-      args = inputs(case)
-      np.testing.assert_array_equal(a.predict(*args), b.predict(*args))
-      np.testing.assert_array_equal(a.path(10.), b.path(10.))
-      np.testing.assert_array_equal(a.blinker_probs(), b.blinker_probs())
-      np.testing.assert_array_equal(a.reverse_probs(), b.reverse_probs())
-      self.assertIsNone(a.horn_probs())
-      probs = b.horn_probs()
-      self.assertEqual(probs.shape, (len(H.BLINKER_HORIZONS),))
-      self.assertEqual(probs.dtype, np.float32)
       self.assertTrue(((probs > 0) & (probs < 1)).all())
 
   def test_time_and_distance_plan(self):

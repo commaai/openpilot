@@ -33,7 +33,7 @@ PLAN_CHANNELS = ("x", "y", "speed", "accel", "heading")
 # the plan's distance part (heads trained with it): points along the driven path, metres
 PLAN_DISTANCES = np.array([5., 10., 20., 30., 45., 60., 80., 100., 150., 200.], np.float32)
 DISTANCE_CHANNELS = ("y", "heading", "log1p_time")
-# the blinker, reverse and horn heads: seconds from the frame (runner.BLINKER_T)
+# the blinker and reverse heads: seconds from the frame (runner.BLINKER_T)
 BLINKER_HORIZONS = (0., 2., 4., 6., 8., 10.)
 # side view (arm C): 50 tokens per history slot, 5 x 5 per side of the wide camera, 28 to 58 deg left and right
 SIDE_YAW, SIDE_FOV, SIDE_CELLS = 43., 30., 50
@@ -134,8 +134,7 @@ class Head:
     self.has_plan = "plan_head.1" in self.linear
     self.has_blinker = "blink_head.1" in self.linear
     self.has_reverse = "reverse_head.1" in self.linear
-    self.has_horn = "horn_head.1" in self.linear
-    self.blinker = self.reverse = self.horn = None
+    self.blinker = self.reverse = None
     self.has_audio = "audio.out.weight" in p
     self.plan = None
     # side view: present when the head file carries side_* weights (one seed)
@@ -242,9 +241,6 @@ class Head:
     if self.has_reverse:
       logits = fc("reverse_head.3", _silu(fc("reverse_head.1", self._norm("reverse_head.0", features))))[:, 0]
       self.reverse = (1. / (1. + np.exp(-logits))).mean(axis=0)
-    if self.has_horn:
-      logits = fc("horn_head.3", _silu(fc("horn_head.1", self._norm("horn_head.0", features))))[:, 0]
-      self.horn = (1. / (1. + np.exp(-logits))).mean(axis=0)
     return out[:, 0]
 
   def zero_tokens(self):
@@ -264,7 +260,7 @@ class Head:
         # one entry per slot; a slot frame without tokens (no strips, or not encoded in time) reads black strips, as training
         zero = self.zero_tokens()
         side_tokens = np.stack([zero[j] if t is None else np.asarray(t, np.float32).reshape(SIDE_CELLS, -1) for j, t in enumerate(side_tokens)])
-    self.plan = self.blinker = self.reverse = self.horn = None
+    self.plan = self.blinker = self.reverse = None
     if audio is not None:
       mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
@@ -319,8 +315,3 @@ class Head:
     """The last predict() call's probability that the car is in reverse at BLINKER_HORIZONS, float32 [len(BLINKER_HORIZONS)], or None
     without reverse weights."""
     return None if getattr(self, "reverse", None) is None else self.reverse.astype(np.float32)
-
-  def horn_probs(self):
-    """The last predict() call's probability that the driver presses the horn between now and each of BLINKER_HORIZONS (0 = pressed
-    now), float32 [len(BLINKER_HORIZONS)], or None without horn weights. For the UI only."""
-    return None if getattr(self, "horn", None) is None else self.horn.astype(np.float32)

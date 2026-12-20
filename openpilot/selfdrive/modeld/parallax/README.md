@@ -72,10 +72,6 @@ V4.1.2 trains on the same recipe with more of his takeovers, more of them with t
 moment in one fold, the side strips of the takeover rows at the camera's full brightness range as the car reads them, and the blinker
 held on where his early cancel would show the car a blinker it does not have.
 
-V4.1.3 trains the side view in the fleet stage too (the fleet rows' side strips, newest slot), adds the takeovers of the first drive
-of 2026-12-20, and has a horn output: the probability that the driver presses the horn, for the UI only (its toggle is off by
-default; no driving output reads it).
-
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
