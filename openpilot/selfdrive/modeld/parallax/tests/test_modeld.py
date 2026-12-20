@@ -25,7 +25,7 @@ def model_state(parallax=True):
   return state
 
 
-def frame_events(state, publish, row, index, speed, curvature, left=False, right=False, valid=True):
+def frame_events(state, publish, row, index, speed, curvature, left=False, right=False, valid=True, blindspot=(False, False)):
   outputs = state._decode_output(row.copy())
   model = log.Event.new_message()
   model.init('modelV2')
@@ -36,7 +36,7 @@ def frame_events(state, publish, row, index, speed, curvature, left=False, right
   model.logMonoTime = driving.logMonoTime = t
   modeld.fill_model_msg(model, outputs, fallback, publish, index, index, index, 0., t, 0., valid)
   model.modelV2.big = True
-  car = SimpleNamespace(vEgo=speed, leftBlinker=left, rightBlinker=right)
+  car = SimpleNamespace(vEgo=speed, leftBlinker=left, rightBlinker=right, leftBlindspot=blindspot[0], rightBlindspot=blindspot[1])
   model.modelV2.action = modeld.parallax_action(state.parallax_runner, model.modelV2, state.parallax_row, car, curvature, fallback, valid)
   modeld.fill_driving_model_data(driving, model)
   return model, driving
@@ -95,3 +95,13 @@ def test_bad_graph_falls_back(monkeypatch, tmp_path):
   monkeypatch.setenv('PARALLAX_V3_MODEL', str(path))
   monkeypatch.setattr(modeld.cloudlog, 'exception', lambda *_: None)
   assert modeld.replay_graph(True) is None
+
+
+def test_blind_spot_reaches_the_context():
+  """modeld's path (parallax_action) hands carState's blind-spot bits to the head's context before the step, as the lamp ring
+  reads them"""
+  state, publish = model_state(), modeld.PublishState()
+  row = np.zeros(WIDTH, np.float32)
+  for index, spot in enumerate([(False, False), (True, False), (False, True)]):
+    frame_events(state, publish, row, index, 8.5, 0., blindspot=spot)
+    assert state.parallax_runner.context.blindspot == spot

@@ -54,7 +54,7 @@ def run(model, warp, samples):
     stamp = round(i * DT_MDL * 1e9)
     event.logMonoTime = driving.logMonoTime = stamp
     speed = float(speed)
-    car = SimpleNamespace(vEgo=speed, leftBlinker=bool(left), rightBlinker=bool(right))
+    car = SimpleNamespace(vEgo=speed, leftBlinker=bool(left), rightBlinker=bool(right), leftBlindspot=False, rightBlindspot=False)
     baseline = modeld.get_action_from_model(outputs, previous, *action_t, speed, plan, lane, False, None, slowdown)
     modeld.fill_model_msg(event, outputs, baseline, publish, i, i, i, 0., stamp, 0., True)
     event.modelV2.big = True
