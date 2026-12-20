@@ -1,5 +1,5 @@
 {
- "sha256": "3d158844411ed763a7afa8aba3df868b3f2edcb22576ed11f4a4563ee90d832b",
+ "sha256": "0fd3f90f9f2272a0c8a002c5c1f2c1dfeb7c50640564cece2367ded223e76dbf",
  "source": "weights.npz",
  "arm": "Vg",
  "seed": 43,
@@ -82,5 +82,10 @@
    -1.0725287199020386,
    -0.5551662445068359
   ]
- ]
+ ],
+ "scene": {
+  "lane": "/mnt/storage/parallax_policyfree/v4/arms/Vg-r2u-rec-k2s-side-a/s43/all/weights.npz",
+  "lead": "/mnt/storage/parallax_policyfree/v4/arms/Vg-r2u-rec-k2s-side-a/s43/all/weights.npz",
+  "lead_refresh": "/mnt/storage/plan-long-revanced-20261214/park54/corr/recfind/lead_refresh_v404.npz"
+ }
 }

@@ -50,7 +50,7 @@ from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
-from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
+from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
@@ -314,12 +314,13 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
         cloudlog.exception('Parallax replay frame rejected')
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
-    runner.last_distance_plan, runner.last_requests = result.ui_distance_plan(), result.blinker
+    runner.last_distance_plan, runner.last_requests, runner.last_reverse = result.ui_distance_plan(), result.blinker, result.reverse
+    runner.last_scene = result.scene
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
-    runner.last_action = runner.last_plan = runner.last_distance_plan = runner.last_requests = None
+    runner.last_action = runner.last_plan = runner.last_distance_plan = runner.last_requests = runner.last_reverse = runner.last_scene = None
   return runner.last_action is not None
 
 
@@ -335,10 +336,26 @@ def parallax_output(runner, model_v2, fallback):
       distance, dx, dy, dheading, dtime = runner.last_distance_plan.T.tolist()
       plan.update(distance=distance, distanceX=dx, distanceY=dy, distanceHeading=dheading, distanceTime=dtime)
     model_v2.parallaxPlan = plan
-  if runner.last_requests is not None:
-    # selfdrived turns these into blinker request alerts
-    left, right = runner.last_requests.T.tolist()
-    model_v2.modelRequests = {'t': list(BLINKER_T), 'leftBlinkerProbs': left, 'rightBlinkerProbs': right}
+  reverse = getattr(runner, 'last_reverse', None)
+  if runner.last_requests is not None or reverse is not None:
+    # selfdrived turns these into blinker / reverse request alerts
+    requests = {'t': list(BLINKER_T)}
+    if runner.last_requests is not None:
+      left, right = runner.last_requests.T.tolist()
+      requests.update(leftBlinkerProbs=left, rightBlinkerProbs=right)
+    if reverse is not None:
+      requests['reverseProbs'] = reverse.tolist()
+    model_v2.modelRequests = requests
+  scene = getattr(runner, 'last_scene', None)
+  if scene is not None:
+    # only the UI reads this field (lane lines, road edges and leads of the head)
+    model_v2.parallaxScene = {
+      'x': scene['x'].tolist(),
+      'laneLinesY': scene['lane_y'].ravel().tolist(), 'laneLineStds': scene['lane_std'].ravel().tolist(), 'laneLineProbs': scene['lane_prob'].tolist(),
+      'roadEdgesY': scene['edge_y'].ravel().tolist(), 'roadEdgeStds': scene['edge_std'].ravel().tolist(),
+      'leads': [{'prob': float(p), 't': list(LEAD_T), 'x': lead[:, 0].tolist(), 'y': lead[:, 1].tolist(), 'v': lead[:, 2].tolist(), 'a': lead[:, 3].tolist()}
+                for p, lead in zip(scene['lead_prob'], scene['lead'], strict=True)],
+    }
   return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 

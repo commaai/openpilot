@@ -35,3 +35,24 @@ def test_blinker_output(monkeypatch):
     np.testing.assert_allclose(m.modelRequests.leftBlinkerProbs, BLINKER[:, 0], rtol=1e-6)
     np.testing.assert_allclose(m.modelRequests.rightBlinkerProbs, BLINKER[:, 1], rtol=1e-6)
     assert len(m.modelRequests.reverseProbs) == 0
+
+
+REVERSE = np.linspace(0.02, 0.6, len(BLINKER_T)).astype(np.float32)
+
+
+def test_reverse_output(monkeypatch):
+  step = ParallaxRunner.step
+
+  def step_with_reverse(self, *args, **kwargs):
+    result = step(self, *args, **kwargs)
+    return None if result is None else dataclasses.replace(result, reverse=REVERSE)
+
+  monkeypatch.setattr(ParallaxRunner, 'step', step_with_reverse)
+  messages = [model.modelV2 for model, _ in simulated_messages()]
+  with_plan = [m for m in messages if len(m.parallaxPlan.x)]
+  assert len(with_plan) > 0
+  for m in with_plan:
+    # a head with a reverse output and no blinker output: reverse only
+    np.testing.assert_allclose(m.modelRequests.t, BLINKER_T)
+    np.testing.assert_allclose(m.modelRequests.reverseProbs, REVERSE, rtol=1e-6)
+    assert len(m.modelRequests.leftBlinkerProbs) == 0

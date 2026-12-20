@@ -1124,6 +1124,30 @@ struct ModelDataV2 {
   # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model
   parallaxHead @30 :Text;
 
+  # the Parallax head's lane lines, road edges and leads (trained on the driving model's), for the UI only: no other process reads them
+  parallaxScene @31 :ParallaxScene;
+
+  struct ParallaxScene {
+    x @0 :List(Float32);  # metres ahead of each point
+    # 4 lines (far left, left, right, far right) x len(x) points, flattened by line: y right (m) and its std
+    laneLinesY @1 :List(Float32);
+    laneLineStds @2 :List(Float32);
+    laneLineProbs @3 :List(Float32);
+    # 2 road edges (left, right) x len(x) points, flattened by edge
+    roadEdgesY @4 :List(Float32);
+    roadEdgeStds @5 :List(Float32);
+    leads @6 :List(Lead);
+
+    struct Lead {
+      prob @0 :Float32;
+      t @1 :List(Float32);  # seconds from the frame
+      x @2 :List(Float32);  # m ahead
+      y @3 :List(Float32);  # m, right positive
+      v @4 :List(Float32);  # m/s
+      a @5 :List(Float32);  # m/s^2
+    }
+  }
+
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
   leadsDEPRECATED @11 :List(LeadDataV2DEPRECATED);
 

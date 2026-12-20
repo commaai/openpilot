@@ -75,7 +75,13 @@ class StopPoint:
 
   @staticmethod
   def _get_planned_stop(model) -> float | None:
-    vx, px = np.array(model.velocity.x), np.array(model.position.x)
+    # the Parallax head's own plan when modeld sends one (the plan that drives), else the driving model's
+    plan = model.parallaxPlan
+    if len(plan.speed) and len(plan.speed) == len(plan.x):
+      vx, px = np.r_[0., plan.speed], np.r_[0., plan.x]
+      vx[0] = vx[1]
+    else:
+      vx, px = np.array(model.velocity.x), np.array(model.position.x)
     stopped = np.flatnonzero(vx < STOP_SPEED)
     if not stopped.size or len(vx) != len(px):
       return None
@@ -156,7 +162,11 @@ class ModelRenderer(BaseModelRenderer):
 
   def _update_lead_bars(self, sm):
     plan = sm['longitudinalPlan']
-    if plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and len(sm['modelV2'].leadsV3) > 1:
+    scene_leads = list(sm['modelV2'].parallaxScene.leads) if ui_state.parallax_scene else []
+    if plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and len(scene_leads) > 1 and all(len(lead.x) for lead in scene_leads[:2]):
+      # the Parallax head's leads in place of the driving model's (the same frame and sign as leadsV3); radar leads stay as they are
+      leads = [(lead.prob > 0.5, lead.x[0], -lead.y[0]) for lead in scene_leads[:2]]
+    elif plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and len(sm['modelV2'].leadsV3) > 1:
       leads = [(lead.prob > 0.5, lead.x[0], -lead.y[0]) for lead in list(sm['modelV2'].leadsV3)[:2]]
     else:
       radar = sm['radarState']

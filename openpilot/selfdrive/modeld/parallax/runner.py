@@ -39,6 +39,10 @@ class Forecast:
   # the head's plan by distance along the path: distance (m), y right (m), heading right (deg), time to get there (s),
   # from the same point as plan. None without distance plan weights
   distance_plan: np.ndarray | None = None
+  # probability that the car is in reverse at BLINKER_T, float32 [len(BLINKER_T)], None without reverse weights
+  reverse: np.ndarray | None = None
+  # the head's lane lines, road edges and leads (heads.v4.V4Head.scene), None without those weights; the UI draws them
+  scene: dict | None = None
 
   def ui_plan(self):
     """The head's plan moved to Big's plan point, so it starts where Big's path starts. Columns as Head.path."""
@@ -103,6 +107,8 @@ class ParallaxRunner:
     self.last_plan = None  # the last forecast's Forecast.ui_plan, held with the controls
     self.last_distance_plan = None  # the last forecast's Forecast.ui_distance_plan, held with the controls
     self.last_requests = None  # the last forecast's Forecast.blinker, held with the controls
+    self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
+    self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
     self.held = 0
 
   def reset(self):
@@ -111,6 +117,8 @@ class ParallaxRunner:
     self.last_plan = None
     self.last_distance_plan = None
     self.last_requests = None
+    self.last_reverse = None
+    self.last_scene = None
     self.held = 0
 
   def plan_views(self) -> set[PlanView]:
@@ -118,7 +126,7 @@ class ParallaxRunner:
     views = set()
     if self.heads.has_plan and float(np.max(self.heads.params["plan_horizons"])) > TIME_VIEW_MIN:
       views.add(PlanView.TIME)
-    if hasattr(self.heads, "distance_path"):
+    if getattr(self.heads, "has_distance_plan", False):
       views.add(PlanView.DISTANCE)
     return views
 
@@ -155,8 +163,13 @@ class ParallaxRunner:
       # also when stopped: the curvature output needs no speed, so the wheel can move before the car does
       desired_curvature = float(blend * from_curvature + (1. - blend) * from_yaw)
       plan = self.heads.path(speed)
+      # heads without these outputs (or without the methods, as V4) give None: modeld then publishes no requests / distance plan
+      blinker = self.heads.blinker_probs() if hasattr(self.heads, 'blinker_probs') else None
+      distance_plan = self.heads.distance_path() if hasattr(self.heads, 'distance_path') else None
+      reverse = self.heads.reverse_probs() if hasattr(self.heads, 'reverse_probs') else None
+      scene = self.heads.scene(speed) if hasattr(self.heads, 'scene') else None
       return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
-                      self.context.source_frame, self.context.source_timestamp_ns, plan)
+                      self.context.source_frame, self.context.source_timestamp_ns, plan, blinker, distance_plan, reverse, scene)
     except Exception:
       self.reset()
       raise

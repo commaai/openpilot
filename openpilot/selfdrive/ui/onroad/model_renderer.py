@@ -147,11 +147,39 @@ class ModelRenderer(Widget):
 
     self._lane_line_probs = np.array(model.laneLineProbs, dtype=np.float32)
     self._road_edge_stds = np.array(model.roadEdgeStds, dtype=np.float32)
+    if ui_state.parallax_scene:
+      self._use_parallax_scene(model.parallaxScene)
     self._acceleration_x = np.array(model.acceleration.x, dtype=np.float32)
     self._lane_draw_distance = float(model.position.x[-1]) if len(model.position.x) else 0.
     # the settings can change the view while driving
     self._plan_view = ui_state.parallax_plan_view
     self._use_parallax_plan(model.parallaxPlan)
+
+  def _use_parallax_scene(self, scene):
+    """Draw the Parallax head's lane lines and road edges instead of the driving model's when modeld sends them. The heights
+    stay the driving model's (the head has no z): each point takes the z of the driving model's line at that distance."""
+    x = np.array(scene.x, dtype=np.float32)
+    n = len(x)
+    lanes, lane_std = np.array(scene.laneLinesY, dtype=np.float32), np.array(scene.laneLineStds, dtype=np.float32)
+    edges, edge_std = np.array(scene.roadEdgesY, dtype=np.float32), np.array(scene.roadEdgeStds, dtype=np.float32)
+    probs = np.array(scene.laneLineProbs, dtype=np.float32)
+    if n < 2 or lanes.size != 4 * n or edges.size != 2 * n or probs.size != 4 or lane_std.size != 4 * n or edge_std.size != 2 * n:
+      return
+    if not np.isfinite(np.r_[x, lanes, edges, probs, edge_std]).all() or not (np.diff(x) > 0).all():
+      return
+
+    def points(line, y):
+      ref = line.raw_points
+      z = np.interp(x, ref[:, 0], ref[:, 2]) if ref.ndim == 2 and len(ref) else np.zeros(n, np.float32)
+      return np.column_stack((x, y, z)).astype(np.float32)
+
+    for i, y in enumerate(lanes.reshape(4, n)):
+      self._lane_lines[i].raw_points = points(self._lane_lines[i], y)
+    for i, y in enumerate(edges.reshape(2, n)):
+      self._road_edges[i].raw_points = points(self._road_edges[i], y)
+    self._lane_line_probs = probs
+    # one std per edge, as the driving model's roadEdgeStds: the nearest point's
+    self._road_edge_stds = edge_std.reshape(2, n)[:, 0]
 
   def _use_parallax_plan(self, plan):
     """Draw the Parallax head's own plan instead of Big's path when modeld sends one. Only the drawing changes."""

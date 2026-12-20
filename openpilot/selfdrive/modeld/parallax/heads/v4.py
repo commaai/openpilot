@@ -18,7 +18,15 @@ import numpy as np
 
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
-from .head import Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, side_geometry
+from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, side_geometry
+
+# lane lines and road edges (lane_head): 4 lines x 5 points y, their log std, 2 edges x 5 y, their log std (standardised with lane_mean /
+# lane_std), then 4 line probability logits; points at LANE_X m ahead. leads (lead_head): 3 x (probability logit, then x / 50, y / 5,
+# (speed - ego) / 10, accel / 3 at LEAD_T s)
+LANE_X = np.array([0., 6.75, 18.75, 36.75, 60.75], np.float32)
+LANE_REG = 60
+LEAD_T = (0., 2., 4., 6., 8., 10.)
+LEAD_SCALE = np.array([50., 5., 10., 3.], np.float32)
 
 NAME = "V4.0.4"  # shown on the home screen
 # shown in the model settings, a few plain lines written with the head
@@ -61,7 +69,10 @@ class V4Head(Head):
     self.params = p
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items() if k.endswith(".weight") and v.ndim == 3}
     self.has_plan = "plan_head.1" in self.linear
-    self.plan = None
+    self.has_blinker = "blink_head.1" in self.linear
+    self.has_reverse = "reverse_head.1" in self.linear
+    self.has_scene = "lane_head.1" in self.linear and "lead_head.1" in self.linear
+    self.plan = self.blinker = self.reverse = self.scene_raw = None
     self.ask = p["memoryk.weight"].shape[1]
     self.glimpses = p["content.weight"].shape[1] // 512
     self.looks = p["look.weight"].shape[1] // 36
@@ -126,13 +137,43 @@ class V4Head(Head):
       raise ValueError("Nonfinite Parallax V4 forecast")
     if self.has_plan:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
+    if self.has_blinker:
+      logits = fc("blink_head.3", _silu(fc("blink_head.1", self._norm("blink_head.0", features))))[:, 0]
+      self.blinker = (1. / (1. + np.exp(-logits))).mean(axis=0).reshape(len(BLINKER_HORIZONS), 2)
+    if self.has_reverse:
+      logits = fc("reverse_head.3", _silu(fc("reverse_head.1", self._norm("reverse_head.0", features))))[:, 0]
+      self.reverse = (1. / (1. + np.exp(-logits))).mean(axis=0)
+    if self.has_scene:   # lane lines, road edges and leads (UI only): raw outputs, decoded by scene()
+      self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features))))[:, 0].mean(axis=0)
+                             for name in ("lane_head", "lead_head"))
     return out[:, 0]
+
+  def scene(self, speed):
+    """The last predict() call's lane lines, road edges and leads (trained on Big's outputs; for the UI only), or None without
+    the lane_head / lead_head weights. speed: the measured speed given to the context.
+
+    Returns dict: x [5] (m ahead), lane_y [4, 5] and lane_std [4, 5] (m, y right; far left, left, right, far right), lane_prob [4],
+    edge_y [2, 5], edge_std [2, 5], lead_prob [3], lead [3, 6, 4] (x m, y m right, speed m/s, accel m/s²) at LEAD_T."""
+    if self.scene_raw is None:
+      return None
+    lane, lead = self.scene_raw
+    p = self.params
+    reg = lane[:LANE_REG] * p["lane_std"] + p["lane_mean"]
+    lead = lead.reshape(3, 1 + len(LEAD_T) * 4)
+    traj = lead[:, 1:].reshape(3, len(LEAD_T), 4) * LEAD_SCALE
+    traj[..., 2] += speed
+    out = {"x": LANE_X.copy(), "lane_y": reg[:20].reshape(4, 5), "lane_std": np.exp(reg[20:40]).reshape(4, 5),
+           "lane_prob": 1. / (1. + np.exp(-lane[LANE_REG:])), "edge_y": reg[40:50].reshape(2, 5), "edge_std": np.exp(reg[50:60]).reshape(2, 5),
+           "lead_prob": 1. / (1. + np.exp(-lead[:, 0])), "lead": traj}
+    if not all(np.isfinite(v).all() for v in out.values()):
+      raise ValueError("Nonfinite Parallax V4 scene")
+    return {k: v.astype(np.float32) for k, v in out.items()}
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
     that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
-    self.plan = None
+    self.plan = self.blinker = self.reverse = self.scene_raw = None
     if self.side is None:
       side_tokens = None
     elif side_tokens is not None:

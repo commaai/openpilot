@@ -81,6 +81,26 @@ class V4Toggle(BigParamControl):
       self.trigger_shake()
 
 
+class SceneToggle(BigToggle):
+  """Param ParallaxScene (on by default): lane lines, road edges and leads from the driving model you picked where it has them,
+  else from the big model. A tap changes it with the car off and shakes onroad."""
+  def __init__(self):
+    super().__init__("road lines, leads", "from this model", initial_state=ui_state.params.get("ParallaxScene", return_default=True),
+                     description="The lane lines, road edges and lead cars on the road view come from the driving model you picked.\n" +
+                                 "Off, or with a model that does not have them: from the big model.")
+
+  def refresh(self):
+    self.set_checked(ui_state.params.get("ParallaxScene", return_default=True))
+
+  def _handle_mouse_release(self, mouse_pos):
+    if not ui_state.is_offroad():
+      self.trigger_shake()
+      return
+    super()._handle_mouse_release(mouse_pos)
+    ui_state.params.put_bool("ParallaxScene", self._checked, block=True)
+    ui_state.parallax_scene = self._checked
+
+
 class ModelLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -92,6 +112,7 @@ class ModelLayoutMici(NavScroller):
                                      toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked, block=True),
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
+    self._scene = SceneToggle()
     self._v4 = V4Toggle()
     # the model driving now, from modeld's last start
     self._model_name = GreyBigButton("driving", "")
@@ -100,6 +121,7 @@ class ModelLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._plan_view,
       self._blinker_alerts,
+      self._scene,
       self._v4,
       self._model_name,
     ])
@@ -114,5 +136,6 @@ class ModelLayoutMici(NavScroller):
     ui_state.update_params()
     self._plan_view.refresh()
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
+    self._scene.refresh()
     self._v4.refresh()
     self._model_name.set_value(ui_state.parallax_model_name or "")
