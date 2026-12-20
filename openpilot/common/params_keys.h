@@ -143,5 +143,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ChestnutLoading", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"ChestnutRetry", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
     {"ParallaxV4", {PERSISTENT, BOOL, "0"}},
+    {"ParallaxPlanView", {PERSISTENT, INT, "0"}},
     {"Version", {PERSISTENT, STRING}},
 };

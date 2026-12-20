@@ -1101,6 +1101,13 @@ struct ModelDataV2 {
     speed @3 :List(Float32);
     accel @4 :List(Float32);
     heading @5 :List(Float32);
+    # the same path by distance along it: distance (m), then x forward (m), y right (m), heading right (deg) and the
+    # time to get there (s), from the same point as the time plan
+    distance @6 :List(Float32);
+    distanceX @7 :List(Float32);
+    distanceY @8 :List(Float32);
+    distanceHeading @9 :List(Float32);
+    distanceTime @10 :List(Float32);
   }
 
   # what the model asks the driver to do, selfdrived shows them as alerts (selfdrive/selfdrived/model_requests.py)

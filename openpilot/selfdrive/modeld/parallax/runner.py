@@ -35,20 +35,45 @@ class Forecast:
   plan: np.ndarray | None = None
   # probability of the left and right blinker on at BLINKER_T, float32 [len(BLINKER_T), 2], None without blinker weights
   blinker: np.ndarray | None = None
+  # the head's plan by distance along the path: distance (m), y right (m), heading right (deg), time to get there (s),
+  # from the same point as plan. None without distance plan weights
+  distance_plan: np.ndarray | None = None
 
   def ui_plan(self):
     """The head's plan moved to Big's plan point, so it starts where Big's path starts. Columns as Head.path."""
     if self.plan is None:
       return None
     t, x, y, speed, accel, heading = self.plan.T.astype(float)
-    psi = np.radians(heading)
-    x = x + PLAN_REFERENCE * (np.cos(psi) - 1.)
-    y = y + PLAN_REFERENCE * np.sin(psi)
+    x, y = to_big_plan_point(x, y, heading)
     return np.column_stack((t, x, y, speed, accel, heading)).astype(np.float32)
+
+  def ui_distance_plan(self):
+    """The distance plan with x added, moved to Big's plan point like ui_plan.
+    Columns: distance (m), x forward (m), y right (m), heading right (deg), time to get there (s)."""
+    if self.distance_plan is None:
+      return None
+    distance, y, heading, time_to = self.distance_plan.T.astype(float)
+    x = distance_x(distance, heading)
+    x, y = to_big_plan_point(x, y, heading)
+    return np.column_stack((distance, x, y, heading, time_to)).astype(np.float32)
 
   def as_action(self):
     """Create fields for a local ModelDataV2.Action builder without sending a message."""
     return {'desiredAcceleration': self.acceleration, 'desiredCurvature': self.curvature, 'shouldStop': self.should_stop}
+
+
+def to_big_plan_point(x, y, heading):
+  """Move plan points from the head's reference point to Big's plan point, PLAN_REFERENCE further forward on the car."""
+  psi = np.radians(heading)
+  return x + PLAN_REFERENCE * (np.cos(psi) - 1.), y + PLAN_REFERENCE * np.sin(psi)
+
+
+def distance_x(distance, heading):
+  """Forward position of points at these distances along the path, from the heading: the heading is taken to change
+  linearly between the points, starting at 0 at the car."""
+  s = np.r_[0., distance]
+  psi = np.radians(np.r_[0., heading])
+  return np.cumsum(np.diff(s) * np.cos((psi[1:] + psi[:-1]) / 2.))
 
 
 PARSER = Parser(ignore_missing=True)
@@ -75,6 +100,7 @@ class ParallaxRunner:
     self.heads = Head() if heads is None else heads
     self.last_action = None  # the last forecast's controls, modeld holds them through short skips
     self.last_plan = None  # the last forecast's Forecast.ui_plan, held with the controls
+    self.last_distance_plan = None  # the last forecast's Forecast.ui_distance_plan, held with the controls
     self.last_requests = None  # the last forecast's Forecast.blinker, held with the controls
     self.held = 0
 
@@ -82,6 +108,7 @@ class ParallaxRunner:
     self.context.reset()
     self.last_action = None
     self.last_plan = None
+    self.last_distance_plan = None
     self.last_requests = None
     self.held = 0
 

@@ -2,6 +2,7 @@ import colorsys
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass, field
+from enum import IntEnum
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
@@ -11,6 +12,18 @@ CLIP_MARGIN = 500
 MIN_DRAW_DISTANCE = 10.0
 MAX_DRAW_DISTANCE = 100.0
 PARALLAX_PATH_POINTS = 33  # the Parallax plan is drawn with as many points as Big's path
+
+
+class PlanView(IntEnum):
+  """Which Parallax plan is drawn, param ParallaxPlanView, read at start"""
+  TIME_6S = 0  # the time plan to 6 s
+  TIME_FULL = 1  # the whole time plan
+  DISTANCE = 2  # the distance plan
+
+
+PLAN_VIEW_TIME = {PlanView.TIME_6S: 6.0, PlanView.TIME_FULL: float('inf'), PlanView.DISTANCE: 6.0}
+DISTANCE_VIEW_TIME = 6.0  # s, the distance plan is drawn as far as the car gets in this time
+DISTANCE_VIEW_MIN = 20.0  # m, and at least this far, also when stopped
 
 STOCK_PATH_GRADIENT = Gradient(
   start=(0.0, 1.0),
@@ -67,6 +80,8 @@ class ModelRenderer(Widget):
     self._road_edges = [ModelPoints() for _ in range(2)]
     self._acceleration_x = np.empty((0,), dtype=np.float32)
     self._lane_draw_distance = 0.
+    plan_view = ui_state.params.get("ParallaxPlanView", return_default=True)
+    self._plan_view = PlanView(plan_view) if plan_view in list(PlanView) else PlanView.TIME_6S
 
     # Transform matrix (3x3 for car space to screen space)
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
@@ -156,14 +171,45 @@ class ModelRenderer(Widget):
     accel = np.r_[plan.accel[0], plan.accel]
     if not np.isfinite(np.r_[t, x, y, accel]).all() or not (np.diff(t) > 0).all():
       return
+    if self._plan_view == PlanView.DISTANCE and self._use_distance_plan(plan, t, accel):
+      return
+    # the time plan, to PLAN_VIEW_TIME seconds
+    keep = t <= PLAN_VIEW_TIME[self._plan_view] + 1e-3
+    t, x, y, accel = t[keep], x[keep], y[keep], accel[keep]
+    if len(t) < 2:
+      return
     # a smooth curve through the plan's points instead of straight segments, denser near the car like Big's
     t_draw = t[-1] * np.linspace(0., 1., PARALLAX_PATH_POINTS) ** 2
     x_draw = np.maximum.accumulate(monotone_cubic(t, x, t_draw))
     y_draw = monotone_cubic(t, y, t_draw)
+    self._set_parallax_path(x_draw, y_draw, np.interp(t_draw, t, accel))
+
+  def _use_distance_plan(self, plan, t, accel) -> bool:
+    """Draw the distance plan: points along the path by distance, so it also shows where the model wants to go when stopped."""
+    n = len(plan.distance)
+    if n == 0 or not (len(plan.distanceX) == len(plan.distanceY) == len(plan.distanceTime) == n):
+      return False
+    s = np.r_[0., plan.distance]
+    x = np.maximum.accumulate(np.r_[0., plan.distanceX])
+    y = np.r_[0., plan.distanceY]
+    time_to = np.maximum.accumulate(np.r_[0., plan.distanceTime])
+    if not np.isfinite(np.r_[s, x, y, time_to]).all() or not (np.diff(s) > 0).all():
+      return False
+    # as far as the car gets in DISTANCE_VIEW_TIME, at least DISTANCE_VIEW_MIN and at most MAX_DRAW_DISTANCE
+    reach = float(np.interp(DISTANCE_VIEW_TIME, time_to, s)) if time_to[-1] > DISTANCE_VIEW_TIME else s[-1]
+    s_end = min(max(reach, DISTANCE_VIEW_MIN), MAX_DRAW_DISTANCE, s[-1])
+    s_draw = s_end * np.linspace(0., 1., PARALLAX_PATH_POINTS) ** 2
+    x_draw = np.maximum.accumulate(monotone_cubic(s, x, s_draw))
+    y_draw = monotone_cubic(s, y, s_draw)
+    # the color shows the time plan's acceleration at the time the car gets to each point
+    self._set_parallax_path(x_draw, y_draw, np.interp(np.interp(s_draw, s, time_to), t, accel))
+    return True
+
+  def _set_parallax_path(self, x_draw, y_draw, accel_draw):
     # the head has no height, use Big's road height at the same distance
     z_draw = np.interp(x_draw, self._path.raw_points[:, 0], self._path.raw_points[:, 2])
     self._path.raw_points = np.column_stack((x_draw, y_draw, z_draw)).astype(np.float32)
-    self._acceleration_x = np.interp(t_draw, t, accel).astype(np.float32)
+    self._acceleration_x = accel_draw.astype(np.float32)
 
   def _update_leads(self, radar_state, path_x_array):
     """Update positions of lead vehicles"""

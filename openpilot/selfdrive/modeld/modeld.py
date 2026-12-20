@@ -311,12 +311,12 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
         cloudlog.exception('Parallax replay frame rejected')
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
-    runner.last_requests = result.blinker
+    runner.last_distance_plan, runner.last_requests = result.ui_distance_plan(), result.blinker
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
-    runner.last_action = runner.last_plan = runner.last_requests = None
+    runner.last_action = runner.last_plan = runner.last_distance_plan = runner.last_requests = None
   return runner.last_action is not None
 
 
@@ -327,7 +327,11 @@ def parallax_output(runner, model_v2, fallback):
   if runner.last_plan is not None:
     # only the UI reads this field
     t, x, y, plan_speed, accel, heading = runner.last_plan.T.tolist()
-    model_v2.parallaxPlan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
+    plan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
+    if runner.last_distance_plan is not None:
+      distance, dx, dy, dheading, dtime = runner.last_distance_plan.T.tolist()
+      plan.update(distance=distance, distanceX=dx, distanceY=dy, distanceHeading=dheading, distanceTime=dtime)
+    model_v2.parallaxPlan = plan
   if runner.last_requests is not None:
     # selfdrived turns these into blinker request alerts
     left, right = runner.last_requests.T.tolist()

@@ -7,6 +7,7 @@ import numpy as np
 
 from openpilot.selfdrive.modeld.parallax.heads import head as head_module
 from openpilot.selfdrive.modeld.parallax.heads.geometry import from_grid, make_cells
+from openpilot.selfdrive.modeld.parallax.runner import PLAN_REFERENCE as BIG_PLAN_POINT, Forecast
 from openpilot.selfdrive.modeld.parallax.tests.test_can import replay_can
 from openpilot.selfdrive.modeld.parallax.tests.test_head import fixture
 from openpilot.selfdrive.modeld.parallax.tests.test_modeld import simulated_messages
@@ -170,3 +171,78 @@ def test_renderer():
   process.start()
   process.join(60)
   assert process.exitcode == 0
+
+
+TIME_10S = [0.25, 0.5, 1., 1.5, 2., 3., 4., 6., 8., 10.]
+DISTANCES = [5., 10., 20., 30., 45., 60., 80., 100., 150., 200.]
+
+
+def full_plan(speed, curve=0.):
+  """A 10 s time plan and a distance plan at constant speed on a curve of this curvature (1/m, + right)."""
+  def on_curve(s):
+    if curve == 0.:
+      return s, np.zeros_like(s)
+    return np.sin(curve * s) / curve, (1. - np.cos(curve * s)) / curve
+
+  t, d = np.array(TIME_10S), np.array(DISTANCES)
+  x, y = on_curve(speed * t)
+  dx, dy = on_curve(d)
+  time_to = d / speed if speed > 0 else np.full_like(d, 1e3)
+  return SimpleNamespace(t=t.tolist(), x=x.tolist(), y=y.tolist(), accel=[.3] * 10, distance=d.tolist(), distanceX=dx.tolist(),
+                         distanceY=dy.tolist(), distanceHeading=np.degrees(curve * d).tolist(), distanceTime=time_to.tolist())
+
+
+def plan_view_checks():
+  from openpilot.selfdrive.ui.onroad.model_renderer import (DISTANCE_VIEW_MIN, DISTANCE_VIEW_TIME, PARALLAX_PATH_POINTS, ModelRenderer,
+                                                            PlanView)
+
+  def drawn(plan, view):
+    renderer = renderer_with_big_path(ModelRenderer)
+    renderer._plan_view = view
+    renderer._use_parallax_plan(plan)
+    return renderer._path.raw_points
+
+  plan = full_plan(10., curve=.01)
+  # default view: the 10 s plan is drawn exactly like the same plan cut at 6 s
+  cut = SimpleNamespace(t=plan.t[:8], x=plan.x[:8], y=plan.y[:8], accel=plan.accel[:8], distance=[], distanceX=[], distanceY=[],
+                        distanceHeading=[], distanceTime=[])
+  np.testing.assert_array_equal(drawn(plan, PlanView.TIME_6S), drawn(cut, PlanView.TIME_6S))
+  np.testing.assert_allclose(drawn(plan, PlanView.TIME_6S)[-1, :2], [plan.x[7], plan.y[7]], atol=1e-4)
+  # whole time plan: to the 10 s point
+  np.testing.assert_allclose(drawn(plan, PlanView.TIME_FULL)[-1, :2], [plan.x[9], plan.y[9]], atol=1e-4)
+  # distance plan: as far as the car gets in DISTANCE_VIEW_TIME, on the right for a right curve, like the time plan
+  points = drawn(plan, PlanView.DISTANCE)
+  assert points.shape == (PARALLAX_PATH_POINTS, 3)
+  arc = .01 * 10. * DISTANCE_VIEW_TIME
+  np.testing.assert_allclose(points[-1, :2], [np.sin(arc) / .01, (1. - np.cos(arc)) / .01], atol=.05)
+  assert (points[1:, 1] > 0).all()
+  np.testing.assert_allclose(np.interp(30., points[:, 0], points[:, 1]), np.interp(30., plan.x, plan.y), atol=.1)
+  # stopped: the time plan has no length, the distance plan still shows the path ahead
+  stopped = full_plan(0., curve=-.02)
+  assert drawn(stopped, PlanView.TIME_6S)[:, 0].max() < 1e-6
+  points = drawn(stopped, PlanView.DISTANCE)
+  arc = -.02 * DISTANCE_VIEW_MIN
+  np.testing.assert_allclose(points[-1, :2], [np.sin(arc) / -.02, (1. - np.cos(arc)) / -.02], atol=.05)
+  assert points[-1, 1] < 0
+  # no distance fields: the distance view draws the time plan
+  np.testing.assert_array_equal(drawn(cut, PlanView.DISTANCE), drawn(cut, PlanView.TIME_6S))
+
+
+def test_plan_views():
+  process = multiprocessing.get_context("spawn").Process(target=plan_view_checks)
+  process.start()
+  process.join(60)
+  assert process.exitcode == 0
+
+
+def test_distance_plan_points():
+  heading = np.array([0., 0., 5., 10., 20.])
+  distance = np.array([5., 10., 20., 30., 45.])
+  forecast = SimpleNamespace(distance_plan=np.column_stack((distance, np.zeros(5), np.zeros(5), np.ones(5))).astype(np.float32))
+  # straight: x is the distance, the same as the time plan's points
+  np.testing.assert_allclose(Forecast.ui_distance_plan(forecast)[:, 1], distance, atol=1e-4)
+  # turning: x falls behind the distance, and the move to Big's plan point matches the time plan's
+  forecast.distance_plan[:, 2] = heading
+  ui = Forecast.ui_distance_plan(forecast)
+  assert (ui[2:, 1] < distance[2:]).all() and (np.diff(ui[:, 1]) > 0).all()
+  np.testing.assert_allclose(ui[:, 2], BIG_PLAN_POINT * np.sin(np.radians(heading)), atol=1e-5)
