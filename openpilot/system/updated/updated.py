@@ -418,6 +418,8 @@ class Updater:
 def main() -> None:
   # own process group, so manager also stops git gc's children
   os.setpgrp()
+  # install handlers before setup so the settings update button's SIGHUP can't kill us
+  wait_helper = WaitTimeHelper()
   params = Params()
 
   if params.get_bool("DisableUpdates"):
@@ -440,7 +442,6 @@ def main() -> None:
 
     updater = Updater()
     update_failed_count = 0 # TODO: Load from param?
-    wait_helper = WaitTimeHelper()
 
     # invalidate old finalized update
     set_consistent_flag(False)
@@ -462,8 +463,9 @@ def main() -> None:
         # ensure we have some params written soon after startup
         updater.set_params(False, update_failed_count, exception)
 
-        if not system_time_valid() or first_run:
-          first_run = False
+        wait_for_first_run = first_run and wait_helper.user_request == UserRequest.NONE
+        first_run = False
+        if not system_time_valid() or wait_for_first_run:
           wait_helper.sleep(60)
           continue
 
