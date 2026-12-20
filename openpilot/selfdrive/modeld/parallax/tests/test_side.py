@@ -6,6 +6,7 @@ import numpy as np
 
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.selfdrive.modeld import modeld
+from ..context.runtime import SOURCE_LAG
 from ..heads.edge import LAYERS
 from ..heads.geometry import from_grid, make_cells
 from ..heads.head import Head
@@ -154,7 +155,7 @@ def test_token_store(monkeypatch):
     modeld.prepare_side(runner, side, np.zeros(3), buf, i)
     runner.heads.side.tokens = None  # not callable: step must not encode
   forecast, runner = drive(normal)
-  assert encoded == list(range(3, 60))  # frame i encodes its source frame i - 3
+  assert encoded == list(range(SOURCE_LAG, 60))  # frame i encodes its source frame i - SOURCE_LAG
   ctx = runner.context
   tokens, _ = ctx.side_inputs
   assert tokens[0] is not None and all(t is None or t.shape == (50, 32) for t in tokens)
@@ -183,8 +184,9 @@ def test_modeld_side_failures(monkeypatch):
   for failure in (no_cut, slow):
     actual, runner = drive(failure)
     assert actual is not None, failure.__name__
-    # frame 59 would have encoded source frame 56: it has no tokens now, and its slot reads frame 55's tokens (not black strips)
-    assert 56 not in runner.context.side_tokens and 55 in runner.context.side_tokens, failure.__name__
-    assert runner.context.side_inputs[0][0] is runner.context.side_tokens[55], failure.__name__
+    # frame 59 would have encoded its source frame: it has no tokens now, and its slot reads the frame before's tokens (not black strips)
+    source = 59 - SOURCE_LAG
+    assert source not in runner.context.side_tokens and source - 1 in runner.context.side_tokens, failure.__name__
+    assert runner.context.side_inputs[0][0] is runner.context.side_tokens[source - 1], failure.__name__
   without, _ = drive(lambda *_: None)
   assert not np.array_equal(reference.prediction, without.prediction)

@@ -51,7 +51,7 @@ def test_begin_finish_equals_step():
 
 def test_skipped_frame_is_not_a_source():
   """Frame 290 dropped (bridged) against a context where frame 290 repeats frame 289's taps: the source frame never is the
-  skipped one (the frame before it, 4 frames old, is read instead), and every other input is equal."""
+  skipped one (the real frame before it, SOURCE_LAG + 1 frames old, is read instead), and every other input is equal."""
   head = V4Head()
   fs = frames(1)
   drop = 290

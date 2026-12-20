@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from ..context.runtime import SOURCE_LAG
+from ..context.v4 import V4Context
 from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
@@ -17,6 +19,12 @@ REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
 SIDE_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("side_reference")
 # the same network with seed-5 log-mel steps, every step on, no side view (weights with audio; pack_ref_side.py)
 AUDIO_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("audio_reference")
+# the same network with seed-9 past grids, every past frame present, no side view or audio (weights with rich memory; pack_ref_v405.py)
+PAST_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("past_reference")
+
+
+def past_input(n, seed=9):
+  return np.random.RandomState(seed).normal(0., 1., size=(n, 32, 512)).astype(np.float32), np.ones(n, bool)
 
 
 def audio_input(seed=5):
@@ -107,12 +115,43 @@ class TestV4Head(unittest.TestCase):
       np.testing.assert_array_equal(self.model.predict(*args, audio=(mel, np.zeros(16, bool))), plain)
       np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
 
+  def test_past(self):
+    if not self.model.past:
+      self.skipTest("weights without rich memory")
+    grids, ok = past_input(self.model.past)
+    for case, expected in enumerate(PAST_REFERENCE):
+      args = inputs(case)
+      np.testing.assert_allclose(self.model.predict(*args, past=(grids, ok)), expected, atol=.0002, rtol=.0001)
+      # no past yet (every past frame masked) is exactly the head called without past grids, as in training
+      plain = self.model.predict(*args)
+      np.testing.assert_array_equal(self.model.predict(*args, past=(grids, np.zeros_like(ok))), plain)
+      np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
+      # a masked past frame has no influence; a present one does
+      partial = ok.copy()
+      partial[3] = False
+      changed = grids.copy()
+      changed[3] += 2.
+      np.testing.assert_array_equal(self.model.predict(*args, past=(grids, partial)), self.model.predict(*args, past=(changed, partial)))
+      self.assertFalse(np.array_equal(self.model.predict(*args, past=(grids, ok)), self.model.predict(*args, past=(changed, ok))))
+    # the car's path (PCA tokens and their spatial values, made once per grid by PastTable) equals the rebuilt grids training reads
+    table = self.model.past_table
+    raw = table.mean + np.random.RandomState(3).normal(0., 2., size=(self.model.past, 32, 512)).astype(np.float32)
+    frames = [table.frame(g) for g in raw]
+    tok, stok = np.stack([f[0] for f in frames]), np.stack([f[1] for f in frames])
+    partial = ok.copy()
+    partial[2] = False
+    for case in range(len(PAST_REFERENCE)):
+      args = inputs(case)
+      np.testing.assert_allclose(self.model.predict(*args, past=(tok, stok, partial)),
+                                 self.model.predict(*args, past=(table.grids(tok), partial)), atol=2e-4, rtol=1e-4)
+
   def test_plan(self):
     self.model.predict(*inputs(0))
     plan = self.model.path(10.)
-    self.assertEqual(plan.shape, (8, 6))
+    horizons = self.model.params["plan_horizons"]   # the package's own plan times (V4.0.7: 10 horizons to 10 s)
+    self.assertEqual(plan.shape, (len(horizons), 6))
     self.assertTrue(np.isfinite(plan).all())
-    np.testing.assert_allclose(plan[:, 0], [.25, .5, 1., 1.5, 2., 3., 4., 6.])
+    np.testing.assert_allclose(plan[:, 0], horizons)
 
   def test_archive_damage(self):
     v4.weights.cache_clear()
@@ -127,3 +166,54 @@ class TestV4Head(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+def camera_sample(frame):
+  """generated taps of one camera frame: motion, blinker, Big's lanes / path, vision grid and early cells"""
+  r = np.random.RandomState(frame)
+  poly = np.zeros((2, 5))
+  poly[0, 1], poly[1, 2] = 1., r.normal(0., 1e-3)
+  return (9. + r.normal(0., .2), r.normal(0., 1e-3), bool(frame // 37 % 2), False, np.array([1.8, -1.8, .9, .9]) + r.normal(0., .05, 4),
+          poly, r.normal(0., 1., 32 * 512).astype(np.float32), r.normal(0., 1., 128 * 24).astype(np.float32))
+
+
+class TestDroppedFrame(unittest.TestCase):
+  def test_dropped_frame_keeps_histories(self):
+    """A skipped camera frame is filled with the last inputs (the car's bridge), so every history stays on the camera frame ID: when
+    the skipped frame's taps equal the frame before it, every later input (motion, history cells, memory slots, side slots, lamp
+    history) is exactly that of the run without the skip. A history that counts calls instead would shift by one. The one honest
+    differences: the skipped frame has no Big grid of its own, so a past-grid read of that frame is masked (as training masks a frame
+    without a grid), and it is never a source frame: at drop + SOURCE_LAG the skipped run reads the real frame before it (the same
+    grid, as its taps are equal) where the full run reads frame drop."""
+    drop, tick = 290, 50_000_000
+    full, skipped = V4Context(max_bridge=2), V4Context(max_bridge=2)
+    compared = masked = 0
+    for frame in range(520):
+      taps = camera_sample(drop - 1 if frame == drop else frame)
+      expected = full.step(frame, frame * tick, *taps, None)
+      if frame == drop:
+        continue
+      actual = skipped.step(frame, frame * tick, *taps, None)
+      if frame < drop or expected is None:
+        continue
+      self.assertIsNotNone(actual)
+      if frame == drop + SOURCE_LAG:
+        self.assertEqual((skipped.source_frame, full.source_frame), (drop - 1, drop))
+        np.testing.assert_array_equal(actual[4], expected[4])   # the grid: frame drop's taps equal frame drop - 1's
+        continue
+      for e, a in zip(expected, actual, strict=True):
+        np.testing.assert_array_equal(a, e)
+      np.testing.assert_array_equal(skipped.lamp_inputs, full.lamp_inputs)
+      if full.past_inputs is not None:
+        reads_drop = np.array([full.source_frame - 4 * full.past_stride * (k + 1) == drop for k in range(full.past_count)])
+        np.testing.assert_array_equal(skipped.past_inputs[-1], full.past_inputs[-1] & ~reads_drop)
+        keep = full.past_inputs[-1] & ~reads_drop
+        for e, a in zip(full.past_inputs[:-1], skipped.past_inputs[:-1], strict=True):
+          np.testing.assert_array_equal(a[keep], e[keep])
+        masked += int(reads_drop.any())
+      np.testing.assert_array_equal(skipped.side_inputs[1], full.side_inputs[1])
+      self.assertEqual(skipped.source_frame, full.source_frame)
+      compared += 1
+    self.assertGreater(compared, 200)
+    if full.past_count:
+      self.assertGreater(masked, 0)

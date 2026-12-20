@@ -7,6 +7,9 @@ from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
+
+from .indexes import (DECISION_TICKS, DH_LAG, DH_WINDOW, DV_TICKS, MEMORY_PHASE, MEMORY_STEP, MEMORY_WARM, MOTION_TICKS, RATE,
+                      SIDE_KEEP, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
 from .bank import PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
@@ -14,20 +17,8 @@ STATS_SHA256 = '3b064a8db6e4f3130898155fdf47e7bbff0eda4968f5f50141498613b0cf8d0e
 POWERS = np.array([1., 2., 3., 5.])[:, None] ** np.arange(5)
 DERIV = POWERS[:, :4] * np.arange(1, 5)
 MOTION = np.delete(np.arange(48), [19, 20, 21, 22, 43, 44, 45, 46])
-SLOTS_S = np.array([3., 8., 20.])
-SLOTS_M = np.array([15., 40., 80.])
-TTL = 300.
-RATE = 20
-SIDE_PAST = 10  # the older side strip, frames before the slot frame (training: strips.PAST)
-SIDE_REUSE = 4  # frames: a slot frame without tokens reads the newest tokens up to 0.2 s older
-SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by 3 frames, plus SIDE_PAST and a bridge
-# history slots: only frames 4k back from the source frame, and a frame may serve several slots (training holds 5 Hz frames)
-SLOT_STRIDE = 4
+# history slots: only frames SLOT_STRIDE x k back from the source frame, and a frame may serve several slots (training holds 5 Hz frames)
 SLOT_REUSE = True
-MEMORY_PHASE = 2
-# the head reads the Big outputs of the frame 3 frames older than the newest (its source frame); a skipped (bridged) source frame
-# is never read as a new one: the next older real frame is read instead (4 frames old, as half of the training rows)
-SOURCE_LAG = 3
 
 
 @lru_cache(maxsize=1)
@@ -68,15 +59,15 @@ class History:
     self.tick += 1
     self.now = self.tick / RATE
     self.station = self.distance
-    while self.rows and self.now - self.rows[0][0] > 20.215 and (
-        self.now - self.rows[0][0] > TTL or self.station - self.rows[0][1] > 88.):
+    while self.rows and self.now - self.rows[0][0] > SLOTS_S[-1] + SLOT_SLACK_S and (
+        self.now - self.rows[0][0] > TTL or self.station - self.rows[0][1] > SLOTS_M[-1] + SLOT_SLACK_M):
       self.rows.popleft()
     self.distance += min(45., max(0., speed)) * .05
 
   def add_row(self, summary, frame_id):
     # keep every 4th camera frame by frame ID, as the training taps (5 Hz), also after a restart
-    if frame_id % 4 == MEMORY_PHASE:
-      self.rows.append((self.now, self.station, self.tick + 1 >= 136, self.project_row(summary)))
+    if frame_id % MEMORY_STEP == MEMORY_PHASE:
+      self.rows.append((self.now, self.station, self.tick + 1 >= MEMORY_WARM, self.project_row(summary)))
 
   def project_row(self, summary):
     return project(summary)
@@ -91,8 +82,8 @@ class History:
     eligible, memory = [rows[j][2] for j in idx], [rows[j][3] for j in idx]
     ages, distance = self.now - t, self.station - m
     valid = (index >= 0) & np.array(eligible) & (ages >= 2.) & (self.now - rows[-1][0] <= .215)
-    valid[:3] &= ages[:3] <= SLOTS_S + .215
-    valid[3:] &= (ages[3:] <= TTL) & (distance[3:] <= SLOTS_M + 8.)
+    valid[:3] &= ages[:3] <= SLOTS_S + SLOT_SLACK_S
+    valid[3:] &= (ages[3:] <= TTL) & (distance[3:] <= SLOTS_M + SLOT_SLACK_M)
     tags = np.column_stack((np.eye(6), np.log1p(ages) / 3., np.log1p(distance) / 5.))
     older = np.column_stack((np.stack(memory), tags)).astype(np.float32)
     older[~valid] = 0.
@@ -123,8 +114,8 @@ class Context:
     # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
     self.views = deque(maxlen=SOURCE_LAG + 2)
     self.pending = None
-    self.motion = deque(maxlen=27)
-    self.tokens = deque(maxlen=31)
+    self.motion = deque(maxlen=DH_WINDOW)
+    self.tokens = deque(maxlen=MOTION_TICKS[0] + 1)
     self.side = self.lamp_ticks = 0
     self.lamp_distance = self.previous_speed = 0.
     self.source_frame = self.source_timestamp_ns = None
@@ -151,10 +142,10 @@ class Context:
     lamps = [side, float(side != 0), np.log1p(self.lamp_ticks / RATE), np.log1p(self.lamp_distance)]
     self.motion.append([v, k * v])
     motion = np.asarray(self.motion)
-    velocity_change = v - motion[-21, 0] if len(motion) > 20 else 0.
+    velocity_change = v - motion[-DV_TICKS - 1, 0] if len(motion) > DV_TICKS else 0.
     dh = 0.
-    if len(motion) == 27:
-      yaw = motion[:-6, 1]
+    if len(motion) == DH_WINDOW:
+      yaw = motion[:-DH_LAG, 1]
       dh = np.sum((1 / RATE) * (yaw[1:] + yaw[:-1]) / 2.)
     velocity = DERIV @ poly[:, 1:].T
     path = np.column_stack((POWERS[:, 1:] @ poly[1, 1:], np.linalg.norm(velocity, axis=1) - v,
@@ -162,7 +153,7 @@ class Context:
     self.tokens.append(np.r_[v, velocity_change, np.degrees(dh), lanes, path.ravel(), lamps, v * dh])
 
   def _inputs(self):
-    states = np.asarray(self.tokens)[[30, 20, 10, 0]]
+    states = np.asarray(self.tokens)[list(MOTION_TICKS)]
     s = self.stats
     x = np.column_stack(((states - s['center']) / s['scale'],
                          (states[0] - states - s['diffmean']) / s['diffstd'])).clip(-6., 6.).astype(np.float32)
@@ -285,7 +276,7 @@ class Context:
     self.views.append((frame_id, timestamp_ns, None, None, item, False))
     self.pending = (i, frame_id, timestamp_ns, item, v, k, left, right)
     self._observe(v, k, left, right, lines, poly)
-    return self._inputs() if len(self.tokens) == 31 else None
+    return self._inputs() if len(self.tokens) == MOTION_TICKS[0] + 1 else None
 
   def finish(self, lanes, path, visual, early, off_summary):
     """Add the Big outputs of the frame begin() started (as step() would have)."""
@@ -356,13 +347,13 @@ class Context:
       return None
     self.last_inputs = (v, k, left, right, lines, poly, grid, summary, stage)
     self._observe(v, k, left, right, lines, poly)
-    return self._inputs() if len(self.tokens) == 31 else None
+    return self._inputs() if len(self.tokens) == MOTION_TICKS[0] + 1 else None
 
   def _advance_pre(self, frame_id, timestamp_ns, v, k):
     self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
     self.history.advance(v)
     i = self.history.tick
-    item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + 3) / RATE)
+    item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + DECISION_TICKS) / RATE)
     self.tick_frame[i] = frame_id
     self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
     return i, item

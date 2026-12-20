@@ -1,4 +1,4 @@
-"""Parallax V4.0.4: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
+"""Parallax V4.0.7: a head that does not read Big's plan or lane lines (their motion-token columns are set to zero). It reads Big's
 vision grid, the early cells of the history slots, its own motion, the lamps, and a summary and memory made from the mean of the
 vision grid (context/v4.py). Same outputs and plan format as heads.head.Head. The weights file holds the network, the plan head,
 the context statistics and the glimpse sizes, so a new file of the same kind replaces it without code changes; parallax_v4.json
@@ -6,8 +6,12 @@ holds the file's SHA-256. The V4.0.2 weights were trained on the car's own input
 normal manual driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). At a stop the curvature
 output is trained to his wheel's curvature 250 ms later. V4.0.3 added the wide camera's side view: the side strips of each history
 slot's frame (heads.edge.Encoder tokens) as extra look cells, masked where a slot frame has no tokens, so without the wide camera it
-runs without side cells. V4.0.4 also reads the microphone like v3.10.4 (audio.* weights; no audio adds exactly 0). The plan for the UI is a
-6 s time plan."""
+runs without side cells. V4.0.4 also reads the microphone like v3.10.4 (audio.* weights; no audio adds exactly 0). V4.0.7 adds a
+memory of the recent past: the glimpses read the vision grids of the 16 frames 0.4, 0.8 ... 6.4 s back together with the current grid
+(the past frames pass through the weights' PCA table as in training; a frame not yet seen is masked), trained from the fleet stage up,
+and the blinker history: left / right at the recent and far history times and distances, and the time and distance since each lamp was
+last on (it does not reset when the lamp goes off). Its fleet stage also trains the curvature output. The plan for the UI is a 6 s
+time plan."""
 from functools import lru_cache
 import hashlib
 import io
@@ -18,6 +22,7 @@ import numpy as np
 
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
+from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
 from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, side_geometry
 
 # lane lines and road edges (lane_head): 4 lines x 5 points y, their log std, 2 edges x 5 y, their log std (standardised with lane_mean /
@@ -28,18 +33,52 @@ LANE_REG = 60
 LEAD_T = (0., 2., 4., 6., 8., 10.)
 LEAD_SCALE = np.array([50., 5., 10., 3.], np.float32)
 
-NAME = "V4.0.4"  # shown on the home screen
+# lamp history before any lamp was seen: flags off, time / distance since last on at the cap (60 s, 500 m), duration 0
+LAMP_NEVER = np.zeros(80, np.float32)
+LAMP_NEVER[[74, 77]], LAMP_NEVER[[75, 78]] = np.log1p(LAMP_CAP_S), np.log1p(LAMP_CAP_M)
+
+NAME = "V4.0.7"  # shown on the home screen
 # shown in the model settings, a few plain lines written with the head
 DESCRIPTION = ("Does not use the big model's plan: it decides from the camera features, its memory and the blinker.\n" +
+               "Reads the newest camera frame it has (1 frame old).\n" +
                "Reads the side of the wide camera.\n" +
                "Hears the microphone.\n" +
-               "Trained on the driver's drives and all of his takeovers.\n" +
-               "Learns his wheel at a stop.")
+               "Remembers the last 6 s of the camera and the blinker.\n" +
+               "Plans its own path 10 s ahead and predicts the blinker and reverse.\n" +
+               "Trained on the driver's drives and all of his takeovers, from its first stage.\n" +
+               "Learns his wheel at walking pace (to 5 m/s), not only at a stop.")
 WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
 MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
 # motion-token columns V4 never reads: Big's plan (7-18, 27-38) and lane lines (3-6, 23-26)
 HIDDEN_COLUMNS = np.array(list(range(3, 19)) + list(range(23, 39)))
+
+
+class PastTable:
+  """The fixed maths of one past frame, done once per new grid (context finish) so a frame's forecast only reads small arrays.
+  Training rebuilds each past token from its fp16 PCA token (tok @ proj.T + mean) and normalises it ((g - grid_mean) / grid_std).
+  The glimpse read is linear in that grid, so the head uses the PCA token directly:
+    content . g_norm = (content @ q.T) . tok + content . c,  q = proj.T / grid_std, c = (mean - grid_mean) / grid_std
+    spatial(g_norm)  = tok @ (q @ W_spatial.T) + c @ W_spatial.T   (the spatial layer has no bias)"""
+  def __init__(self, p):
+    proj = np.asarray(p["ctx.past_proj"], np.float32)
+    self.mean = np.asarray(p["ctx.past_mean"], np.float32)
+    self.proj = proj
+    gm, gs = np.asarray(p["ctx.grid_mean"], np.float32), np.asarray(p["ctx.grid_std"], np.float32)
+    self.q = np.ascontiguousarray(proj.T / gs)   # [128, 512]
+    self.c = (self.mean - gm) / gs   # [512]
+    ws = np.asarray(p["spatial.1.weight"][0], np.float32)   # [S, 512]
+    self.qs = np.ascontiguousarray(self.q @ ws.T)   # [128, S]
+    self.cs = self.c @ ws.T   # [S]
+
+  def frame(self, grid):
+    """(PCA tokens [32, 128] after the fp16 store, their spatial values [32, S]) of one raw grid [32, 512]"""
+    tok = ((np.asarray(grid, np.float32) - self.mean) @ self.proj).astype(np.float16).astype(np.float32)
+    return tok, tok @ self.qs + self.cs
+
+  def grids(self, tok):
+    """the normalised grids [..., 32, 512] the training store rebuilds from PCA tokens (the reference path)"""
+    return tok @ self.q + self.c
 
 
 @lru_cache(maxsize=1)
@@ -75,7 +114,12 @@ class V4Head(Head):
     self.plan = self.blinker = self.reverse = self.scene_raw = None
     self.ask = p["memoryk.weight"].shape[1]
     self.glimpses = p["content.weight"].shape[1] // 512
+    # rich memory: the glimpse positions cover 32 current tokens plus 32 per past frame (0 = no past read)
+    self.past = p["position.weight"].shape[1] // self.glimpses // 32 - 1
+    # lamp history: the lamp embedding reads 80 more columns after the 5 lamp columns (0 = none)
+    self.lamp_hist = p["signal.embed.weight"].shape[2] - 5
     self.looks = p["look.weight"].shape[1] // 36
+    self.past_table = PastTable({**weights(), **p}) if self.past and "ctx.past_proj" in weights() else None
     # side view: present when the weights file carries side_* weights. A slot without tokens (no wide camera, or a strip frame not
     # encoded in time) has its side cells masked, as in training, so without the wide camera the head runs without side cells.
     self.side = Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}) if "side_cell.weight" in p else None
@@ -89,8 +133,12 @@ class V4Head(Head):
     learned = self._fc("side_cell", np.asarray(tokens, np.float32)[None])[0] + self.params["side_slot"][0, 0]
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
-  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None):
+  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
+           lamp_history=None):
     fc = self._fc
+    if self.lamp_hist:   # the blinker history columns at each lamp index; none = "no lamp seen yet", as in training
+      extra = LAMP_NEVER if lamp_history is None else lamp_history
+      sig = np.concatenate((sig, np.broadcast_to(extra, sig.shape[:-1] + (self.lamp_hist,))), axis=-1)
     x = x.copy()
     x[:, HIDDEN_COLUMNS] = 0.
     motion = self._recent("motion", x, valid, 3) + .18 * fc("summary.1", summary[None])
@@ -98,9 +146,28 @@ class V4Head(Head):
     request = self._norm("request.0", np.concatenate((motion, signal), axis=-1))
     ask = _silu(fc("request.1", request))
     content = fc("content", ask).reshape(self.n, self.glimpses, 512)
-    attention = (content @ grid.T) / np.float32(512.**.5)
-    image_scores = attention + fc("position", ask).reshape(self.n, self.glimpses, 32)
-    image = fc("gridout", fc("spatial.1", _softmax(image_scores) @ grid).reshape(self.n, 1, -1))
+    if self.past and past is not None and len(past) == 3:
+      # past frames as PCA tokens (PastTable): the same read, with the per-grid maths done once in the context
+      tok, stok, past_ok = past
+      t = self.past_table
+      scores = np.concatenate(((content @ grid.T), (content @ t.q.T) @ tok.reshape(-1, 128).T + (content @ t.c)[..., None]), axis=-1)
+      image_scores = scores / np.float32(512.**.5) + fc("position", ask).reshape(self.n, self.glimpses, 32 * (1 + self.past))
+      image_scores[..., 32:][..., np.repeat(~past_ok, 32)] = -np.inf
+      w = _softmax(image_scores)
+      spatial = fc("spatial.1", w[..., :32] @ grid) + w[..., 32:] @ stok.reshape(-1, stok.shape[-1])
+      image = fc("gridout", spatial.reshape(self.n, 1, -1))
+    else:
+      hidden_tokens = None
+      if self.past:
+        # the past grids join the current tokens in one glimpse read; a past frame without a grid is masked (no past yet = all masked)
+        past_grids, past_ok = past if past is not None else (np.zeros((self.past, 32, 512), np.float32), np.zeros(self.past, bool))
+        grid = np.concatenate((grid, past_grids.reshape(-1, 512)), axis=0)
+        hidden_tokens = np.concatenate((np.zeros(32, bool), np.repeat(~past_ok, 32)))
+      attention = (content @ grid.T) / np.float32(512.**.5)
+      image_scores = attention + fc("position", ask).reshape(self.n, self.glimpses, grid.shape[0])
+      if hidden_tokens is not None:
+        image_scores[..., hidden_tokens] = -np.inf
+      image = fc("gridout", fc("spatial.1", _softmax(image_scores) @ grid).reshape(self.n, 1, -1))
 
     # An extra null key has zero logit and value, including when all remote slots are masked.
     score = np.zeros((self.n, 1, 7), dtype=np.float32)
@@ -169,7 +236,8 @@ class V4Head(Head):
       raise ValueError("Nonfinite Parallax V4 scene")
     return {k: v.astype(np.float32) for k, v in out.items()}
 
-  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None):
+  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
+              lamp_history=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
     that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
@@ -185,7 +253,23 @@ class V4Head(Head):
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
         raise ValueError("Invalid Parallax V4 audio input")
       audio = (mel, ok)
-    return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio).mean(axis=0) * self.scale
+    if past is not None and len(past) == 3:   # PCA tokens + spatial values per past frame (context: PastTable.frame)
+      tok, stok, ok = np.asarray(past[0], dtype=np.float32), np.asarray(past[1], dtype=np.float32), np.asarray(past[2], dtype=bool)
+      if self.past_table is None or tok.shape != (self.past, 32, 128) or stok.shape[:2] != (self.past, 32) or ok.shape != (self.past,) \
+         or not np.isfinite(tok).all() or not np.isfinite(stok).all():
+        raise ValueError("Invalid Parallax V4 past tokens")
+      past = (tok, stok, ok)
+    elif past is not None:
+      grids, ok = np.asarray(past[0], dtype=np.float32), np.asarray(past[1], dtype=bool)
+      if not self.past or grids.shape != (self.past, 32, 512) or ok.shape != (self.past,) or not np.isfinite(grids).all():
+        raise ValueError("Invalid Parallax V4 past grids")
+      past = (grids, ok)
+    if lamp_history is not None:
+      lamp_history = np.asarray(lamp_history, dtype=np.float32)
+      if not self.lamp_hist or lamp_history.shape != (self.lamp_hist,) or not np.isfinite(lamp_history).all():
+        raise ValueError("Invalid Parallax V4 lamp history")
+    return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
+                     lamp_history=lamp_history).mean(axis=0) * self.scale
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

@@ -49,12 +49,15 @@ The V4 head does not read Big's plan or lane lines. It reads Big's vision, the h
 (heads/v4.py, context/v4.py). Turn it on with `echo -n 1 > /data/params/d/ParallaxV4` and restart openpilot; `echo -n 0` turns it
 off. modeld reads the param once at start. If the param cannot be read or V4 does not load, modeld uses the current head. A new
 weights file of the same kind (heads/parallax_v4.npz with its SHA-256 in heads/parallax_v4.json) replaces the current one without code
-changes. The V4.0.4 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
+changes. The V4.0.7 weights were trained on the car's own inputs (motion tokens and slot timing), on the driver's normal manual
 driving and on all of his takeovers whose V4 inputs match the car's (the recovery stage). At a stop the curvature output is trained
 to his wheel's curvature 250 ms later. V4 also reads the side view: the same wide camera strips and tokens as v3.10.4 at its 8
 history slots, as extra look cells. A slot frame without tokens has its side cells masked, so without the wide camera V4 runs
-without side cells. V4.0.4 also hears the microphone the same way as v3.10.4. The V4 plan for the UI is a 6 s
-time plan.
+without side cells. V4 also hears the microphone the same way as v3.10.4. V4.0.7 adds a memory of the recent past: the
+vision grids of the 16 frames 0.4 ... 6.4 s back, read with the current grid; the car keeps exactly the frames and the PCA table that
+training used (both come from the weights). It also reads the blinker history: left / right at the recent and far history times and
+distances, and the time and distance since each lamp was last on, from the car's own blinker. The memory and the curvature output are
+trained from the fleet stage up. The V4 plan for the UI is a 6 s time plan.
 
 ## Quick start
 

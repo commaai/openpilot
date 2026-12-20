@@ -185,6 +185,10 @@ class ParallaxRunner:
     kw = {}
     if audio is not None and getattr(self.heads, 'has_audio', False):
       kw['audio'] = audio
+    if getattr(self.heads, 'past', 0) and getattr(self.context, 'past_inputs', None) is not None:
+      kw['past'] = self.context.past_inputs   # rich memory: the past grids and their validity
+    if getattr(self.heads, 'lamp_hist', 0) and getattr(self.context, 'lamp_inputs', None) is not None:
+      kw['lamp_history'] = self.context.lamp_inputs   # the blinker history columns
     if getattr(self.heads, 'side', None) is not None:
       # side view: the tokens prepare_side made for each slot frame (black strips where a slot frame has none)
       kw['side_tokens'], kw['delta'] = self.context.side_inputs
@@ -224,7 +228,7 @@ class ParallaxRunner:
       self.context.add_side_tokens(source, self.heads.side.tokens(pair))
 
   def prepare_driver(self, frame_id, frame, encode=True):
-    """Store a resized driver-camera frame [96, 160] and encode the pair of the source frame the next step will use (frame_id - 3),
+    """Store a resized driver-camera frame [96, 160] and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),
     while the GPU runs Big. A frame without tokens has its driver cells masked. Heads without a driver view ignore this."""
     if getattr(self.heads, 'dcam', None) is None:
       return

@@ -4,8 +4,10 @@ from math import atan2, cos, isfinite, sin
 
 import numpy as np
 
-TIMES = (0.5, 1., 1.5, 3.)
-DISTANCES = (15., 40., 80.)
+from .indexes import CELL_SLOTS_M, CELL_SLOTS_S
+
+TIMES = CELL_SLOTS_S
+DISTANCES = CELL_SLOTS_M
 LABELS = ('now', '0.5s', '1s', '1.5s', '3s', '15m', '40m', '80m')
 MAX_AGE = 180.
 MAX_GAP = .65

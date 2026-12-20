@@ -19,7 +19,8 @@ def with_heads(blink=True, distance=True, reverse=False, seed=0):
   rng = np.random.default_rng(seed)
   width = p["plan_head.0.weight"].shape[-1]
   n_out = len(HORIZONS) * len(H.PLAN_CHANNELS) + (len(H.PLAN_DISTANCES) * len(H.DISTANCE_CHANNELS) if distance else 0)
-  for k in [k for k in p if k.startswith(("plan_head.", "plan_mean", "plan_std", "plan_horizons"))]:
+  # the packaged weights may carry their own plan / blinker / reverse heads: the test builds its own
+  for k in [k for k in p if k.startswith(("plan_head.", "plan_mean", "plan_std", "plan_horizons", "blink_head.", "reverse_head."))]:
     del p[k]
 
   def lin(name, i, o):

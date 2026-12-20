@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from ..context.runtime import Context
+from ..context.runtime import SOURCE_LAG, Context
 from ..pipeline import CameraRunner
 from ..runner import K2_HIGH, K2_LOW, ParallaxRunner, decode_plan
 from ..vision.taps import WIDTH
@@ -37,8 +37,8 @@ class TestRunner(unittest.TestCase):
       self.assertIsNone(self.runner.step(*sample(i)))
     forecast = self.runner.step(*sample(30, right=True))
     self.assertTrue(np.isfinite(forecast.prediction).all())
-    self.assertEqual(forecast.source_frame, 27)
-    self.assertEqual(forecast.source_timestamp_ns, 27 * TICK_NS)
+    self.assertEqual(forecast.source_frame, 30 - SOURCE_LAG)
+    self.assertEqual(forecast.source_timestamp_ns, (30 - SOURCE_LAG) * TICK_NS)
     self.assertEqual(self.runner.policy.context.side, 1)
     self.assertEqual(forecast.as_action()['desiredAcceleration'], forecast.acceleration)
     self.runner.reset()
@@ -91,7 +91,7 @@ class TestRunner(unittest.TestCase):
       self.assertIsNone(self.runner.step(*sample(i), prefix=True))
     for i in range(5, 35):
       self.assertIsNone(self.runner.step(*sample(i)))
-    self.assertEqual(self.runner.step(*sample(35)).source_frame, 32)
+    self.assertEqual(self.runner.step(*sample(35)).source_frame, 35 - SOURCE_LAG)
     with self.assertRaises(ValueError):
       self.runner.step(*sample(36), prefix=True)
     self.assertEqual(self.camera.frames, 0)
