@@ -46,6 +46,7 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_accel_from_plan_horizon, \
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+from openpilot.selfdrive.modeld.lane_assist import LaneAssist
 from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
@@ -640,6 +641,8 @@ def main(demo=False):
   plan_offset = FirstOrderFilter(0.0, 3.0, DT_MDL)
   fit_slowdown = FirstOrderFilter(0.0, 0.05, DT_MDL, initialized=False)
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
+  lane_assist = LaneAssist()
+  lane_x = np.array(ModelConstants.X_IDXS)
 
   DH = DesireHelper()
   # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
@@ -861,6 +864,14 @@ def main(demo=False):
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
                                      lane_change, fit_accel, fit_slowdown, fit_curvature)
       action = parallax_output(model.parallax_runner, modelv2_send.modelV2, action)
+      # Big's ego lane lines keep the head's command near the lane center on the highway
+      if parallax_drives:
+        lane_y, lane_probs = model_output['lane_lines'][0, 1:3, :, 0], model_output['lane_lines_prob'][0, 1::2][1:3]
+        blinker = sm['carState'].leftBlinker or sm['carState'].rightBlinker
+        action.desiredCurvature = float(action.desiredCurvature + lane_assist.update(
+          v_ego, lane_x, lane_y[0], lane_y[1], lane_probs[0], lane_probs[1], blinker, lane_change, sm['carControl'].latActive))
+      else:
+        lane_assist.reset()
       prev_action = action
       modelv2_send.modelV2.action = action
 
