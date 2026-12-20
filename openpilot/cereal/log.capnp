@@ -131,6 +131,9 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     excessiveActuation @96;
     bigModelLoading @100;
     bigModelFailed @102;
+    modelRequestLeftBlinker @107;
+    modelRequestRightBlinker @108;
+    modelRequestReverse @109;
 
     lowBatteryDEPRECATED @40;
     soundsUnavailableDEPRECATED @47;
@@ -1098,6 +1101,17 @@ struct ModelDataV2 {
     speed @3 :List(Float32);
     accel @4 :List(Float32);
     heading @5 :List(Float32);
+  }
+
+  # what the model asks the driver to do, selfdrived shows them as alerts (selfdrive/selfdrived/model_requests.py)
+  modelRequests @29 :ModelRequests;
+
+  struct ModelRequests {
+    t @0 :List(Float32);  # horizons, seconds from the frame
+    # probability that the driver has it on at each horizon in t
+    leftBlinkerProbs @1 :List(Float32);
+    rightBlinkerProbs @2 :List(Float32);
+    reverseProbs @3 :List(Float32);
   }
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;

@@ -617,6 +617,31 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
   },
 
+  # the model asks the driver for something it can't do itself (model_requests.py)
+  EventName.modelRequestLeftBlinker: {
+    ET.WARNING: Alert(
+      "Left Blinker Requested",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+  },
+
+  EventName.modelRequestRightBlinker: {
+    ET.WARNING: Alert(
+      "Right Blinker Requested",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+  },
+
+  EventName.modelRequestReverse: {
+    ET.WARNING: Alert(
+      "Reverse Requested",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+  },
+
   EventName.laneChangeBlocked: {
     ET.WARNING: Alert(
       "Car Detected in Blindspot",

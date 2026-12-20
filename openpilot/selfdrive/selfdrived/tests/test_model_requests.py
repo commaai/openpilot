@@ -1,0 +1,110 @@
+from opendbc.car.structs import car
+from openpilot.cereal import log
+from openpilot.common.realtime import DT_CTRL
+from openpilot.selfdrive.selfdrived.events import EVENTS, ET
+from openpilot.selfdrive.selfdrived.model_requests import (ModelRequests, REQUESTS, MAX_TIME, OFF_PROB, OFF_TIME, ON_PROB, ON_TIME,
+                                                           REQUEST_HORIZON, request_score)
+
+EventName = log.OnroadEvent.EventName
+GearShifter = car.CarState.GearShifter
+HORIZONS = [0., 2., 4., 6., 8., 10.]
+LEFT = EventName.modelRequestLeftBlinker
+RIGHT = EventName.modelRequestRightBlinker
+
+
+def requests_msg(left=0., right=0., far=0.):
+  """Left and right probabilities up to REQUEST_HORIZON, far at the later horizons."""
+  msg = log.ModelDataV2.new_message().modelRequests
+  msg.t = HORIZONS
+  msg.leftBlinkerProbs = [left if t <= REQUEST_HORIZON else far for t in HORIZONS]
+  msg.rightBlinkerProbs = [right if t <= REQUEST_HORIZON else far for t in HORIZONS]
+  return msg
+
+
+def run(model_requests, msg, seconds, CS=None):
+  """Feed one message for this long, as selfdrived does with 20 Hz model frames. Returns the events of every cycle."""
+  CS = car.CarState.new_message() if CS is None else CS
+  return [model_requests.update(msg, i % 5 == 0, CS) for i in range(round(seconds / DT_CTRL))]
+
+
+def first_cycle(events_per_cycle, event):
+  return next((i for i, events in enumerate(events_per_cycle) if event in events), None)
+
+
+def test_alerts_defined():
+  for request in REQUESTS:
+    assert ET.WARNING in EVENTS[request.event]
+
+
+def test_score():
+  assert request_score([], []) == 0.
+  assert request_score([0., 2.], [0.9]) == 0.
+  assert request_score(HORIZONS, [0.1, 0.7, 0.9, 0.9, 0.9, 0.9]) == 0.7
+  assert request_score([0., 2.], [float('nan'), 0.4]) == 0.4
+
+
+def test_no_field():
+  # a model without request outputs: no events
+  msg = log.ModelDataV2.new_message().modelRequests
+  assert all(len(events) == 0 for events in run(ModelRequests(), msg, 5.))
+
+
+def test_raise_after_on_time():
+  cycles = run(ModelRequests(), requests_msg(left=0.9), 2.)
+  assert abs(first_cycle(cycles, LEFT) * DT_CTRL - ON_TIME) < 2 * DT_CTRL
+  assert all(RIGHT not in events for events in cycles)
+
+
+def test_short_spike_and_far_horizon_ignored():
+  mr = ModelRequests()
+  assert all(len(e) == 0 for e in run(mr, requests_msg(left=0.9), ON_TIME * 0.6))
+  assert all(len(e) == 0 for e in run(mr, requests_msg(), 2.))
+  assert all(len(e) == 0 for e in run(mr, requests_msg(far=0.99), 5.))
+
+
+def test_hysteresis():
+  mr = ModelRequests()
+  run(mr, requests_msg(left=0.9), 1.)
+  # between the thresholds it stays on
+  assert all(LEFT in e for e in run(mr, requests_msg(left=(ON_PROB + OFF_PROB) / 2), 3.))
+  # below OFF_PROB it clears after OFF_TIME
+  cycles = run(mr, requests_msg(left=0.1), 2.)
+  cleared = next(i for i, e in enumerate(cycles) if LEFT not in e)
+  assert abs(cleared * DT_CTRL - OFF_TIME) < 2 * DT_CTRL
+  # and comes back when the probability rises again
+  assert first_cycle(run(mr, requests_msg(left=0.9), 1.), LEFT) is not None
+
+
+def test_driver_signals():
+  mr = ModelRequests()
+  run(mr, requests_msg(right=0.9), 1.)
+  CS = car.CarState.new_message(rightBlinker=True)
+  cycles = run(mr, requests_msg(right=0.95), 3., CS)
+  assert all(RIGHT not in e for e in cycles)
+  # blinker off again while the probability stays high: no new request until it has been low
+  assert all(RIGHT not in e for e in run(mr, requests_msg(right=0.95), 3.))
+  run(mr, requests_msg(), OFF_TIME + 0.1)
+  assert first_cycle(run(mr, requests_msg(right=0.95), 1.), RIGHT) is not None
+
+
+def test_no_request_while_signalling():
+  CS = car.CarState.new_message(leftBlinker=True)
+  assert all(LEFT not in e for e in run(ModelRequests(), requests_msg(left=0.99), 3., CS))
+
+
+def test_timeout():
+  mr = ModelRequests()
+  cycles = run(mr, requests_msg(left=0.9), MAX_TIME + 3.)
+  on = [LEFT in e for e in cycles]
+  assert abs(sum(on) * DT_CTRL - MAX_TIME) < 2 * DT_CTRL
+  assert not any(on[-int(1. / DT_CTRL):])
+
+
+def test_reverse():
+  mr = ModelRequests()
+  msg = log.ModelDataV2.new_message().modelRequests
+  msg.t = HORIZONS
+  msg.reverseProbs = [0.9] * len(HORIZONS)
+  assert first_cycle(run(mr, msg, 1.), EventName.modelRequestReverse) is not None
+  CS = car.CarState.new_message(gearShifter=GearShifter.reverse)
+  assert all(EventName.modelRequestReverse not in e for e in run(mr, msg, 1., CS))

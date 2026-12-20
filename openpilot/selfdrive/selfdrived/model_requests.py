@@ -1,0 +1,92 @@
+"""Requests from the driving model to the driver, like a blinker or reverse, shown as normal alerts (events.py).
+
+The model publishes modelV2.modelRequests: for each request, the probability that the driver has it on at a few horizons.
+A request turns on when its probability stays high, and clears when the driver does it, when the probability
+stays low, or after a timeout. After a request clears, it can come back only once its probability has been low again.
+To add a request: a probability list in ModelRequests, an event with its alert, and a row in REQUESTS."""
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from opendbc.car.structs import car
+from openpilot.cereal import log
+from openpilot.common.realtime import DT_CTRL
+
+EventName = log.OnroadEvent.EventName
+GearShifter = car.CarState.GearShifter
+
+REQUEST_HORIZON = 2.0  # s, a request uses the highest probability at the horizons up to this far ahead
+ON_PROB = 0.6  # a request turns on after its probability stays above this for ON_TIME
+ON_TIME = 0.5  # s
+OFF_PROB = 0.3  # a request clears after its probability stays below this for OFF_TIME
+OFF_TIME = 1.0  # s
+MAX_TIME = 8.0  # s, a request clears after this even if the probability stays high
+
+
+@dataclass(frozen=True)
+class Request:
+  field: str  # probability list in ModelRequests, one value for each horizon in t
+  event: int
+  done: Callable[[car.CarState], bool]  # the driver did what the model asks
+
+
+REQUESTS = (
+  Request('leftBlinkerProbs', EventName.modelRequestLeftBlinker, lambda CS: CS.leftBlinker),
+  Request('rightBlinkerProbs', EventName.modelRequestRightBlinker, lambda CS: CS.rightBlinker),
+  Request('reverseProbs', EventName.modelRequestReverse, lambda CS: CS.gearShifter == GearShifter.reverse),
+)
+
+
+def request_score(t, probs) -> float:
+  """Highest probability at the horizons up to REQUEST_HORIZON. 0 when the lists are empty or do not match."""
+  if len(t) == 0 or len(t) != len(probs):
+    return 0.
+  score = 0.
+  for horizon, prob in zip(t, probs, strict=True):
+    if horizon <= REQUEST_HORIZON and math.isfinite(prob):
+      score = max(score, prob)
+  return score
+
+
+class RequestState:
+  def __init__(self):
+    self.active = False
+    self.armed = True
+    self.high_time = 0.
+    self.low_time = 0.
+    self.active_time = 0.
+
+  def update(self, score: float, done: bool) -> bool:
+    self.high_time = self.high_time + DT_CTRL if score > ON_PROB else 0.
+    self.low_time = self.low_time + DT_CTRL if score < OFF_PROB else 0.
+    if self.low_time >= OFF_TIME:
+      self.armed = True
+
+    if self.active:
+      self.active_time += DT_CTRL
+      if done or self.low_time >= OFF_TIME or self.active_time >= MAX_TIME:
+        self.active = False
+        self.armed = self.low_time >= OFF_TIME
+    elif self.armed and not done and self.high_time >= ON_TIME:
+      self.active = True
+      self.armed = False
+      self.active_time = 0.
+    return self.active
+
+
+class ModelRequests:
+  """Call update() every selfdrived cycle (DT_CTRL). It returns the events of the requests that are on."""
+  def __init__(self):
+    self.states = [RequestState() for _ in REQUESTS]
+    self.scores = [0.] * len(REQUESTS)
+
+  def update(self, requests: log.ModelDataV2.ModelRequests, updated: bool, CS: car.CarState) -> list[int]:
+    if updated:
+      t = list(requests.t)
+      self.scores = [request_score(t, list(getattr(requests, request.field))) for request in REQUESTS]
+
+    events = []
+    for request, state, score in zip(REQUESTS, self.states, self.scores, strict=True):
+      if state.update(score, request.done(CS)):
+        events.append(request.event)
+    return events

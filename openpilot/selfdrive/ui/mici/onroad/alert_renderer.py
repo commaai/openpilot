@@ -9,7 +9,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.ui.onroad.alert_renderer import Alert, get_alert
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
-from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
+from openpilot.system.ui.lib.application import ASSETS_DIR, gui_app, FontWeight, TextAlignment
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -38,6 +38,26 @@ DEBUG = False
 class IconSide(StrEnum):
   left = 'left'
   right = 'right'
+
+
+# model request alerts (selfdrived/model_requests.py) and the side of their icon
+REQUEST_ICONS = {
+  'modelRequestLeftBlinker': IconSide.left,
+  'modelRequestRightBlinker': IconSide.right,
+  'modelRequestReverse': IconSide.left,
+}
+REQUEST_ARROW = 'icons_mici/onroad/turn_signal_request_left.png'
+REQUEST_REVERSE = 'icons_mici/onroad/reverse_request.png'
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+
+
+def is_png(asset_path: str) -> bool:
+  """False for a missing asset or a Git LFS pointer that was not pulled. raylib can't load those and the UI would stop"""
+  try:
+    with ASSETS_DIR.joinpath(asset_path).open('rb') as f:
+      return f.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
+  except OSError:
+    return False
 
 
 class IconLayout(NamedTuple):
@@ -89,6 +109,16 @@ class AlertRenderer(Widget):
     self._txt_turn_signal_right = gui_app.texture('icons_mici/onroad/turn_signal_left.png', 104, 96, flip_x=True)
     self._txt_blind_spot_left = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150)
     self._txt_blind_spot_right = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150, flip_x=True)
+    # a missing icon file must not stop the UI: the blinker requests then use the filled arrows, reverse shows no icon
+    self._txt_requests = {}
+    if is_png(REQUEST_ARROW):
+      self._txt_requests['modelRequestLeftBlinker'] = gui_app.texture(REQUEST_ARROW, 104, 96)
+      self._txt_requests['modelRequestRightBlinker'] = gui_app.texture(REQUEST_ARROW, 104, 96, flip_x=True)
+    else:
+      self._txt_requests['modelRequestLeftBlinker'] = self._txt_turn_signal_left
+      self._txt_requests['modelRequestRightBlinker'] = self._txt_turn_signal_right
+    if is_png(REQUEST_REVERSE):
+      self._txt_requests['modelRequestReverse'] = gui_app.texture(REQUEST_REVERSE, 104, 96)
 
   def will_render(self) -> tuple[Alert | None, bool]:
     alert = self._alert_source()
@@ -106,6 +136,13 @@ class AlertRenderer(Widget):
     if event_name == 'preLaneChangeLeft':
       icon_side = IconSide.left
       txt_icon = self._txt_turn_signal_left
+      icon_margin_x = 2
+      icon_margin_y = 5
+
+    # the model asks the driver: white outline icons, so they don't look like the blinker is on
+    elif event_name in self._txt_requests:
+      icon_side = REQUEST_ICONS[event_name]
+      txt_icon = self._txt_requests[event_name]
       icon_margin_x = 2
       icon_margin_y = 5
 
