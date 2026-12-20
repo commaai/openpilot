@@ -1,7 +1,7 @@
-"""Parallax Personal v3.10. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250 ms
-wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers (his
-own steering and pedals once openpilot was off, 3x weight beside as many of his slow turns, also in the fleet base step), the
-head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
+"""Parallax Personal v3.10.1. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
+ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers
+(his own steering and pedals once openpilot was off, 3x weight beside as many of his slow turns, also in the fleet base
+step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
 from functools import lru_cache
 import hashlib
 import io
@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "ed3427ae55b445644b323a11103e9ccce099e77e9cda23a6c080aa100453e47c"
-SIGNATURE = "69a18405bdfa9e7c1f4ae15b8dc7ecff956883d5a83d933c62afcc05b3a99e9d"
+SHA256 = "1d1201df48eb5472eb8bd1ecd050f73579c7500eacd89adbde100aa892a016c9"
+SIGNATURE = "a94f62bf2002783b5d90914ab34f59eed4c54814d794718a86d5c360a60dfa57"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
