@@ -145,5 +145,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ParallaxV4", {PERSISTENT, BOOL, "0"}},
     {"ParallaxModelName", {CLEAR_ON_MANAGER_START, STRING}},
     {"ParallaxPlanView", {PERSISTENT, INT, "0"}},
+    {"ParallaxPlanViews", {CLEAR_ON_MANAGER_START, STRING}},
     {"Version", {PERSISTENT, STRING}},
 };

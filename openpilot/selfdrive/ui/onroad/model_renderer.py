@@ -2,8 +2,8 @@ import colorsys
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass, field
-from enum import IntEnum
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
+from openpilot.selfdrive.modeld.parallax.plan_view import PlanView
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
@@ -13,15 +13,6 @@ MIN_DRAW_DISTANCE = 10.0
 MAX_DRAW_DISTANCE = 100.0
 PARALLAX_PATH_POINTS = 33  # the Parallax plan is drawn with as many points as Big's path
 
-
-class PlanView(IntEnum):
-  """Which Parallax plan is drawn, param ParallaxPlanView, read at start"""
-  TIME_6S = 0  # the time plan to 6 s
-  TIME_FULL = 1  # the whole time plan
-  DISTANCE = 2  # the distance plan
-
-
-PLAN_VIEW_TIME = {PlanView.TIME_6S: 6.0, PlanView.TIME_FULL: float('inf'), PlanView.DISTANCE: 6.0}
 DISTANCE_VIEW_TIME = 6.0  # s, the distance plan is drawn as far as the car gets in this time
 DISTANCE_VIEW_MIN = 20.0  # m, and at least this far, also when stopped
 
@@ -80,8 +71,7 @@ class ModelRenderer(Widget):
     self._road_edges = [ModelPoints() for _ in range(2)]
     self._acceleration_x = np.empty((0,), dtype=np.float32)
     self._lane_draw_distance = 0.
-    plan_view = ui_state.params.get("ParallaxPlanView", return_default=True)
-    self._plan_view = PlanView(plan_view) if plan_view in list(PlanView) else PlanView.TIME_6S
+    self._plan_view = PlanView.TIME
 
     # Transform matrix (3x3 for car space to screen space)
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
@@ -159,6 +149,8 @@ class ModelRenderer(Widget):
     self._road_edge_stds = np.array(model.roadEdgeStds, dtype=np.float32)
     self._acceleration_x = np.array(model.acceleration.x, dtype=np.float32)
     self._lane_draw_distance = float(model.position.x[-1]) if len(model.position.x) else 0.
+    # the settings can change the view while driving
+    self._plan_view = ui_state.parallax_plan_view
     self._use_parallax_plan(model.parallaxPlan)
 
   def _use_parallax_plan(self, plan):
@@ -171,12 +163,8 @@ class ModelRenderer(Widget):
     accel = np.r_[plan.accel[0], plan.accel]
     if not np.isfinite(np.r_[t, x, y, accel]).all() or not (np.diff(t) > 0).all():
       return
+    # the metre path when it is chosen and the model has one, else the whole time plan
     if self._plan_view == PlanView.DISTANCE and self._use_distance_plan(plan, t, accel):
-      return
-    # the time plan, to PLAN_VIEW_TIME seconds
-    keep = t <= PLAN_VIEW_TIME[self._plan_view] + 1e-3
-    t, x, y, accel = t[keep], x[keep], y[keep], accel[keep]
-    if len(t) < 2:
       return
     # a smooth curve through the plan's points instead of straight segments, denser near the car like Big's
     t_draw = t[-1] * np.linspace(0., 1., PARALLAX_PATH_POINTS) ** 2

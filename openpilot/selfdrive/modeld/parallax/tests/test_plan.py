@@ -7,7 +7,8 @@ import numpy as np
 
 from openpilot.selfdrive.modeld.parallax.heads import head as head_module
 from openpilot.selfdrive.modeld.parallax.heads.geometry import from_grid, make_cells
-from openpilot.selfdrive.modeld.parallax.runner import PLAN_REFERENCE as BIG_PLAN_POINT, Forecast
+from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, format_views, next_view, parse_views
+from openpilot.selfdrive.modeld.parallax.runner import PLAN_REFERENCE as BIG_PLAN_POINT, Forecast, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.tests.test_can import replay_can
 from openpilot.selfdrive.modeld.parallax.tests.test_head import fixture
 from openpilot.selfdrive.modeld.parallax.tests.test_modeld import simulated_messages
@@ -193,8 +194,8 @@ def full_plan(speed, curve=0.):
 
 
 def plan_view_checks():
-  from openpilot.selfdrive.ui.onroad.model_renderer import (DISTANCE_VIEW_MIN, DISTANCE_VIEW_TIME, PARALLAX_PATH_POINTS, ModelRenderer,
-                                                            PlanView)
+  from openpilot.selfdrive.ui.onroad.model_renderer import DISTANCE_VIEW_MIN, DISTANCE_VIEW_TIME, PARALLAX_PATH_POINTS, ModelRenderer
+  from openpilot.selfdrive.ui.ui_state import ui_state
 
   def drawn(plan, view):
     renderer = renderer_with_big_path(ModelRenderer)
@@ -203,13 +204,12 @@ def plan_view_checks():
     return renderer._path.raw_points
 
   plan = full_plan(10., curve=.01)
-  # default view: the 10 s plan is drawn exactly like the same plan cut at 6 s
+  # a 6 s plan with no distance plan (heads up to v3.10): drawn to its end in either view
   cut = SimpleNamespace(t=plan.t[:8], x=plan.x[:8], y=plan.y[:8], accel=plan.accel[:8], distance=[], distanceX=[], distanceY=[],
                         distanceHeading=[], distanceTime=[])
-  np.testing.assert_array_equal(drawn(plan, PlanView.TIME_6S), drawn(cut, PlanView.TIME_6S))
-  np.testing.assert_allclose(drawn(plan, PlanView.TIME_6S)[-1, :2], [plan.x[7], plan.y[7]], atol=1e-4)
-  # whole time plan: to the 10 s point
-  np.testing.assert_allclose(drawn(plan, PlanView.TIME_FULL)[-1, :2], [plan.x[9], plan.y[9]], atol=1e-4)
+  np.testing.assert_allclose(drawn(cut, PlanView.TIME)[-1, :2], [plan.x[7], plan.y[7]], atol=1e-4)
+  # time view: the whole time plan, to the 10 s point
+  np.testing.assert_allclose(drawn(plan, PlanView.TIME)[-1, :2], [plan.x[9], plan.y[9]], atol=1e-4)
   # distance plan: as far as the car gets in DISTANCE_VIEW_TIME, on the right for a right curve, like the time plan
   points = drawn(plan, PlanView.DISTANCE)
   assert points.shape == (PARALLAX_PATH_POINTS, 3)
@@ -219,14 +219,21 @@ def plan_view_checks():
   np.testing.assert_allclose(np.interp(30., points[:, 0], points[:, 1]), np.interp(30., plan.x, plan.y), atol=.1)
   # stopped: the time plan has no length, the distance plan still shows the path ahead
   stopped = full_plan(0., curve=-.02)
-  assert drawn(stopped, PlanView.TIME_6S)[:, 0].max() < 1e-6
+  assert drawn(stopped, PlanView.TIME)[:, 0].max() < 1e-6
   points = drawn(stopped, PlanView.DISTANCE)
   arc = -.02 * DISTANCE_VIEW_MIN
   np.testing.assert_allclose(points[-1, :2], [np.sin(arc) / -.02, (1. - np.cos(arc)) / -.02], atol=.05)
   assert points[-1, 1] < 0
   # no distance fields: the distance view draws the time plan
-  np.testing.assert_array_equal(drawn(cut, PlanView.DISTANCE), drawn(cut, PlanView.TIME_6S))
+  np.testing.assert_array_equal(drawn(cut, PlanView.DISTANCE), drawn(cut, PlanView.TIME))
 
+  # the view the settings pick applies at the next model frame, with no restart
+  model = next(m.modelV2 for m, _ in simulated_messages() if len(m.modelV2.parallaxPlan.x))
+  renderer = ModelRenderer()
+  for view in (PlanView.DISTANCE, PlanView.TIME):
+    ui_state.parallax_plan_view = view
+    renderer._update_raw_points(model)
+    assert renderer._plan_view == view
 
 def test_plan_views():
   process = multiprocessing.get_context("spawn").Process(target=plan_view_checks)
@@ -246,3 +253,23 @@ def test_distance_plan_points():
   ui = Forecast.ui_distance_plan(forecast)
   assert (ui[2:, 1] < distance[2:]).all() and (np.diff(ui[:, 1]) > 0).all()
   np.testing.assert_allclose(ui[:, 2], BIG_PLAN_POINT * np.sin(np.radians(heading)), atol=1e-5)
+
+
+def test_plan_views_param():
+  assert parse_views(None) == set()
+  assert parse_views("1,x,9") == {PlanView.DISTANCE}
+  assert parse_views(format_views(set(PlanView))) == set(PlanView)
+  # the packaged head plans to 6 s and has no distance plan: no view
+  runner = ParallaxRunner(heads=head_module.Head())
+  assert runner.plan_views() == set()
+  runner.heads.params = dict(runner.heads.params, plan_horizons=np.array(TIME_10S, np.float32))
+  assert runner.plan_views() == {PlanView.TIME}
+
+
+def test_next_view():
+  # the settings row steps only through the views the model fills
+  assert next_view(PlanView.TIME, set(PlanView)) == PlanView.DISTANCE
+  assert next_view(PlanView.DISTANCE, set(PlanView)) == PlanView.TIME
+  assert next_view(PlanView.DISTANCE, {PlanView.TIME}) == PlanView.TIME
+  assert next_view(PlanView.TIME, {PlanView.TIME}) == PlanView.TIME
+  assert next_view(PlanView.TIME, set()) == PlanView.TIME

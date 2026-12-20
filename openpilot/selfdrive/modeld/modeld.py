@@ -51,6 +51,7 @@ from openpilot.selfdrive.modeld.parallax.context.runtime import Context as Paral
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
+from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
@@ -543,11 +544,13 @@ def main(demo=False):
 
   publish_state = PublishState()
   params = Params()
-  # the home screen shows which Parallax head drives, nothing with the stock model
+  # the home screen and the model settings show which Parallax head drives and the plan views it fills, nothing with the stock model
   if model.parallax_runner is not None:
     params.put("ParallaxModelName", model.parallax_runner.heads.name)
+    params.put("ParallaxPlanViews", format_views(model.parallax_runner.plan_views()))
   else:
     params.remove("ParallaxModelName")
+    params.remove("ParallaxPlanViews")
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
 
   # setup filter to track dropped frames
