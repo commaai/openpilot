@@ -1,5 +1,6 @@
 """The V4 head on the portable fixtures of test_head.py. Expected values come from the packaged V4 weights' PyTorch network (the plan and
-lane-line columns of the motion tokens set to zero, as in training)."""
+lane-line columns of the motion tokens set to zero, as in training); they are stored with the weights in parallax_v4.json, so a new
+weights file brings its own."""
 import json
 import unittest
 from unittest.mock import patch
@@ -11,12 +12,7 @@ from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
 from .test_head import fixture
 
-REFERENCE = [
-  [-1.2326056957244873, 0.7690516114234924, -0.23719006776809692, 0.8838495016098022, -1.0844016075134277, 0.6554819345474243],
-  [-1.7064579725265503, 0.12110567837953568, -0.05723019316792488, 0.11389656364917755, -3.052964687347412, -0.04317712038755417],
-  [-0.7804593443870544, -0.2750365734100342, -0.08693961799144745, -0.11071021854877472, -0.8088845014572144, -0.21627068519592285],
-]
-
+REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
 
 def inputs(case):
   base, raw, early, delta = fixture(case)
