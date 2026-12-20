@@ -86,7 +86,8 @@ class ModelLayoutMici(NavScroller):
     super().__init__()
 
     self._plan_view = PlanViewToggle()
-    self._blinker_alerts = BigToggle("blinker alerts", "the model asks you to signal or shift to reverse",
+    # one line: a second subtitle line under a title does not fit the row
+    self._blinker_alerts = BigToggle("blinker alerts", "signal or reverse",
                                      initial_state=ui_state.params.get("ParallaxModelRequests", return_default=True),
                                      toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked, block=True),
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
