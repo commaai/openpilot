@@ -51,7 +51,7 @@ from openpilot.selfdrive.modeld.parallax.context.runtime import Context as Paral
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
-from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -311,11 +311,12 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
         cloudlog.exception('Parallax replay frame rejected')
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
+    runner.last_requests = result.blinker
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
-    runner.last_action = runner.last_plan = None
+    runner.last_action = runner.last_plan = runner.last_requests = None
   return runner.last_action is not None
 
 
@@ -327,6 +328,10 @@ def parallax_output(runner, model_v2, fallback):
     # only the UI reads this field
     t, x, y, plan_speed, accel, heading = runner.last_plan.T.tolist()
     model_v2.parallaxPlan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
+  if runner.last_requests is not None:
+    # selfdrived turns these into blinker request alerts
+    left, right = runner.last_requests.T.tolist()
+    model_v2.modelRequests = {'t': list(BLINKER_T), 'leftBlinkerProbs': left, 'rightBlinkerProbs': right}
   return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 

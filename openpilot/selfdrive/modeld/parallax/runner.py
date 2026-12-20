@@ -18,6 +18,8 @@ K2_LOW, K2_HIGH = 3., 5.
 PLAN_REFERENCE = 1.75
 # Verified Big output_slices for the graph accepted by vision.taps.
 SLICES = {'lane_lines': slice(0, 528), 'lane_lines_prob': slice(528, 536), 'plan': slice(917, 1907)}
+# horizons of Forecast.blinker, seconds from the frame
+BLINKER_T = (0., 2., 4., 6., 8., 10.)
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class Forecast:
   source_timestamp_ns: int
   # the head's own plan of the driver's path, heads.head.Head.path, None without plan weights
   plan: np.ndarray | None = None
+  # probability of the left and right blinker on at BLINKER_T, float32 [len(BLINKER_T), 2], None without blinker weights
+  blinker: np.ndarray | None = None
 
   def ui_plan(self):
     """The head's plan moved to Big's plan point, so it starts where Big's path starts. Columns as Head.path."""
@@ -71,12 +75,14 @@ class ParallaxRunner:
     self.heads = Head() if heads is None else heads
     self.last_action = None  # the last forecast's controls, modeld holds them through short skips
     self.last_plan = None  # the last forecast's Forecast.ui_plan, held with the controls
+    self.last_requests = None  # the last forecast's Forecast.blinker, held with the controls
     self.held = 0
 
   def reset(self):
     self.context.reset()
     self.last_action = None
     self.last_plan = None
+    self.last_requests = None
     self.held = 0
 
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False,
