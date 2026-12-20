@@ -101,6 +101,8 @@ class SelfdriveD:
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
+    # on unless the driver turned it off: also when the param was never written
+    self.model_requests_enabled = self.params.get("ParallaxModelRequests", return_default=True)
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_active = self.params.get("ChestnutActive")
@@ -338,7 +340,7 @@ class SelfdriveD:
       self.events.add(EventName.laneChange)
 
     # what the model asks the driver to do
-    for event in self.model_requests.update(self.sm['modelV2'].modelRequests, self.sm.updated['modelV2'], CS):
+    for event in self.model_requests.update(self.sm['modelV2'].modelRequests, self.sm.updated['modelV2'], CS, self.model_requests_enabled):
       self.events.add(event)
 
     for i, pandaState in enumerate(self.sm['pandaStates']):
@@ -588,6 +590,7 @@ class SelfdriveD:
       self.chestnut_active = self.params.get("ChestnutActive")
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
+      self.model_requests_enabled = self.params.get("ParallaxModelRequests", return_default=True)
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:

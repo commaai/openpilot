@@ -21,10 +21,17 @@ def requests_msg(left=0., right=0., far=0.):
   return msg
 
 
-def run(model_requests, msg, seconds, CS=None):
+def run(model_requests, msg, seconds, CS=None, enabled=True):
   """Feed one message for this long, as selfdrived does with 20 Hz model frames. Returns the events of every cycle."""
   CS = car.CarState.new_message() if CS is None else CS
-  return [model_requests.update(msg, i % 5 == 0, CS) for i in range(round(seconds / DT_CTRL))]
+  return [model_requests.update(msg, i % 5 == 0, CS, enabled) for i in range(round(seconds / DT_CTRL))]
+
+
+def test_turned_off():
+  # the driver's setting off: no alert, and the request shows when it is turned back on while the model still asks
+  mr = ModelRequests()
+  assert all(len(e) == 0 for e in run(mr, requests_msg(left=0.9), 1., enabled=False))
+  assert LEFT in run(mr, requests_msg(left=0.9), 0.1)[0]
 
 
 def first_cycle(events_per_cycle, event):

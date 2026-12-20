@@ -89,7 +89,8 @@ class ModelRequests:
     self.scores = [0.] * len(REQUESTS)
     self.blinker_off_time = float('inf')  # s since either blinker was last on
 
-  def update(self, requests: log.ModelDataV2.ModelRequests, updated: bool, CS: car.CarState) -> list[int]:
+  def update(self, requests: log.ModelDataV2.ModelRequests, updated: bool, CS: car.CarState, enabled: bool = True) -> list[int]:
+    """enabled: the driver's setting (param ParallaxModelRequests). Off still follows the requests, it only shows nothing."""
     if updated:
       t = list(requests.t)
       self.scores = [request_score(t, list(getattr(requests, request.field))) for request in REQUESTS]
@@ -98,6 +99,6 @@ class ModelRequests:
 
     events = []
     for request, state, score in zip(REQUESTS, self.states, self.scores, strict=True):
-      if state.update(score, request.done(CS), not (request.blinker and blinker_quiet)):
+      if state.update(score, request.done(CS), not (request.blinker and blinker_quiet)) and enabled:
         events.append(request.event)
     return events
