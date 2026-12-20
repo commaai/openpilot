@@ -15,6 +15,7 @@ import numpy as np
 
 from .head import Head, PLAN_CHANNELS, _inputs, _silu, _softmax
 
+NAME = "V4"  # shown on the home screen
 WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
 MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
@@ -40,6 +41,8 @@ def weights():
 
 class V4Head(Head):
   """heads.head.Head with V4's weights: the glimpse count, request width and look count come from the weight shapes."""
+  name = NAME
+
   def __init__(self):
     p = {k: v for k, v in weights().items() if not k.startswith("ctx.")}
     self.n = 1

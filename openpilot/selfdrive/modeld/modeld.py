@@ -543,6 +543,11 @@ def main(demo=False):
 
   publish_state = PublishState()
   params = Params()
+  # the home screen shows which Parallax head drives, nothing with the stock model
+  if model.parallax_runner is not None:
+    params.put("ParallaxModelName", model.parallax_runner.heads.name)
+  else:
+    params.remove("ParallaxModelName")
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
 
   # setup filter to track dropped frames

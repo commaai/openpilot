@@ -161,6 +161,7 @@ class MiciHomeLayout(Widget):
     self._date_label = UnifiedLabel("", font_size=36, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
     self._branch_label = UnifiedLabel("", font_size=36, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, scroll=True)
     self._version_commit_label = UnifiedLabel("", font_size=36, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
+    self._model_label = UnifiedLabel("", font_size=36, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
 
     self._wake_pending = True  # greet on boot
     self._wake_start: float | None = None
@@ -245,13 +246,21 @@ class MiciHomeLayout(Widget):
       self._branch_label.set_position(version_pos.x + self._version_label.text_width + self._date_label.text_width + 20, version_pos.y)
       self._branch_label.render()
 
+      # 2nd line: the commit, then the Parallax head the car last drove with
+      second_line = not release_branch or ui_state.parallax_model_name is not None
+      second_y = version_pos.y + self._date_label.font_size + 7
+      model_x = version_pos.x
       if not release_branch:
-        # 2nd line
         self._version_commit_label.set_text(self._version_text[2])
-        self._version_commit_label.set_position(version_pos.x, version_pos.y + self._date_label.font_size + 7)
+        self._version_commit_label.set_position(version_pos.x, second_y)
         self._version_commit_label.render()
+        model_x += self._version_commit_label.text_width + 20
+      if ui_state.parallax_model_name is not None:
+        self._model_label.set_text(ui_state.parallax_model_name)
+        self._model_label.set_position(model_x, second_y)
+        self._model_label.render()
 
-      version_h = self._date_label.font_size * (1 if release_branch else 2) + 7
+      version_h = self._date_label.font_size * (2 if second_line else 1) + 7
       self._fade_in(rl.Rectangle(self.rect.x, version_y, self.rect.width, version_h), version_progress)
 
     # ***** Center-aligned bottom section icons *****
