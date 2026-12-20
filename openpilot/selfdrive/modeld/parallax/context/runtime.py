@@ -25,7 +25,8 @@ SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by 3 f
 SLOT_STRIDE = 4
 SLOT_REUSE = True
 MEMORY_PHASE = 2
-# the head reads the Big outputs of the frame 3 frames older than the newest (its source frame)
+# the head reads the Big outputs of the frame 3 frames older than the newest (its source frame); a skipped (bridged) source frame
+# is never read as a new one: the next older real frame is read instead (4 frames old, as half of the training rows)
 SOURCE_LAG = 3
 
 
@@ -120,7 +121,7 @@ class Context:
     self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
     self.frames = {}
     # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
-    self.views = deque(maxlen=SOURCE_LAG + 1)
+    self.views = deque(maxlen=SOURCE_LAG + 2)
     self.pending = None
     self.motion = deque(maxlen=27)
     self.tokens = deque(maxlen=31)
@@ -178,8 +179,12 @@ class Context:
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
 
   def source(self):
-    """(frame ID, timestamp, grid, summary, slot item) of the source frame: SOURCE_LAG frames older than the newest"""
-    return self.views[-1 - SOURCE_LAG][:5]
+    """(frame ID, timestamp, grid, summary, slot item) of the source frame: SOURCE_LAG frames older than the newest, or the
+    next older one when that frame was skipped (filled with the last inputs) and the older one is real"""
+    view = self.views[-1 - SOURCE_LAG]
+    if not view[5] and len(self.views) > SOURCE_LAG + 1 and self.views[-2 - SOURCE_LAG][5]:
+      view = self.views[-2 - SOURCE_LAG]
+    return view[:5]
 
   def add_strips(self, frame_id, strips):
     """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame)."""
@@ -294,7 +299,7 @@ class Context:
     self.last_inputs = (v, k, left, right, lines, poly, grid, summary, stage)
 
   def finish_missing(self):
-    """The frame begin() started has no Big outputs: it holds the last ones (as a skipped frame)."""
+    """The frame begin() started has no Big outputs: it holds the last ones, marked not real (as a skipped frame)."""
     if self.pending is None:
       raise ValueError('finish_missing() without begin()')
     i, frame_id, timestamp_ns, item, *_ = self.pending
@@ -337,7 +342,8 @@ class Context:
 
   def _bridge(self, frame_id, timestamp_ns):
     if self.last_frame_id is not None and frame_id > self.last_frame_id + 1:
-      # a short gap: each skipped frame holds the last inputs on the 20 Hz grid, so every history stays indexed by frame ID
+      # a short gap: each skipped frame holds the last inputs on the 20 Hz grid, so every history stays indexed by frame ID;
+      # its view is marked not real, so the head never reads it as a new source frame
       first_id, first_ts, missing = self.last_frame_id, self.timestamp_ns, frame_id - self.last_frame_id
       for j in range(1, missing):
         self._advance(first_id + j, first_ts + (timestamp_ns - first_ts) * j // missing, *self.last_inputs, False, real=False)

@@ -1,6 +1,8 @@
-"""The V4 head's forecast during the Big wait (Context.begin / finish) against the whole step after Big, also over skipped frames."""
+"""The V4 head's forecast during the Big wait (Context.begin / finish) against the whole step after Big, and skipped frames:
+a skipped frame is never read as a new source frame, and every other input stays as if the frame had held the last one."""
 import numpy as np
 
+from ..context.runtime import SOURCE_LAG
 from ..context.v4 import V4Context
 from ..heads.v4 import HIDDEN_COLUMNS, V4Head
 
@@ -45,6 +47,57 @@ def test_begin_finish_equals_step():
       compared += 1
     b.finish(f['lanes'], f['path'], f['visual'], f['early'], f['off_summary'])
   assert compared > N - 40 - len(SKIPS)
+
+
+def test_skipped_frame_is_not_a_source():
+  """Frame 290 dropped (bridged) against a context where frame 290 repeats frame 289's taps: the source frame never is the
+  skipped one (the frame before it, 4 frames old, is read instead), and every other input is equal."""
+  head = V4Head()
+  fs = frames(1)
+  drop = 290
+  held = [dict(f) for f in fs]
+  for key in ('visual', 'early', 'off_summary', 'lanes', 'path'):
+    held[drop][key] = held[drop - 1][key]
+  held[drop].update(speed=fs[drop - 1]['speed'], curvature=fs[drop - 1]['curvature'], left=fs[drop - 1]['left'], right=fs[drop - 1]['right'])
+  a, b = V4Context(max_bridge=2), V4Context(max_bridge=2)
+  for i, (f, g) in enumerate(zip(fs, held, strict=True)):
+    want = a.step(**g)
+    if i == drop:
+      continue
+    got = b.step(**f)
+    if want is None:
+      assert got is None
+      continue
+    if i == drop + SOURCE_LAG:
+      assert b.source_frame == fs[drop - 1]['frame_id'] and a.source_frame == fs[drop]['frame_id']
+      # the real frame before the gap: its own grid, not a copy presented as a new frame
+      np.testing.assert_array_equal(got[4], want[4])
+      continue
+    assert b.source_frame == a.source_frame
+    for x, y in zip(want, got, strict=True):
+      np.testing.assert_array_equal(x, y)
+    np.testing.assert_array_equal(head_inputs(head, a, want), head_inputs(head, b, got))
+
+
+def test_missing_big_row_is_a_skipped_frame():
+  """begin() then finish_missing(): the frame holds the last Big outputs and is never read as a source frame."""
+  head = V4Head()
+  fs = frames(2)
+  drop = 300
+  b = V4Context(max_bridge=2)
+  sources = []
+  for i, f in enumerate(fs):
+    got = b.begin(f['frame_id'], f['timestamp_ns'], f['speed'], f['curvature'], f['left'], f['right'])
+    if got is not None:
+      sources.append(b.source_frame)
+      assert np.isfinite(head_inputs(head, b, got)).all()
+      if i == drop + SOURCE_LAG:
+        assert b.source_frame == fs[drop - 1]['frame_id']
+    if i == drop:
+      b.finish_missing()
+    else:
+      b.finish(f['lanes'], f['path'], f['visual'], f['early'], f['off_summary'])
+  assert fs[drop]['frame_id'] not in sources
 
 
 def test_token_store_prune_keeps_what_a_full_scan_keeps():
