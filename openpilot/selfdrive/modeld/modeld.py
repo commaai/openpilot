@@ -45,6 +45,7 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, get_accel_from_plan_horizon, \
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
@@ -244,15 +245,15 @@ def replay_graph(chestnut: bool):
     return None
 
 
-def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid):
+def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid, audio=None):
   """Select both controls from the same exposure. Preserve the stock diagnostic action field."""
   if runner is None:
     return fallback
-  parallax_step(runner, model_v2, row, car_state, curvature, valid)
+  parallax_step(runner, model_v2, row, car_state, curvature, valid, audio)
   return parallax_output(runner, model_v2, fallback)
 
 
-def parallax_step(runner, model_v2, row, car_state, curvature, valid):
+def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None):
   """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip."""
   result = None
   # Tesla reports small negative speeds when stopped or rolling back
@@ -261,7 +262,7 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid):
   if valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
     try:
       result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
-                                  car_state.leftBlinker, car_state.rightBlinker, row)
+                                  car_state.leftBlinker, car_state.rightBlinker, row, audio=audio)
     except Exception:
       runner.reset()
       # a traceback every frame slows modeld down, log at most every 10 s
@@ -530,6 +531,10 @@ def main(demo=False):
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
 
   DH = DesireHelper()
+  # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
+  audio_sock = messaging.sub_sock('rawAudioData', conflate=False)
+  alert_sock = messaging.sub_sock('selfdriveState', conflate=False)
+  audio_buffer = AudioBuffer()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -565,6 +570,12 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
+    # audio up to the moment the frame's car state is read, as in training; any error only drops the audio for this frame
+    try:
+      audio = audio_buffer.step(messaging.drain_sock(audio_sock), messaging.drain_sock(alert_sock), time.monotonic_ns(), cloudlog.error)
+    except Exception:
+      audio = None
+      audio_buffer.reset()
     # The driving model gets lane changes only. Parallax reads the blinkers directly.
     desire = DH.desire
     controls_valid = sm['carControl'].latActive and sm.all_checks(['carState', 'carControl', 'controlsState'])
@@ -678,7 +689,7 @@ def main(demo=False):
       # 50 ms makes modeld skip a camera frame, which jerks Big's plan and so the wheel.
       parallax_drives = model.parallax_runner is not None and parallax_step(
         model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
-        parallax_valid and modelv2_send.valid)
+        parallax_valid and modelv2_send.valid, audio)
       fit_accel = long_fit.estimate() if fit_warm and not parallax_drives else None
 
       fit_curvature = None

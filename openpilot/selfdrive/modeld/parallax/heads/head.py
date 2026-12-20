@@ -1,7 +1,8 @@
-"""Parallax Personal v3.10.2. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
+"""Parallax Personal v3.10.3. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
 ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers
 (his own steering and pedals once openpilot was off, 3x weight beside as many of his slow turns, also in the fleet base
-step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
+step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input,
+microphone input (the last 1.6 s as 16 log-mel steps; no audio gives the head without it)."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,9 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
+from ..audio import STEPS, read as audio_read
+
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "9b9df612e080f8a1c812e13210a41178d00ef115c276891951e453c8846141ab"
-SIGNATURE = "49e13af19baccc08c7271d7e552497c5560d314b68b649547b4c8b9035b2f666"
+SHA256 = "deb7a1c19f2f4977dcb9c089ee4d4897c69fdc28e13efb8877adbbdbe0ce7a07"
+SIGNATURE = "5a3ca5658d8b63b7f4c45af5afbbbb479cf01e05b555536f9f6d3835a3443226"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
@@ -82,6 +85,7 @@ class Head:
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items()
                    if k.endswith(".weight") and v.ndim == 3}
     self.has_plan = "plan_head.1" in self.linear
+    self.has_audio = "audio.out.weight" in p
     self.plan = None
 
   def _fc(self, name, x):
@@ -116,7 +120,7 @@ class Head:
       result.append(fc("read."+i, motion + branch))
     return features, np.concatenate(result, axis=-1)
 
-  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history):
+  def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None):
     fc = self._fc
     motion = self._recent("motion", x, valid, 3) + .18 * fc("summary.1", summary[None])
     signal = self._recent("signal", sig, valid, 2)
@@ -134,6 +138,9 @@ class Head:
     remote = fc("memoryout", _softmax(score)[..., :6] @ fc("memoryv", older))
 
     root = motion + .12 * image + .10 * remote
+    # no audio (no micd, a gap, the first 1.6 s, or every step masked) gives exactly 0 here
+    if self.has_audio and audio is not None and audio[1].any():
+      root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
     features, out = self._decode(root, signal)
     spatial = cells.reshape(1024, 36)
     missing = ~history
@@ -150,14 +157,19 @@ class Head:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
     return out[:, 0]
 
-  def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
+  def predict(self, x, valid, sig, summary, grid, older, available, cells, history, audio=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °].
 
     Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
     0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
     self.plan = None
-    return self._raw(*values).mean(axis=0) * self.scale
+    if audio is not None:
+      mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)
+      if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
+        raise ValueError("Invalid Parallax audio input")
+      audio = (mel, ok)
+    return self._raw(*values, audio=audio).mean(axis=0) * self.scale
 
   def path(self, speed):
     """The last predict() call's plan of the driver's path, or None without plan weights.

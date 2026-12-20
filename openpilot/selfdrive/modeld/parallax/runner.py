@@ -79,8 +79,9 @@ class ParallaxRunner:
     self.last_plan = None
     self.held = 0
 
-  def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False):
-    """The first 30 motion frames and optional earlier prefix return None."""
+  def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False,
+           audio=None):
+    """The first 30 motion frames and optional earlier prefix return None. audio = audio.AudioBuffer.features() or None."""
     try:
       if not np.isfinite([speed, curvature]).all() or speed < 0:
         raise ValueError('Invalid measured speed or curvature')
@@ -90,7 +91,11 @@ class ParallaxRunner:
                                  prefix=prefix)
       if inputs is None:
         return None
-      prediction = self.heads.predict(*inputs)
+      # extra inputs go only to a head that reads them; V4 and heads without audio weights run as before
+      kw = {}
+      if audio is not None and getattr(self.heads, 'has_audio', False):
+        kw['audio'] = audio
+      prediction = self.heads.predict(*inputs, **kw)
       if prediction.shape != (6,) or not np.isfinite(prediction).all():
         raise ValueError('Invalid prediction')
       # Preserve the simulator's direct policy. Do not blend a second plan or apply a steering smoother. The planner limits curve speed.
@@ -108,7 +113,7 @@ class ParallaxRunner:
       self.reset()
       raise
 
-  def step_output(self, frame_id, timestamp_ns, speed, curvature, left, right, output, *, prefix=False):
+  def step_output(self, frame_id, timestamp_ns, speed, curvature, left, right, output, *, prefix=False, audio=None):
     """Accept one augmented Big row before parsing. An older 18,456-value Big row has no taps."""
     try:
       row = np.asarray(output)
@@ -119,4 +124,4 @@ class ParallaxRunner:
     except Exception:
       self.reset()
       raise
-    return self.step(frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, **taps, prefix=prefix)
+    return self.step(frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, **taps, prefix=prefix, audio=audio)
