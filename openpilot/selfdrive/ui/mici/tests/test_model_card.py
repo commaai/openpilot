@@ -1,5 +1,5 @@
 """The new model alert shows until the driver slides to dismiss the card. Opening the card or backing out of the slider keeps it,
-and a card with a new id brings it back."""
+and a card with a new id brings it back. The card is a few pages, each with all its text on the screen."""
 import multiprocessing
 import os
 
@@ -16,7 +16,7 @@ def card_checks():
   with OpenpilotPrefix():
     from openpilot.system.ui.lib.application import gui_app
     from openpilot.system.ui.widgets.scroller import NavScroller
-    from openpilot.selfdrive.modeld.parallax.heads.card import load as load_card
+    from openpilot.selfdrive.modeld.parallax.heads.card import MAX_ITEM_CHARS, MAX_ITEMS, load as load_card
     from openpilot.selfdrive.ui.mici.layouts import model_card
     from openpilot.selfdrive.ui.mici.widgets.button import BigPillButton
     from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
@@ -44,6 +44,19 @@ def card_checks():
     dialog = gui_app._nav_stack[-1]
     assert isinstance(dialog, model_card.ModelCardDialog)
     assert alert_shown(), "opening the card keeps the alert"
+
+    # one page for the summary, one per section, then dismiss: at most 5 pages
+    pages = dialog._scroller.items
+    assert len(pages) == len(card["sections"]) + 2 <= 5
+    # every page shows all its text, also a full page of the longest lines, and each section line is one line on the screen
+    longest = "Launches sooner (101 ms, was 3720)"
+    assert len(longest) == MAX_ITEM_CHARS
+    for page in pages[:-1] + [model_card.CardPage("watch for", [longest] * MAX_ITEMS)]:
+      text_height = page._label.get_content_height(page._title_width_hint()) + page._sub_label.get_content_height(page._subtitle_width_hint())
+      assert text_height <= page.rect.height - 2 * page.LABEL_VERTICAL_PADDING
+    one_line = model_card.CardPage("", ["x"])._sub_label.get_content_height(pages[0]._subtitle_width_hint())
+    for item in [item for section in card["sections"] for item in section["items"]] + [longest]:
+      assert model_card.CardPage("", [item])._sub_label.get_content_height(pages[0]._subtitle_width_hint()) == one_line, item
 
     # the last card opens the stock slider; backing out keeps the alert
     dismiss_button = dialog._scroller.items[-1]

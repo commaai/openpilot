@@ -1,13 +1,18 @@
+import raylib_nb as rl
+
 from openpilot.common.params import Params
 from openpilot.selfdrive.modeld.parallax.heads.card import load as load_card
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.selfdrive.ui.mici.widgets.button import BigPillButton, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, description_cards
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
+from openpilot.system.ui.lib.application import gui_app, TextAlignmentVertical
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 ALERT = "Offroad_ParallaxModelCard"
 SEEN = "ParallaxModelCardSeen"  # id of the last card the driver dismissed
+PAGE_WIDTH = 496  # the screen width less the scroller padding
+PAGE_HEIGHT = 200  # clear of the nav bar
+BODY_FONT_SIZE = 26  # four lines of up to card.MAX_ITEM_CHARS fit under the title
 
 
 def card_dismissed(params: Params, card: dict) -> bool:
@@ -20,17 +25,24 @@ def update_alert(params: Params) -> None:
   set_offroad_alert(ALERT, card is not None and not card_dismissed(params, card), card["name"] if card is not None else None)
 
 
+class CardPage(GreyBigButton):
+  """One page of the card: a title with a few short lines under it"""
+  def __init__(self, title: str, lines: list[str]):
+    super().__init__(title, "\n".join(lines))
+    self.set_rect(rl.Rectangle(0, 0, PAGE_WIDTH, PAGE_HEIGHT))
+    self._sub_label.set_font_size(BODY_FONT_SIZE)
+    self._sub_label.set_alignment_vertical(TextAlignmentVertical.TOP)
+
+
 class ModelCardDialog(NavScroller):
-  """What changed in the shipped model: the name and date, the summary and one card per item, then a slide to dismiss the alert"""
+  """What changed in the shipped model: the name, date and summary, one page per section, then a slide to dismiss the alert"""
   def __init__(self, card: dict):
     super().__init__()
     self._params = Params()
     self._card = card
 
-    cards = [GreyBigButton(card["name"], f"new model\n{card['date']}", gui_app.texture("icons_mici/setup/green_info.png", 64, 64))]
-    cards += description_cards(card["summary"])
-    for section in card["sections"]:
-      cards += description_cards("\n".join(section["items"]), section["title"])
+    cards = [CardPage(card["name"], [f"new model, {card['date']}", card["summary"]])]
+    cards += [CardPage(section["title"], section["items"]) for section in card["sections"]]
     if not card_dismissed(self._params, card):
       dismiss_button = BigPillButton("dismiss")
       dismiss_button.set_click_callback(self._confirm_dismiss)
