@@ -3,7 +3,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
 from openpilot.selfdrive.selfdrived.model_requests import (ModelRequests, REQUESTS, MAX_TIME, OFF_PROB, OFF_TIME, ON_PROB, ON_TIME,
-                                                           REQUEST_HORIZON, request_score)
+                                                           RECENT_BLINKER_TIME, REQUEST_HORIZON, request_score)
 
 EventName = log.OnroadEvent.EventName
 GearShifter = car.CarState.GearShifter
@@ -77,19 +77,36 @@ def test_hysteresis():
 
 def test_driver_signals():
   mr = ModelRequests()
-  run(mr, requests_msg(right=0.9), 1.)
-  CS = car.CarState.new_message(rightBlinker=True)
-  cycles = run(mr, requests_msg(right=0.95), 3., CS)
+  assert RIGHT in run(mr, requests_msg(right=0.9), 1.)[-1]
+  # either blinker clears a showing request at once
+  cycles = run(mr, requests_msg(right=0.95), 3., car.CarState.new_message(leftBlinker=True))
   assert all(RIGHT not in e for e in cycles)
-  # blinker off again while the probability stays high: no new request until it has been low
+  # blinker off again while the probability stays high: no new request until it has been low, and not in the recent window
   assert all(RIGHT not in e for e in run(mr, requests_msg(right=0.95), 3.))
-  run(mr, requests_msg(), OFF_TIME + 0.1)
+  run(mr, requests_msg(), RECENT_BLINKER_TIME)
   assert first_cycle(run(mr, requests_msg(right=0.95), 1.), RIGHT) is not None
 
 
 def test_no_request_while_signalling():
-  CS = car.CarState.new_message(leftBlinker=True)
-  assert all(LEFT not in e for e in run(ModelRequests(), requests_msg(left=0.99), 3., CS))
+  # either blinker on: no blinker request on either side
+  for CS in (car.CarState.new_message(leftBlinker=True), car.CarState.new_message(rightBlinker=True)):
+    cycles = run(ModelRequests(), requests_msg(left=0.99, right=0.99), 3., CS)
+    assert all(LEFT not in e and RIGHT not in e for e in cycles)
+
+
+def test_recent_blinker():
+  mr = ModelRequests()
+  run(mr, requests_msg(), 1., car.CarState.new_message(leftBlinker=True))
+  # the blinker just went off: no request in the recent window, then it starts after ON_TIME
+  cycles = run(mr, requests_msg(right=0.95), RECENT_BLINKER_TIME + 2.)
+  start = first_cycle(cycles, RIGHT)
+  assert start is not None and abs(start * DT_CTRL - RECENT_BLINKER_TIME) < 2 * DT_CTRL
+  # the reverse request does not depend on the blinkers
+  msg = log.ModelDataV2.new_message().modelRequests
+  msg.t = HORIZONS
+  msg.reverseProbs = [0.9] * len(HORIZONS)
+  cycles = run(ModelRequests(), msg, 1., car.CarState.new_message(leftBlinker=True))
+  assert first_cycle(cycles, EventName.modelRequestReverse) is not None
 
 
 def test_timeout():
