@@ -15,7 +15,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
 from openpilot.selfdrive.modeld.helpers import chestnut_compiled
-from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, parse_views
+from openpilot.selfdrive.modeld.parallax.plan_view import PlanView
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
@@ -103,7 +103,7 @@ class UIState:
     self.chestnut_loading: bool = False
     self.chestnut_alert: bool = False
     self.parallax_model_name: str | None = None  # the Parallax head modeld drives with, written by modeld at start
-    self.parallax_plan_views: set[PlanView] = set()  # the plan views that head fills, written by modeld at start
+    self.parallax_v4: bool = False  # the head the V4 switch selects for the next drive (settings)
     self.parallax_plan_view: PlanView = PlanView.TIME  # the plan view the driver picked in the settings
     self.parallax_scene: bool = True  # lane lines, road edges and leads from the Parallax head where it has them (settings)
     self.usb_connected: bool = False
@@ -273,7 +273,7 @@ class UIState:
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.parallax_model_name = self.params.get("ParallaxModelName")
-    self.parallax_plan_views = parse_views(self.params.get("ParallaxPlanViews"))
+    self.parallax_v4 = self.params.get_bool("ParallaxV4")
     plan_view = self.params.get("ParallaxPlanView", return_default=True)
     self.parallax_plan_view = PlanView(plan_view) if plan_view in list(PlanView) else PlanView.TIME
     self.parallax_scene = self.params.get("ParallaxScene", return_default=True)

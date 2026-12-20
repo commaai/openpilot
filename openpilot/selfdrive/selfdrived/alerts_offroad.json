@@ -73,5 +73,11 @@
     "text": "Finish setup. Pair your device with comma connect to view recent drives and bookmarked routes.",
     "severity": -2,
     "icon": "icons_mici/settings/device/green_settings.png"
+  },
+  "Offroad_ParallaxModelCard": {
+    "text": "New model: %1. Tap to see what changed.",
+    "severity": -1,
+    "icon": "icons_mici/setup/green_info.png",
+    "_comment": "Set extra field to the model name."
   }
 }

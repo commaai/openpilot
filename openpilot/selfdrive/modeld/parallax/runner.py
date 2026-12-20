@@ -8,7 +8,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from .context.runtime import SOURCE_LAG, Context
 from .heads.head import Head
-from .plan_view import TIME_VIEW_MIN, PlanView
+from .plan_view import PlanView, head_views
 from .vision.taps import WIDTH, unpack
 
 MIN_ACCEL = -3.5
@@ -122,13 +122,8 @@ class ParallaxRunner:
     self.held = 0
 
   def plan_views(self) -> set[PlanView]:
-    """The UI plan views this head fills: the 10 s path when its time plan goes past TIME_VIEW_MIN, the metre path with a distance plan"""
-    views = set()
-    if self.heads.has_plan and float(np.max(self.heads.params["plan_horizons"])) > TIME_VIEW_MIN:
-      views.add(PlanView.TIME)
-    if getattr(self.heads, "has_distance_plan", False):
-      views.add(PlanView.DISTANCE)
-    return views
+    """The UI plan views this head fills"""
+    return head_views(self.heads)
 
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False,
            audio=None):

@@ -1,0 +1,58 @@
+{
+  "name": "V4.1.0",
+  "id": "b5764aa25dec",
+  "date": "2026-12-20",
+  "summary": "No longer reads the car's own motion. It works it out from the camera.",
+  "sections": [
+    {
+      "title": "new",
+      "items": [
+        "Speed and accel are not inputs now.",
+        "Predicts its own motion from vision.",
+        "Reads the blind spot signals.",
+        "This card, and a V4 switch that restarts."
+      ]
+    },
+    {
+      "title": "better",
+      "items": [
+        "Launch lag 101 ms (was 372).",
+        "Less overshoot after braking.",
+        "Eases off gas and brake sooner."
+      ]
+    },
+    {
+      "title": "same",
+      "items": [
+        "When braking starts."
+      ]
+    },
+    {
+      "title": "worse",
+      "items": [
+        "Accel error 0.25 m/s2 (was 0.14).",
+        "Noisier following and stopping.",
+        "Turn steering error 17 deg (was 15.3).",
+        "Turn-in lag 136 ms (was 108)."
+      ]
+    },
+    {
+      "title": "watch for",
+      "items": [
+        "More go than you at stop lines.",
+        "Late or soft braking for a lead.",
+        "Does not react to pedestrians.",
+        "Understeers blinker turns."
+      ]
+    },
+    {
+      "title": "tell me",
+      "items": [
+        "Stops that came late or rough.",
+        "Following that felt too close.",
+        "Launches: quicker or not?",
+        "Any lag alert."
+      ]
+    }
+  ]
+}

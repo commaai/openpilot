@@ -1,6 +1,8 @@
 """Which Parallax plan the onroad UI draws (param ParallaxPlanView), shared by modeld and the UI. modeld writes the views the head
-fills to ParallaxPlanViews at start."""
+fills to ParallaxPlanViews at start. The model settings get the views of the selected head from its weights (head_views)."""
 from enum import IntEnum
+
+import numpy as np
 
 
 class PlanView(IntEnum):
@@ -10,6 +12,16 @@ class PlanView(IntEnum):
 
 # s, a time plan that goes past this is the 10 s path; heads up to v3.10 plan to 6 s and fill no view (the UI draws their plan as is)
 TIME_VIEW_MIN = 6.0
+
+
+def head_views(heads) -> set[PlanView]:
+  """The UI plan views a head fills: the 10 s path when its time plan goes past TIME_VIEW_MIN, the metre path with a distance plan"""
+  views = set()
+  if heads.has_plan and float(np.max(heads.params["plan_horizons"])) > TIME_VIEW_MIN:
+    views.add(PlanView.TIME)
+  if getattr(heads, "has_distance_plan", False):
+    views.add(PlanView.DISTANCE)
+  return views
 
 
 def parse_views(value: str | None) -> set[PlanView]:

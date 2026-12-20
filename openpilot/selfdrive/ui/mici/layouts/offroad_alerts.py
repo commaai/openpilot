@@ -17,6 +17,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.mici.widgets.qr import QR
+from openpilot.selfdrive.ui.mici.layouts import model_card
 from openpilot.common.hardware import HARDWARE
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -306,6 +307,7 @@ class MiciOffroadAlerts(NavScroller):
 
     # Build initial alert list
     self._build_alerts()
+    model_card.update_alert(self.params)
 
     # Start param thread
     self._pending_params: dict | None = None
@@ -350,6 +352,8 @@ class MiciOffroadAlerts(NavScroller):
       alert_item = AlertItem(alert_data)
       if key == "Offroad_ExcessiveActuation":
         alert_item.set_click_callback(self._confirm_uninstall)
+      elif key == model_card.ALERT:
+        alert_item.set_click_callback(model_card.show_card)
       self.alert_items.append(alert_item)
       self._scroller.add_widget(alert_item)
 
