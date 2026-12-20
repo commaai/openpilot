@@ -7,10 +7,12 @@ import wave
 from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.selfdrive.ui.voice import VoicePlayer
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
 
@@ -90,6 +92,9 @@ class Soundd:
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
+    self.params = Params()
+    self.voice = VoicePlayer()
+
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
 
@@ -129,6 +134,12 @@ class Soundd:
           self.current_alert = AudibleAlert.none
           self.pending_stop = False
           break
+
+    else:
+      # a voice clip plays only when no alert sound is active
+      voice_data = self.voice.get_frames(frames)
+      if voice_data is not None:
+        ret = voice_data
 
     return ret * self.current_volume
 
@@ -192,13 +203,20 @@ class Soundd:
       while True:
         sm.update(0)
 
-        # freeze volume during alerts to avoid mic feedback increasing volume
+        # freeze volume during alerts and voice clips to avoid mic feedback increasing volume
         if sm.updated['soundPressure']:
           self.spl_filter_weighted.update(sm["soundPressure"].soundPressureWeightedDb)
-          if self.current_alert == AudibleAlert.none:
+          if self.current_alert == AudibleAlert.none and not self.voice.active:
             self.current_volume = self.calculate_volume(float(self.spl_filter_weighted.x))
 
         self.get_audible_alert(sm)
+
+        # an error in a voice clip must never stop the alert sounds
+        try:
+          self.voice.step(self.params, time.monotonic(), self.current_alert != AudibleAlert.none)
+        except Exception:
+          cloudlog.exception("soundd voice step failed")
+          self.voice.stop("error")
 
         if self.current_alert in critical_max_sounds:
           elapsed = time.monotonic() - self.ramp_start_time

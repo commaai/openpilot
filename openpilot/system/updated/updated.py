@@ -18,6 +18,7 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.common.markdown import parse_markdown
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+from openpilot.selfdrive.ui.voice import request_new_model_ready
 from openpilot.common.hardware import AGNOS, HARDWARE
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
@@ -322,6 +323,8 @@ class Updater:
     self.params.put("UpdaterNewDescription", get_description(FINALIZED), block=True)
     self.params.put("UpdaterNewReleaseNotes", parse_release_notes(FINALIZED), block=True)
     self.params.put_bool("UpdateAvailable", self.update_ready, block=True)
+    if self.update_ready:
+      request_new_model_ready(self.params, self.get_commit_hash(FINALIZED))
 
     # Handle user prompt
     for alert in ("Offroad_UpdateFailed", "Offroad_ConnectivityNeeded", "Offroad_ConnectivityNeededPrompt"):

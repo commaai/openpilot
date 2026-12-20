@@ -151,4 +151,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ParallaxModelRequests", {PERSISTENT, BOOL, "1"}},
     {"ParallaxScene", {PERSISTENT, BOOL, "1"}},
     {"Version", {PERSISTENT, STRING}},
+    {"VoiceAck", {CLEAR_ON_MANAGER_START, STRING}},
+    {"VoiceRequest", {CLEAR_ON_MANAGER_START, JSON}},
+    {"VoiceStatus", {CLEAR_ON_MANAGER_START, JSON}},
+    {"VoiceUpdateTold", {PERSISTENT, STRING}},
 };
