@@ -1,4 +1,4 @@
-"""Parallax Personal v3.10.1. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
+"""Parallax Personal v3.10.2. Wide fleet 20h head plus a personal fine-tune on all of the driver's manual drives, seed 43, 250
 ms wheel target, trained on the plan of the same frame as the car feeds it, plus the seconds after the driver's takeovers
 (his own steering and pedals once openpilot was off, 3x weight beside as many of his slow turns, also in the fleet base
 step), the head's own plan of the driver's path as extra outputs (UI only), lane-change-only inputs, traffic-side input."""
@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "1d1201df48eb5472eb8bd1ecd050f73579c7500eacd89adbde100aa892a016c9"
-SIGNATURE = "a94f62bf2002783b5d90914ab34f59eed4c54814d794718a86d5c360a60dfa57"
+SHA256 = "9b9df612e080f8a1c812e13210a41178d00ef115c276891951e453c8846141ab"
+SIGNATURE = "49e13af19baccc08c7271d7e552497c5560d314b68b649547b4c8b9035b2f666"
 SEEDS = (43,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
