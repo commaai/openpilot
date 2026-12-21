@@ -55,6 +55,7 @@ class TestV4Head(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
     cls.model = V4Head()
+    cls.model.use_pickers = False   # the references are the trainer's pick (the most probable slot of each axis, every frame)
     if cls.model.comp_speed:   # its plan is placed with the measured speed: every call here gives the references' speed
       cls.model.predict = functools.partial(cls.model.predict, speed=REF_SPEED)
 
