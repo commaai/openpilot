@@ -49,7 +49,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
 from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
-from openpilot.selfdrive.modeld.parallax.context.n0 import N0Context, is_n0
+from openpilot.selfdrive.modeld.parallax.context.n0 import N0Context, is_n0, two_frame
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
@@ -57,8 +57,8 @@ from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_module
 from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head, weights as v4_weights
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
-from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops
-from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker
+from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
+from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
@@ -509,8 +509,9 @@ def n0_small_long(action, small):
 
 def n0_encoder():
   """N0's encoder process (vision/n0worker.py): the Chestnut runs in it, never in modeld; the encoder file is checked against the head's
-  manifest there"""
-  return N0Worker(N0_ENCODER_PATH, json.loads(v4_module.MANIFEST.read_text()).get('encoder_sha256', ''))
+  manifest there; a two-frame package's encoder takes the newest frame's crops and those of the frame before it"""
+  return N0Worker(N0_ENCODER_PATH, json.loads(v4_module.MANIFEST.read_text()).get('encoder_sha256', ''),
+                  planes_shape=N0_TWO_FRAMES if two_frame(v4_weights()) else N0_PLANES)
 
 
 class ModelState:
@@ -688,6 +689,8 @@ def main(demo=False):
   head_n0 = n0_runner() if n0_mode else None
   n0_carried = False   # the frame before this one had its encoder outputs added
   n0_crops = N0Crops() if n0_mode else None   # the encoder's input: both cameras' crops, made on the CPU
+  # a two-frame encoder's input: this frame's crops and the frame before's (crops are made for every valid frame)
+  n0_pair = N0TwoFrames() if n0_mode and two_frame(v4_weights()) else None
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -783,8 +786,13 @@ def main(demo=False):
     n0_carried = n0_carry(runner, features)
     if n0 is not None and valid:
       try:
-        if n0.free():   # both slots still on earlier frames: this frame has no outputs
-          n0.enqueue(n0_crops.planes(cams, warps), fid)
+        free = n0.free()   # False: both slots still on earlier frames, this frame has no outputs
+        if free or n0_pair is not None:   # a two-frame encoder keeps every frame's crops for the next frame
+          planes = n0_crops.planes(cams, warps)
+          if n0_pair is not None:
+            planes = n0_pair.planes(planes, fid)
+          if free:
+            n0.enqueue(planes, fid)
       except Exception as e:
         n0_fail(e)
 

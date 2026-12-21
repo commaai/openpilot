@@ -31,6 +31,11 @@ def is_n0(weights):
   return all(k in weights for k in N0_KEYS)
 
 
+def two_frame(weights):
+  """True for an N0 package whose encoder reads two frames (ctx.two_frame: the newest frame, then the frame before it)"""
+  return "ctx.two_frame" in weights
+
+
 def _linear(w, name):
   """(weight [out, in], bias [out]) of a packaged linear layer (the package may keep a leading seed axis of 1)"""
   weight, bias = np.asarray(w[name + ".weight"], np.float32), np.asarray(w[name + ".bias"], np.float32)

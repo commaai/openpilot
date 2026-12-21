@@ -8,14 +8,16 @@ import numpy as np
 
 
 class FakeEncoder:
-  def __init__(self, path: Path, sha256: str):
+  def __init__(self, path: Path, sha256: str, shape=None):
     if path.name == 'fail':
       raise ValueError('the fake encoder does not load')
     self.run_fails = path.name == 'runfail'
     self.delay = 0. if self.run_fails else float(path.name)
     self.runs = 0
+    self.shape = None if shape is None else tuple(shape)
 
   def run(self, planes):
+    assert self.shape is None or planes.shape == self.shape, (planes.shape, self.shape)
     self.runs += 1
     if self.run_fails and self.runs > 1:
       raise OSError('the fake encoder fails')

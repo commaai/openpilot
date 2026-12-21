@@ -24,7 +24,7 @@ from tinygrad.tensor import Tensor
 from openpilot.cereal import log
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.modeld import modeld
-from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops, TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
@@ -69,6 +69,8 @@ class N0Offline:
     assert self.runner is not None, 'no N0 head in this tree'
     self.runner.context.now_only = self.runner.context.now_only or now_only
     self.crops = Crops(background=False)
+    # a two-frame package (ctx.two_frame): the encoder reads this frame's crops and the frame before's, as modeld feeds it
+    self.pair = TwoFrames() if modeld.two_frame(modeld.v4_weights()) else None
     self.encoder = encoder if encoder is not None else TinygradEncoder(onnx)
     self.blank, self.blank_strips = blank, blank_strips
     self.features = None   # (frame id, grid, early) of the frame before, as the encoder process answers
@@ -88,6 +90,8 @@ class N0Offline:
     planes = self.crops.planes(buffers, self.matrices)
     if self.blank is not None:
       planes = blank_planes(planes, self.blank)
+    if self.pair is not None:
+      planes = self.pair.planes(planes, frame_id)
     f = np.asarray(self.encoder(planes), np.float32)
     return int(frame_id), f[:32].astype(np.float32), f[32:].astype(np.float32)
 
@@ -107,6 +111,8 @@ class N0Offline:
       else:
         modeld.prepare_side(runner, self.side, self.rpy, buffers[1], frame_id)
     carried = modeld.n0_carry(runner, self.features)
+    if not encode and self.pair is not None:   # the next frame's encoder input still holds this frame, as on the car
+      self.pair.planes(self.crops.planes(buffers, self.matrices), frame_id)
     self.features = self.encode(buffers, frame_id) if encode else (int(frame_id), np.zeros((32, 256), np.float32),
                                                                       np.zeros((128, 256), np.float32))
     speed = max(0., float(v_ego))

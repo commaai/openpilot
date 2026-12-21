@@ -4,7 +4,8 @@ modeld starts it (N0Worker) as a program of its own (this module, run with -m) a
 with ordinary scheduling (never with modeld's realtime priority), and the process runs on its own core with ordinary scheduling. It
 exits as soon as modeld is gone: its socket closes, or modeld is no longer its parent. It is the only process of the two that opens
 the Chestnut, so a later modeld (another head) can open it again. modeld writes the newest frame's crops [2, 6, 128, 256]
-(vision/n0crops.py) into one of SLOTS shared memory slots and sends their camera frame id and the slot. The process uploads the crops,
+(vision/n0crops.py; a two-frame encoder: [2, 12, 128, 256], the newest frame's crops, then the frame before it) into one of SLOTS
+shared memory slots and sends their camera frame id and the slot. The process uploads the crops,
 runs the encoder, writes features [160, 256] (grid rows 0-31, early rows 32-159) and that frame id into the same slot of its shared
 memory, and sends the frame id and slot back. It takes the frames in the order they were sent. modeld reads the answer in the next
 frame's wait and adds it only if it is for the frame the head's context waits for.
@@ -45,8 +46,9 @@ from openpilot.selfdrive.modeld.helpers import load_oob
 MODULE = 'openpilot.selfdrive.modeld.parallax.vision.n0worker'
 DEFAULT_ENCODER = f'{MODULE}:ChestnutEncoder'
 PLANES_SHAPE = (2, 6, 128, 256)
+# a two-frame encoder (package flag ctx.two_frame): the newest frame's 6 planes, then the 6 planes of the frame before it
+TWO_FRAME_SHAPE = (2, 12, 128, 256)
 FEATURES_SHAPE = (160, 256)
-PLANES_BYTES = math.prod(PLANES_SHAPE)
 FEATURES_BYTES = 8 + math.prod(FEATURES_SHAPE) * 4   # the frame id (int64), then the features (float32)
 # a big core where the process is not held off: camerad's isolated core (camerad is not realtime; plannerd and radard use ~10 %).
 # Core 5 is the UI's realtime core (68-77 % busy onroad): there the encoder answers came late and the head fell back
@@ -72,21 +74,24 @@ class N0Worker:
   """modeld's side. free() says whether the process can take a frame, enqueue(planes, frame_id) hands it one, and collect() returns the
   answer (frame id, grid [32, 256], early [128, 256]) of the newest frame that has one, or None. Each raises N0WorkerError when the
   process is dead, hung or wrong."""
-  def __init__(self, encoder_path: Path, encoder_sha256: str, encoder: str = DEFAULT_ENCODER):
-    """encoder: 'module:Class' the process makes from (path, sha256) to run(planes) -> features (tests give their own)"""
+  def __init__(self, encoder_path: Path, encoder_sha256: str, encoder: str = DEFAULT_ENCODER, planes_shape: tuple = PLANES_SHAPE):
+    """encoder: 'module:Class' the process makes from (path, sha256, planes_shape) to run(planes) -> features (tests give their own).
+    planes_shape: the encoder's input, PLANES_SHAPE or TWO_FRAME_SHAPE (an encoder graph of another input does not load)"""
     self.pid: int | None = None
+    self.shape = tuple(planes_shape)
+    assert self.shape in (PLANES_SHAPE, TWO_FRAME_SHAPE), self.shape
     # unnamed shared memory: files with no name in /dev/shm, gone with the last process that has them open
     self.files = [tempfile.TemporaryFile(dir=SHM_DIR if os.path.isdir(SHM_DIR) else None) for _ in range(2)]
     self.planes_fd, self.features_fd = (f.fileno() for f in self.files)
-    os.ftruncate(self.planes_fd, SLOTS * PLANES_BYTES)
+    os.ftruncate(self.planes_fd, SLOTS * math.prod(self.shape))
     os.ftruncate(self.features_fd, SLOTS * FEATURES_BYTES)
-    self.planes_map = mmap.mmap(self.planes_fd, SLOTS * PLANES_BYTES)
+    self.planes_map = mmap.mmap(self.planes_fd, SLOTS * math.prod(self.shape))
     self.features_map = mmap.mmap(self.features_fd, SLOTS * FEATURES_BYTES)
-    self.planes, self.features_frame, self.features = slot_views(self.planes_map, self.features_map)
+    self.planes, self.features_frame, self.features = slot_views(self.planes_map, self.features_map, self.shape)
     self.sock, child = socket.socketpair()
     self.busy: list[tuple[int, int, float]] = []   # (frame id, slot, time sent) of the frames sent and not answered yet, oldest first
     fds = (self.planes_fd, self.features_fd, child.fileno())
-    argv = [sys.executable, '-m', MODULE, *map(str, fds), str(encoder_path), encoder_sha256, encoder]
+    argv = [sys.executable, '-m', MODULE, *map(str, fds), str(encoder_path), encoder_sha256, encoder, ','.join(map(str, self.shape))]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     try:   # the process gets the scheduling of the calling thread: an ordinary one (modeld calls this from a non-realtime thread)
       self.proc = subprocess.Popen(argv, env=env, pass_fds=fds)
@@ -170,10 +175,10 @@ class N0Worker:
       f.close()
 
 
-def slot_views(planes_map, features_map):
-  """the slots of the shared memory: planes [SLOTS] of PLANES_SHAPE uint8, and per slot its features' frame id [1] int64 and features
+def slot_views(planes_map, features_map, shape=PLANES_SHAPE):
+  """the slots of the shared memory: planes [SLOTS] of shape uint8, and per slot its features' frame id [1] int64 and features
   FEATURES_SHAPE float32"""
-  planes = [np.ndarray(PLANES_SHAPE, np.uint8, buffer=planes_map, offset=i * PLANES_BYTES) for i in range(SLOTS)]
+  planes = [np.ndarray(shape, np.uint8, buffer=planes_map, offset=i * math.prod(shape)) for i in range(SLOTS)]
   frames = [np.ndarray((1,), np.int64, buffer=features_map, offset=i * FEATURES_BYTES) for i in range(SLOTS)]
   features = [np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_map, offset=i * FEATURES_BYTES + 8) for i in range(SLOTS)]
   return planes, frames, features
@@ -193,25 +198,25 @@ def _compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 
 
 class ChestnutEncoder:
-  """the encoder graph (sha-checked) on the Chestnut: run(planes [2, 6, 128, 256] uint8) -> features [160, 256] float32"""
-  def __init__(self, path: Path, sha256: str):
+  """the encoder graph (sha-checked) on the Chestnut: run(planes [2, 6 or 12, 128, 256] uint8) -> features [160, 256] float32"""
+  def __init__(self, path: Path, sha256: str, shape: tuple = PLANES_SHAPE):
     with path.open('rb') as f:
       if hashlib.file_digest(f, 'sha256').hexdigest() != sha256:
         raise ValueError('N0 encoder failed SHA-256 verification')
     jits = load_oob(path, True)
     specs, outs = jits['input_specs'], jits['output_specs']
-    if tuple(specs['new_img'][0]) != PLANES_SHAPE or tuple(outs['features'][0]) != FEATURES_SHAPE:
+    if tuple(specs['new_img'][0]) != tuple(shape) or tuple(outs['features'][0]) != FEATURES_SHAPE:
       raise ValueError('Unexpected N0 encoder shapes')
     self.run_encoder = jits['run']
     self.run_encoder.captured._linear = lower_and_compile(self.run_encoder.captured._linear)
-    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in outs.items()}
+    self.outputs = {name: Tensor(np.zeros(s, dtype=dtype), device=device).realize() for name, (s, dtype, device) in outs.items()}
     self.copy_features = _compile_copy(self.outputs['features'].to('CPU'))
-    self.planes = np.zeros(PLANES_SHAPE, dtype=np.uint8)
+    self.planes = np.zeros(shape, dtype=np.uint8)
     self.input_host = Tensor(self.planes, device='NPY')
     self.input_device = self.input_host.to(specs['new_img'][2])
     self.copy_inputs = _compile_copy(self.input_device)
     self.copy_inputs()
-    self.new_img = _input_view(self.input_device._buffer(), PLANES_SHAPE, dtypes.uint8, 0)
+    self.new_img = _input_view(self.input_device._buffer(), tuple(shape), dtypes.uint8, 0)
 
   def run(self, planes):
     np.copyto(self.planes, planes)
@@ -256,22 +261,25 @@ def send(sock: socket.socket, value: int, slot: int) -> bool:
 
 
 def worker_main(argv: list[str]) -> int:
-  """the encoder process: argv = planes fd, features fd, socket fd, encoder path, encoder sha256, encoder 'module:Class'"""
+  """the encoder process: argv = planes fd, features fd, socket fd, encoder path, encoder sha256, encoder 'module:Class', planes
+  shape ('2,6,128,256')"""
   parent = os.getppid()
   try:
     os.sched_setaffinity(0, {WORKER_CORE})
   except OSError:   # a PC
     pass
   planes_fd, features_fd, sock_fd = map(int, argv[:3])
+  shape = tuple(int(n) for n in argv[6].split(','))
   sock = socket.socket(fileno=sock_fd)
-  planes, features_frame, features = slot_views(mmap.mmap(planes_fd, SLOTS * PLANES_BYTES), mmap.mmap(features_fd, SLOTS * FEATURES_BYTES))
+  planes, features_frame, features = slot_views(mmap.mmap(planes_fd, SLOTS * math.prod(shape)), mmap.mmap(features_fd, SLOTS * FEATURES_BYTES),
+                                                shape)
   module, name = argv[5].split(':')
   waited, held = wait_chestnut_free(CHESTNUT_FREE_TIMEOUT)
   if waited > .1:
     cloudlog.warning(f"N0 encoder process: waited {waited:.1f} s for the Chestnut (still held: {held})")
   try:
-    encoder = getattr(import_module(module), name)(Path(argv[3]), argv[4])
-    encoder.run(np.zeros(PLANES_SHAPE, np.uint8))   # warm-up
+    encoder = getattr(import_module(module), name)(Path(argv[3]), argv[4], shape)
+    encoder.run(np.zeros(shape, np.uint8))   # warm-up
   except Exception:
     cloudlog.exception("N0 encoder process: load failed")
     return 1

@@ -87,3 +87,23 @@ class Crops:
       for p, ix in enumerate(self._indices(cam, buf, m)):
         np.take(data, ix, out=self.out[cam, p].reshape(-1))
     return self.out
+
+
+class TwoFrames:
+  """a two-frame encoder's input: planes(newest, frame_id) -> [2, 12, 128, 256] uint8, the newest frame's planes, then the planes of
+  the frame before it (frame_id - 1), each warped with its own frame's matrix, as the training store holds them. Give it every frame
+  that has crops. When the frame before has no crops (a skipped or invalid frame), the newest frame is also the frame before it (a zero
+  difference), as training fills a missing previous frame."""
+  def __init__(self):
+    self.out = np.zeros((2, 12, 128, 256), np.uint8)
+    self.last_id = None   # the frame id of the planes in out[:, :6]
+
+  def planes(self, newest, frame_id):
+    frame_id = int(frame_id)
+    if self.last_id is not None and self.last_id == frame_id - 1:
+      self.out[:, 6:] = self.out[:, :6]
+    else:
+      self.out[:, 6:] = newest
+    self.out[:, :6] = newest
+    self.last_id = frame_id
+    return self.out

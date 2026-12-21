@@ -24,7 +24,7 @@ from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.tests import test_v4
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
-from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops, TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0offline import N0Offline, camera_buffer
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision import n0worker
@@ -261,6 +261,60 @@ def test_offline_runner_is_the_car_path(n0_weights):
     assert drives == want_drives
     assert action.desiredCurvature == want.desiredCurvature and action.desiredAcceleration == want.desiredAcceleration
   assert drives and np.isfinite(action.desiredCurvature)
+
+
+def test_two_frames_are_the_newest_then_the_frame_before():
+  """a two-frame encoder's input: the newest frame's planes, then the planes of frame id - 1; with no planes of that frame (the first
+  frame, a skipped or invalid one) the newest frame stands in for it (a zero difference), as training fills a missing previous frame"""
+  pair = TwoFrames()
+  frame = {f: np.full(PLANES, f, np.uint8) for f in range(10, 16)}
+  for f, prev in ((10, 10), (11, 10), (12, 11), (14, 14), (15, 14)):   # frame 13 has no planes
+    out = pair.planes(frame[f], f)
+    assert out.shape == n0worker.TWO_FRAME_SHAPE
+    assert (out[:, :6] == f).all() and (out[:, 6:] == prev).all(), (f, prev)
+
+
+def test_two_frame_package_feeds_both_frames(n0_weights, monkeypatch):
+  """an N0 package with ctx.two_frame: the offline car path (and modeld) gives the encoder this frame's crops and the frame before's;
+  a one-frame package gives this frame's crops only"""
+  dc = DEVICE_CAMERAS[('mici', 'os04c10')]
+  w, h = dc.narrow_road.width, dc.narrow_road.height
+  for flag in (False, True):
+    weights = dict(n0_weights)
+    if flag:
+      weights["ctx.two_frame"] = np.ones(1, np.float32)
+    else:
+      weights.pop("ctx.two_frame", None)
+    assert n0_module.two_frame(weights) == flag
+    for module in (v4, n0_module.v4_module):
+      monkeypatch.setattr(module, "weights", lambda weights=weights: weights)
+    monkeypatch.setattr(modeld, "v4_weights", lambda weights=weights: weights)
+    seen = []
+
+    def encoder(planes, seen=seen):
+      seen.append(np.array(planes))
+      return np.zeros((160, 256), np.float32)
+
+    off = N0Offline(encoder=encoder)
+    off.warps([0., 0., 0.], dc.narrow_road.intrinsics, dc.wide_road.intrinsics)
+    for f in range(100, 104):
+      y = np.full((h, w), f, np.uint8)
+      off.step(f, f * 50_000_000, 9., .002, False, False, (camera_buffer(y, y[:h // 2]), camera_buffer(y, y[:h // 2])))
+    assert all(p.shape == (n0worker.TWO_FRAME_SHAPE if flag else PLANES) for p in seen)
+    if flag:   # luma planes hold the frame's value: the newest frame, then the one before (the first frame: itself)
+      assert [(int(p[0, 0, 0, 0]), int(p[0, 6, 0, 0])) for p in seen] == [(100, 100), (101, 100), (102, 101), (103, 102)]
+
+
+def test_worker_two_frame_round_trip():
+  """the encoder process of a two-frame encoder: slots of [2, 12, 128, 256], handed to the encoder with that shape"""
+  w = N0Worker(Path('0'), '', FAKE, planes_shape=n0worker.TWO_FRAME_SHAPE)
+  try:
+    for f in (20, 21):
+      w.enqueue(np.full(n0worker.TWO_FRAME_SHAPE, f, np.uint8), f)
+      frame, grid, _ = w.collect(timeout=5.)
+      assert frame == f and grid[0, 0] == f
+  finally:
+    w.close()
 
 
 def test_crops_equal_the_training_warp():
