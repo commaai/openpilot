@@ -78,18 +78,36 @@ def test_missing_command_is_held_then_neutral(n0_weights):
   car = SimpleNamespace(vEgo=12., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
   model = log.ModelDataV2.new_message()
   actions = []
+  previous = None   # the encoder outputs of the frame before, added in this frame's wait (modeld's order)
   for f in range(2000, 2060):
+    carried = modeld.n0_carry(runner, previous)
     early = modeld.parallax_begin(runner, f, f * 50_000_000, car, .001, True)
-    lost = f >= 2050   # the encoder stops giving outputs from frame 2050 on
-    drives = modeld.parallax_step(runner, model, None if lost else features(rng), car, .001, True, None, early,
-                                  finish=lambda feats: runner.finish_features(*feats))
+    drives = modeld.n0_step(runner, model, early, carried)
     action = modeld.parallax_output(runner, model, modeld.n0_fallback(.0123))
     actions.append((drives, action.desiredCurvature, action.desiredAcceleration))
+    previous = None if f >= 2049 else features(rng)   # the encoder gives no outputs from frame 2049 on
   assert actions[49][0], "the head drives before the encoder stops"
   head = actions[49][1:]
   assert actions[50][0] and actions[51][0] and actions[50][1:] == actions[51][1:] == head   # held 2 frames
   for drives, curvature, accel in actions[52:]:   # then neutral: the measured curvature, no accel
     assert not drives and curvature == pytest.approx(.0123) and accel == 0.
+
+
+def test_carry_matches_finishing_at_frame_end(n0_weights):
+  """adding a frame's encoder outputs in the next frame's wait gives the same forecasts as adding them at the end of their frame"""
+  rng = np.random.default_rng(3)
+  feats = {f: features(rng) for f in range(3000, 3100)}
+  a = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  b = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  for f in range(3000, 3100):
+    fa = a.begin(f, f * 50_000_000, 9., .002, False, False)
+    a.finish_features(*feats[f])
+    if f > 3000:
+      modeld.n0_carry(b, feats[f - 1])
+    fb = b.begin(f, f * 50_000_000, 9., .002, False, False)
+    assert (fa is None) == (fb is None)
+    if fa is not None:
+      assert fa.as_action() == fb.as_action()
 
 
 def test_plan_fields_are_the_heads_plan():

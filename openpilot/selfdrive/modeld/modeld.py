@@ -319,10 +319,9 @@ def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid,
     return False, None
 
 
-def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None, early=None, finish=None):
+def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None, early=None):
   """Run v3 on this frame. True while v3 drives: a new command, or its last one held through a short skip.
-  early: parallax_begin's (begun, forecast) for a head that ran during the Big wait; None runs the whole step here.
-  finish: adds row to the context begin() advanced (default runner.finish, Big's row; N0: runner.finish_features)."""
+  early: parallax_begin's (begun, forecast) for a head that ran during the Big wait; None runs the whole step here."""
   # every frame tells which head runs, so a log never depends on when the ParallaxModelName param was written
   model_v2.parallaxHead = runner.heads.name
   result = None
@@ -333,7 +332,7 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
     if begun:
       try:
         if valid and row is not None:
-          (runner.finish if finish is None else finish)(row)
+          runner.finish(row)
           result = forecast
         else:
           # no Big row for this frame: it is held as a skipped frame and its forecast is not used
@@ -350,6 +349,11 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
     except Exception:
       runner.reset()
       parallax_log_failure()
+  return parallax_hold(runner, result)
+
+
+def parallax_hold(runner, result):
+  """Keep this frame's forecast as the head's command, or hold its last one through a short skip. True while the head drives."""
   if result is not None:
     runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
     runner.last_distance_plan, runner.last_requests, runner.last_reverse = result.ui_distance_plan(), result.blinker, result.reverse
@@ -420,6 +424,31 @@ def n0_runner():
   except Exception:
     cloudlog.exception('Parallax: N0 head unavailable')
     return None
+
+
+def n0_carry(runner, features):
+  """N0: add the encoder outputs of the frame begin() started last (the frame before this one; None = it has none: held as a skipped
+  frame) to the head's context. modeld does it in the small model's wait, before this frame's begin(): the context begin() reads is
+  the same as when the outputs are added at the end of their own frame. True when that frame's outputs were added."""
+  if runner.context.pending is None:   # no frame was started (invalid, or reset): nothing to add
+    return False
+  try:
+    if features is not None:
+      runner.finish_features(*features)
+      return True
+    runner.finish_missing()
+  except Exception:
+    runner.reset()
+    parallax_log_failure()
+  return False
+
+
+def n0_step(runner, model_v2, early, carried):
+  """N0's parallax_step: this frame's forecast is the command when its begin() ran and the frame before had its encoder outputs
+  (as V4 drops the forecast of a frame without Big's row); else the last command is held through a short skip"""
+  model_v2.parallaxHead = runner.heads.name
+  begun, forecast = early if early is not None else (False, None)
+  return parallax_hold(runner, forecast if begun and carried else None)
 
 
 def n0_fallback(curvature):
@@ -564,9 +593,7 @@ class ModelState:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
 
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
-          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None,
-          after_warp: Callable[[Tensor], None] | None = None) -> dict[str, np.ndarray]:
-    """after_warp: called with this frame's warped planes [2, 6, 128, 256] (narrow, wide) before the model runs (N0's encoder input)"""
+          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
     for i, key in enumerate(self.vision_input_names):
       np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
@@ -580,8 +607,6 @@ class ModelState:
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-    if after_warp is not None:
-      after_warp(self.input_queues['new_img'])
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
@@ -679,6 +704,8 @@ def main(demo=False):
   n0_mode = n0_selected(params)
   n0 = None
   head_n0 = n0_runner() if n0_mode else None
+  n0_pending = False   # the encoder runs on a frame whose outputs go into the context in the next frame's wait
+  n0_carried = False   # the frame before this one had its encoder outputs added
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -899,19 +926,6 @@ def main(demo=False):
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after = chestnut_state.send if send_chestnut else None
       runner = head_runner
-      # N0: the encoder starts on the Chestnut on the small model's warped planes, right after its warp, and runs beside the small model
-      n0_started = False
-
-      def n0_after_warp(new_img):
-        nonlocal n0, n0_started
-        try:
-          n0.enqueue(new_img)
-          n0_started = True
-        except Exception:
-          cloudlog.exception("N0 encoder failed")
-          n0 = None
-          params.put_bool("ChestnutActive", False)
-      n0_hook = n0_after_warp if (n0 is not None and runner is not None and parallax_valid) else None
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
       if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
         # cut and encode the side strips while the GPU runs Big
@@ -934,17 +948,31 @@ def main(demo=False):
       early = (False, None) if early_mode else None
 
       def after(send=after, runner=runner, early_mode=early_mode, fid=meta_main.frame_id, eof=meta_main.timestamp_eof, valid=parallax_valid):
-        nonlocal early
+        nonlocal early, n0, n0_pending, n0_carried
         if send is not None:
           send()
         audio = audio_features()
+        if n0_mode and runner is not None:
+          # N0: the encoder outputs of the frame before (done on the Chestnut long ago) go into the context first
+          features = None
+          if n0_pending:
+            n0_pending = False
+            try:
+              features = n0.collect()
+            except Exception:
+              cloudlog.exception("N0 encoder failed")
+              n0 = None
+              params.put_bool("ChestnutActive", False)
+          n0_carried = n0_carry(runner, features)
         if early_mode:
           early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
-      model_output = model.run(bufs, transforms, inputs, after, n0_hook)
-      n0_features = None
-      if n0_started:
+      model_output = model.run(bufs, transforms, inputs, after)
+      # N0: the small model's warped planes of this frame (its GPU is idle now) go to the Chestnut; the encoder runs while this frame is
+      # published, and its outputs go into the context in the next frame's wait
+      if n0_mode and n0 is not None and runner is not None and early is not None and early[0]:
         try:
-          n0_features = n0.collect()
+          n0.enqueue(model.input_queues['new_img'])
+          n0_pending = True
         except Exception:
           cloudlog.exception("N0 encoder failed")
           n0 = None
@@ -998,11 +1026,9 @@ def main(demo=False):
       # While v3 drives, the fits only keep their history. Their predictions cost about as much CPU as v3, and a frame over
       # 50 ms makes modeld skip a camera frame, which jerks Big's plan and so the wheel.
       if n0_mode:
-        # N0: this frame's encoder outputs go into the head's context (none: the frame is held as a skipped one)
-        parallax_drives = head_runner is not None and parallax_step(
-          head_runner, modelv2_send.modelV2, n0_features, sm['carState'], sm['controlsState'].curvature,
-          parallax_valid and modelv2_send.valid, audio_features(), early if head_runner is runner else None,
-          finish=lambda features, r=head_runner: r.finish_features(*features))
+        # N0: the forecast of this frame's begin() (its encoder outputs are added in the next frame's wait)
+        parallax_drives = head_runner is not None and n0_step(head_runner, modelv2_send.modelV2, early if head_runner is runner else None,
+                                                             n0_carried and parallax_valid and modelv2_send.valid)
       else:
         parallax_drives = model.parallax_runner is not None and parallax_step(
           model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
