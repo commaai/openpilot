@@ -5,6 +5,7 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_head
 from openpilot.selfdrive.modeld.parallax.heads.card import load as load_card
 from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, head_views, next_view
+from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.mici.layouts.model_card import show_card
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -71,22 +72,27 @@ class PlanViewToggle(BigMultiToggle):
 
 
 class ModelSelector(BigMultiToggle):
-  """Param ParallaxOwnVisionSteer, read by modeld at start: the model that drives from the next drive. Offroad only."""
+  """Param ParallaxOwnVisionSteer, read by modeld at start. Like the stock toggles that need a restart: a change requests an onroad
+  cycle, and the row is greyed out while engaged."""
   def __init__(self):
-    super().__init__("driving model", list(DRIVING_MODELS),
-                     description=f"The model that drives from the next drive. {v4_head.NAME}: the normal model.\n" +
+    super().__init__("driving model", list(DRIVING_MODELS), toggle_callback=restart_needed_callback,
+                     description=f"The model that drives. {v4_head.NAME}: the normal model.\n" +
                                  "Own vision: experimental. Our own camera model steers and drives gas and brake.\n" +
                                  "Its gas and brake are unreliable. Not validated.\n" +
-                                 "Change it offroad.")
-    self.set_enabled(lambda: not ui_state.started)
+                                 "A change applies after openpilot restarts.")
+    self.set_enabled(lambda: not ui_state.engaged)
     self.refresh()
 
   def refresh(self):
     self.set_value(DRIVING_MODELS[int(ui_state.params.get_bool("ParallaxOwnVisionSteer"))])
 
   def _handle_mouse_release(self, mouse_pos):
-    super()._handle_mouse_release(mouse_pos)
+    # the choice is written before the toggle callback requests the onroad cycle
+    BigButton._handle_mouse_release(self, mouse_pos)
+    self.set_value(DRIVING_MODELS[(DRIVING_MODELS.index(self.value) + 1) % len(DRIVING_MODELS)])
     ui_state.params.put_bool("ParallaxOwnVisionSteer", self.value == OWN_VISION)
+    if self._toggle_callback:
+      self._toggle_callback(self.value)
 
 
 class SceneToggle(BigToggle):

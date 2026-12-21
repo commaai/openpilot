@@ -1,5 +1,5 @@
-"""The model selector picks the model of the next drive (V4 or own vision, ParallaxOwnVisionSteer) and changes only offroad; the
-other rows change live. The path row uses the views of the V4 head, also offroad."""
+"""The model selector picks the driving model (V4 or own vision, ParallaxOwnVisionSteer) and follows the stock restart toggles (onroad
+cycle request, greyed out while engaged); the other rows change live. The path row uses the views of the V4 head, also offroad."""
 import multiprocessing
 import os
 import time
@@ -43,6 +43,13 @@ def toggle_checks():
 
     # the V4 head's views come from its weights, by the runner's rule
     assert selected_views() == head_views(v4.V4Head()) == {PlanView.TIME, PlanView.DISTANCE}
+
+    def cycle_requested() -> bool:
+      # restart_needed_callback writes the request without block
+      deadline = time.monotonic() + 1.0
+      while not params.get_bool("OnroadCycleRequested") and time.monotonic() < deadline:
+        time.sleep(0.01)
+      return params.get_bool("OnroadCycleRequested")
 
     # the live rows write without block: a blocking write waits for an fsync on the UI thread, which takes seconds under disk load
     live_keys = ("ParallaxPlanView", "ParallaxScene", "ParallaxModelRequests", "ParallaxLaneAssist")
@@ -89,18 +96,26 @@ def toggle_checks():
     layout._update_state()
     assert not layout._model_name.is_visible
 
-    # onroad: the selector is greyed out and ignores a tap (modeld read it at its start). The name as modeld writes it: show_event
-    # read the params, which have no name without modeld
+    # onroad, not engaged: a tap writes the choice and requests the onroad cycle, like the stock restart toggles. The name as modeld
+    # writes it: show_event read the params, which have no name without modeld
     ui_state.started = True
     ui_state.parallax_model_name = v4.NAME
     layout._update_state()
     assert layout._model_name.is_visible and layout._model_name.value == v4.NAME
+    params.remove("OnroadCycleRequested")
+    assert model_row.enabled
+    tap(model_row)
+    assert model_row.value == OWN_VISION and written("ParallaxOwnVisionSteer", True) and cycle_requested()
+    params.remove("OnroadCycleRequested")
+    tap(model_row)
+    assert model_row.value == v4.NAME and written("ParallaxOwnVisionSteer", False) and cycle_requested()
+
+    # engaged: the selector is greyed out and ignores a tap; the live rows still change
+    engaged["on"] = True
+    params.remove("OnroadCycleRequested")
     assert not model_row.enabled
     tap(model_row)
-    assert model_row.value == v4.NAME and not params.get_bool("ParallaxOwnVisionSteer")
-
-    # engaged: the live rows still change
-    engaged["on"] = True
+    assert model_row.value == v4.NAME and not params.get_bool("ParallaxOwnVisionSteer") and not cycle_requested()
     scene = params.get("ParallaxScene", return_default=True)
     tap(scene_row)
     assert ui_state.parallax_scene == (not scene) and written("ParallaxScene", not scene)
