@@ -56,6 +56,9 @@ class N0Context(V4Context):
     self.lamp_hist = "ctx.lamp_hist" in w
     self.lamp_width = int(w["signal.embed.weight"].shape[2]) - 5 if self.lamp_hist else 0
     self.blindspot = (False, False)
+    # offline only (vision/n0offline.py): a head trained on the current frame alone (training's V4_MNX_NOW_ONLY) reads no memory content,
+    # no past grids and no content of cell slots 1-7, as in its training; the car runs no such head
+    self.now_only = False
     runtime.Context.__init__(self, max_bridge=max_bridge)
 
   def project(self, mean):
@@ -131,6 +134,12 @@ class N0Context(V4Context):
     # cell content: slot 0 as the source frame (float32), the older slots as history (binary16); a slot without a frame reads 0
     slots = [self.frames[int(j)] for j in idx]
     content = np.stack([slots[0][0]] + [slot[1] for slot in slots[1:]]) * np.asarray(mask, np.float32)[:, None, None]
+    if self.now_only:   # training zeroes the history before its projections: memory content, past grids, slots 1-7 content
+      older, available = older.copy(), np.zeros_like(available)
+      older[:, :64] = 0.
+      content[1:] = 0.
+      if self.past_count:
+        self.past_inputs = (np.zeros_like(self.past_inputs[0]), np.zeros_like(self.past_inputs[1]))
     cells = runtime.cells_from_slots([_GEOMETRY_SLOT] * len(slots), delta)
     cells[0, ..., :24] = content
     cells[0, ..., 24:31] = 0.
