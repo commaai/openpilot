@@ -1,8 +1,8 @@
 """N0's encoder in its own process, so its Chestnut work (the 393 KB upload, the encoder launch, the read back) never takes modeld's core.
 
 modeld starts it (N0Worker) as a program of its own (this module, run with -m) and owns its lifetime. modeld starts it from a thread
-with ordinary scheduling (never with modeld's realtime priority); the process then runs on its own core at a low realtime priority. It exits as soon as
-modeld is gone: its socket closes, or modeld is no longer its parent. It is the only process of the two that opens the Chestnut, so a
+with ordinary scheduling (never with modeld's realtime priority), and the process runs on its own core with ordinary scheduling. It
+exits as soon as modeld is gone: its socket closes, or modeld is no longer its parent. It is the only process of the two that opens the Chestnut, so a
 later modeld (another head) can open it again. modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into
 shared memory and sends their camera frame id. The process uploads the crops, runs the encoder, writes features [160, 256] (grid rows
 0-31, early rows 32-159) and that frame id into shared memory, and sends the frame id back. modeld reads the answer in the next frame's
@@ -45,7 +45,6 @@ FEATURES_SHAPE = (160, 256)
 PLANES_BYTES = math.prod(PLANES_SHAPE)
 FEATURES_BYTES = 8 + math.prod(FEATURES_SHAPE) * 4   # the frame id (int64), then the features (float32)
 WORKER_CORE = 5   # a big core no realtime openpilot process uses (modeld 7, camerad and plannerd 6, controls 4)
-WORKER_PRIORITY = 10   # SCHED_FIFO: over the ordinary processes, under the kernel's interrupt threads (50) and modeld (54)
 LOAD_TIMEOUT = 60.   # s: the encoder load and warm-up
 ANSWER_WAIT = .005   # s: the longest modeld waits in its frame for an answer (the process had the frame for ~50 ms)
 HUNG_TIMEOUT = .5   # s: a frame with no answer after this means the process is hung
@@ -208,7 +207,6 @@ def worker_main(argv: list[str]) -> int:
   parent = os.getppid()
   try:
     os.sched_setaffinity(0, {WORKER_CORE})
-    os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(WORKER_PRIORITY))
   except OSError:   # a PC
     pass
   planes_fd, features_fd, sock_fd = map(int, argv[:3])
