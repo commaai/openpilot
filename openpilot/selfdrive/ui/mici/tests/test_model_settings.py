@@ -87,6 +87,30 @@ def toggle_checks():
         time.sleep(0.01)
       return params.get_bool("OnroadCycleRequested")
 
+    # the live rows write without block: a blocking write waits for an fsync on the UI thread, which takes seconds under disk load
+    live_keys = ("ParallaxPlanView", "ParallaxScene", "ParallaxModelRequests", "ParallaxLaneAssist")
+    blocking_writes = []
+    put, put_bool = params.put, params.put_bool
+
+    def put_spy(key, dat, block=False):
+      if block and key in live_keys:
+        blocking_writes.append(key)
+      put(key, dat, block)
+
+    def put_bool_spy(key, val, block=False):
+      if block and key in live_keys:
+        blocking_writes.append(key)
+      put_bool(key, val, block)
+
+    params.put, params.put_bool = put_spy, put_bool_spy
+
+    def written(key, value) -> bool:
+      # the write thread persists it soon after the tap
+      deadline = time.monotonic() + 1.0
+      while params.get(key, return_default=True) != value and time.monotonic() < deadline:
+        time.sleep(0.01)
+      return params.get(key, return_default=True) == value
+
     layout = ModelLayoutMici()
     layout.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
     v4_row, plan_row, scene_row = layout._v4, layout._plan_view, layout._scene
@@ -104,7 +128,7 @@ def toggle_checks():
     show(plan_row)
     assert plan_row.enabled and plan_row.value == PLAN_VIEW_NAMES[ui_state.parallax_plan_view]
     tap(plan_row)
-    assert params.get("ParallaxPlanView") == ui_state.parallax_plan_view == PlanView.DISTANCE
+    assert ui_state.parallax_plan_view == PlanView.DISTANCE and written("ParallaxPlanView", PlanView.DISTANCE)
     # offroad nothing says driving now
     layout._update_state()
     assert not layout._model_name.is_visible
@@ -128,15 +152,19 @@ def toggle_checks():
     assert params.get_bool("ParallaxV4") and not cycle_requested()
     scene = params.get("ParallaxScene", return_default=True)
     tap(scene_row)
-    assert params.get("ParallaxScene", return_default=True) == (not scene) == ui_state.parallax_scene
+    assert ui_state.parallax_scene == (not scene) and written("ParallaxScene", not scene)
     tap(plan_row)
-    assert params.get("ParallaxPlanView") == PlanView.TIME
+    assert written("ParallaxPlanView", PlanView.TIME)
+    requests = params.get("ParallaxModelRequests", return_default=True)
+    tap(layout._blinker_alerts)
+    assert written("ParallaxModelRequests", not requests)
     # the lane centering switch is live too (modeld reads it about once a second): on by default, a tap turns it off and on
     assert params.get("ParallaxLaneAssist", return_default=True)
     tap(layout._lane_assist)
-    assert not params.get("ParallaxLaneAssist", return_default=True)
+    assert written("ParallaxLaneAssist", False)
     tap(layout._lane_assist)
-    assert params.get("ParallaxLaneAssist", return_default=True)
+    assert written("ParallaxLaneAssist", True)
+    assert blocking_writes == []
     gui_app.close()
 
 

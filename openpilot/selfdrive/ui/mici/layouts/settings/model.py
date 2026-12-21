@@ -74,7 +74,7 @@ class PlanViewToggle(BigMultiToggle):
   def _handle_mouse_release(self, mouse_pos):
     view = next_view(ui_state.parallax_plan_view, selected_views(ui_state.parallax_v4))
     BigButton._handle_mouse_release(self, mouse_pos)
-    ui_state.params.put("ParallaxPlanView", int(view), block=True)
+    ui_state.params.put("ParallaxPlanView", int(view))
     # the road view picks it up at its next model frame
     ui_state.parallax_plan_view = view
 
@@ -116,7 +116,7 @@ class SceneToggle(BigToggle):
 
   def _handle_mouse_release(self, mouse_pos):
     super()._handle_mouse_release(mouse_pos)
-    ui_state.params.put_bool("ParallaxScene", self._checked, block=True)
+    ui_state.params.put_bool("ParallaxScene", self._checked)
     ui_state.parallax_scene = self._checked
 
 
@@ -128,14 +128,14 @@ class ModelLayoutMici(NavScroller):
     # one line: a second subtitle line under a title does not fit the row
     self._blinker_alerts = BigToggle("blinker alerts", "signal or reverse",
                                      initial_state=ui_state.params.get("ParallaxModelRequests", return_default=True),
-                                     toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked, block=True),
+                                     toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked),
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
     self._scene = SceneToggle()
     # read by modeld about once a second, so it also changes while driving
     self._lane_assist = BigToggle("lane centering", "highway assist",
                                   initial_state=ui_state.params.get("ParallaxLaneAssist", return_default=True),
-                                  toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxLaneAssist", checked, block=True),
+                                  toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxLaneAssist", checked),
                                   description="A small, bounded push toward the lane center on the highway, from the lane lines.\n" +
                                               "Off: the driving model steers alone.")
     self._v4 = V4Toggle()
