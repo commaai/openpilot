@@ -1,0 +1,331 @@
+"""The N0 head's car side (context/n0.py, modeld's N0 path): its vision inputs are training's mnx maths on our encoder's outputs (no
+Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
+modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
+projections and the Big-space context tables removed."""
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld import modeld
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
+from openpilot.selfdrive.modeld.parallax.heads import v4
+from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.common.transformations.camera import DEVICE_CAMERAS
+from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0offline import N0Offline, camera_buffer
+from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.vision import n0worker
+from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker, N0WorkerError
+from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+
+FAKE = 'openpilot.selfdrive.modeld.parallax.tests.n0_fake_encoder:FakeEncoder'
+PLANES = (2, 6, 128, 256)
+BIG_SPACE = ("ctx.grid_mean", "ctx.grid_std", "ctx.mean", "ctx.std", "ctx.proj", "ctx.mass_mean", "ctx.mass_std", "ctx.past_proj", "ctx.past_mean")
+
+
+@pytest.fixture
+def n0_weights(monkeypatch):
+  w = dict(v4.weights())
+  if not n0_module.is_n0(w):
+    w = {k: v for k, v in w.items() if k not in BIG_SPACE}
+    rng = np.random.default_rng(0)
+    for name, (o, i) in (("mnx_grid", (512, 256)), ("mnx_sum", (64, 512)), ("mnx_cell", (24, 256))):
+      w[name + ".weight"] = rng.normal(0., 1. / i**.5, (1, o, i)).astype(np.float32)
+      w[name + ".bias"] = rng.normal(0., .1, (1, o)).astype(np.float32)
+  monkeypatch.setattr(v4, "weights", lambda: w)
+  monkeypatch.setattr(n0_module.v4_module, "weights", lambda: w)
+  return w
+
+
+def features(rng):
+  return rng.normal(0., 1., (32, 256)).astype(np.float32), rng.normal(0., 1., (128, 256)).astype(np.float32)
+
+
+def run(runner, frames, rng, skip=()):
+  """begin / finish_features over frames; returns the stored features by frame and the last forecast"""
+  stored, forecast = {}, None
+  for f in frames:
+    if f in skip:
+      continue
+    out = runner.begin(f, f * 50_000_000, 12., .001, False, False)
+    stored[f] = features(rng)
+    runner.finish_features(*stored[f])
+    forecast = out if out is not None else forecast
+  return stored, forecast
+
+
+def test_vision_inputs_are_training_maths(n0_weights):
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  stored, forecast = run(runner, range(1000, 1300), np.random.default_rng(1), skip={1200})
+  assert forecast is not None and np.isfinite(forecast.as_action()["desiredCurvature"])
+  ctx = runner.context
+  _, _, _, summary, grid, _, _, cells, mask = ctx._inputs()
+  src = int(ctx.source_frame)
+  g0 = stored[src][0] @ ctx.grid_w.T + ctx.grid_b
+  np.testing.assert_allclose(grid[0], g0, atol=1e-5)   # the source frame: float32
+  np.testing.assert_allclose(summary[0], g0.mean(0) @ ctx.sum_w.T + ctx.sum_b, atol=1e-5)
+  grids, ok = ctx.past_inputs
+  for k in range(1, ctx.past_count + 1):
+    frame = src - 4 * ctx.past_stride * k
+    if frame in stored:   # history: the binary16 grid, projected
+      ref = stored[frame][0].astype(np.float16).astype(np.float32) @ ctx.grid_w.T + ctx.grid_b
+      assert ok[k - 1]
+      np.testing.assert_allclose(grids[k - 1], ref, atol=1e-5)
+    else:   # the skipped frame has no grid: masked
+      assert not ok[k - 1] and not grids[k - 1].any()
+  # cells: columns 24-30 come from Big's grid in V4 (occupancy mass, depth): 0 here; 0-23 are mnx_cell of the slot frames
+  assert not cells[0, ..., 24:31].any()
+  assert cells[0, mask[0], :, :24].any()
+
+
+def test_missing_command_is_held_then_neutral(n0_weights):
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  rng = np.random.default_rng(2)
+  car = SimpleNamespace(vEgo=12., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
+  model = log.ModelDataV2.new_message()
+  actions = []
+  previous = None   # the encoder outputs of the frame before, added in this frame's wait (modeld's order)
+  for f in range(2000, 2060):
+    carried = modeld.n0_carry(runner, previous)
+    early = modeld.parallax_begin(runner, f, f * 50_000_000, car, .001, True)
+    drives = modeld.n0_step(runner, model, early, carried)
+    action = modeld.parallax_output(runner, model, modeld.n0_fallback(.0123))
+    actions.append((drives, action.desiredCurvature, action.desiredAcceleration))
+    previous = None if f >= 2049 else (f, *features(rng))   # the encoder gives no outputs from frame 2049 on
+  assert actions[49][0], "the head drives before the encoder stops"
+  head = actions[49][1:]
+  assert actions[50][0] and actions[51][0] and actions[50][1:] == actions[51][1:] == head   # held 2 frames
+  for drives, curvature, accel in actions[52:]:   # then neutral: the measured curvature, no accel
+    assert not drives and curvature == pytest.approx(.0123) and accel == 0.
+
+
+def test_carry_matches_finishing_at_frame_end(n0_weights):
+  """adding a frame's encoder outputs in the next frame's wait gives the same forecasts as adding them at the end of their frame"""
+  rng = np.random.default_rng(3)
+  feats = {f: features(rng) for f in range(3000, 3100)}
+  a = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  b = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  for f in range(3000, 3100):
+    fa = a.begin(f, f * 50_000_000, 9., .002, False, False)
+    a.finish_features(*feats[f])
+    if f > 3000:
+      modeld.n0_carry(b, (f - 1, *feats[f - 1]))
+    fb = b.begin(f, f * 50_000_000, 9., .002, False, False)
+    assert (fa is None) == (fb is None)
+    if fa is not None:
+      assert fa.as_action() == fb.as_action()
+
+
+def test_plan_fields_are_the_heads_plan():
+  t = np.array([.25, .5, 1., 1.5, 2., 3., 4., 6., 8., 10.])
+  plan = np.column_stack((t, 10. * t, .05 * t**2, np.full(len(t), 10.), np.zeros(len(t)), 2. * t))
+  model = log.ModelDataV2.new_message()
+  modeld.n0_plan_fields(model, plan, 10.)
+  assert list(model.position.t) == pytest.approx(ModelConstants.T_IDXS)
+  np.testing.assert_allclose(model.velocity.x, 10., atol=1e-6)
+  assert model.position.x[0] == 0. and model.position.x[-1] == pytest.approx(100., abs=1e-3)
+  np.testing.assert_allclose(np.degrees(model.orientationRate.z), 2., atol=1e-3)   # heading 2 deg/s right
+  # no plan (the neutral command): straight ahead at the measured speed, no yaw for curve_speed
+  modeld.n0_plan_fields(model, None, 7.)
+  np.testing.assert_allclose(model.velocity.x, 7., atol=1e-6)
+  assert not np.any(model.orientationRate.z) and not np.any(model.position.y)
+
+
+def test_offline_runner_is_the_car_path(n0_weights):
+  """vision/n0offline.py (the car's per-frame N0 path for offline feeds) gives the same commands as modeld's functions in modeld's
+  order with the same encoder outputs: the side strips first, the frame's crops to the encoder, its outputs into the context in the next
+  frame"""
+  rng = np.random.default_rng(5)
+  table = {}
+
+  def encoder(planes):   # a stand-in encoder: features drawn per frame (the crops' content does not matter here)
+    key = int(planes[0, 0, 0, 0]) * 256 + int(planes[1, 0, 0, 0])
+    if key not in table:
+      table[key] = rng.normal(0., 1., (160, 256)).astype(np.float32)
+    return table[key]
+
+  dc = DEVICE_CAMERAS[('mici', 'os04c10')]
+  off = N0Offline(encoder=encoder)
+  off.warps([0., 0., 0.], dc.narrow_road.intrinsics, dc.wide_road.intrinsics)
+  ref = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  strips = SideStrips(dc.wide_road.intrinsics) if getattr(ref.heads, 'side', None) is not None else None
+  car = SimpleNamespace(vEgo=9., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
+  model = log.ModelDataV2.new_message()
+  w, h = dc.narrow_road.width, dc.narrow_road.height
+  previous = None
+  for f in range(3000, 3040):
+    y = np.full((h, w), f % 251, np.uint8)
+    uv = np.full((h // 2, w), (f * 7) % 253, np.uint8)
+    bufs = (camera_buffer(y, uv), camera_buffer(y, uv))
+    action, _, drives = off.step(f, f * 50_000_000, 9., .002, False, False, bufs)
+    if strips is not None:   # modeld's order: the side strips first
+      modeld.prepare_side(ref, strips, np.zeros(3, np.float32), bufs[1], f)
+    carried = modeld.n0_carry(ref, previous)
+    early = modeld.parallax_begin(ref, f, f * 50_000_000, car, .002, True)
+    want_drives = modeld.n0_step(ref, model, early, carried)
+    want = modeld.parallax_output(ref, model, modeld.n0_fallback(.002))
+    feats = off.features[1:]
+    previous = (f, *feats)
+    assert drives == want_drives
+    assert action.desiredCurvature == want.desiredCurvature and action.desiredAcceleration == want.desiredAcceleration
+  assert drives and np.isfinite(action.desiredCurvature)
+
+
+def test_crops_equal_the_training_warp():
+  """the encoder's input made on the car (vision/n0crops.py, from camerad's NV12 buffers) equals the training store's crops
+  (dense_build.warp, cv2's nearest warp) on every pixel: fixtures_n0crops.npz holds a real calibration's two warps and the training
+  warp's planes of a random frame (numpy seed 7, the I420 rows Y, U, V)"""
+  with np.load(Path(__file__).with_name("fixtures_n0crops.npz")) as z:
+    m, want = z["M"], z["planes"]
+  w, h = 1344, 760
+  yuv = np.random.default_rng(7).integers(0, 256, (h * 3 // 2, w), dtype=np.uint8)
+  stride, y_height, _, size = get_nv12_info(w, h)
+  buf = np.zeros(size, np.uint8)
+  buf[:stride * h].reshape(h, stride)[:, :w] = yuv[:h]
+  uv = buf[stride * y_height:stride * y_height + stride * (h // 2)].reshape(h // 2, stride)
+  uv[:, 0:w:2], uv[:, 1:w:2] = yuv[h:h + h // 4].reshape(h // 2, w // 2), yuv[h + h // 4:].reshape(h // 2, w // 2)
+  cam = SimpleNamespace(width=w, height=h, stride=stride, uv_offset=stride * y_height, data=buf.tobytes())
+  crops = Crops(background=False)
+  np.testing.assert_array_equal(crops.planes((cam, cam), m), want)
+  # a new matrix is computed beside the frames: until it is ready the last indices are used, then the new ones
+  bg = Crops()
+  bg.planes((cam, cam), m)
+  shifted = m.copy()
+  shifted[:, 0, 2] += 3.
+  first = bg.planes((cam, cam), shifted).copy()
+  for _ in range(200):
+    if not bg.lag():
+      break
+    time.sleep(.01)
+  np.testing.assert_array_equal(bg.planes((cam, cam), shifted), Crops(background=False).planes((cam, cam), shifted))
+  assert first.shape == (2, 6, 128, 256)
+
+
+def test_outputs_of_another_frame_are_not_added(n0_weights):
+  """encoder outputs for any frame but the one begin() started are held as missing, never mixed in"""
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  rng = np.random.default_rng(4)
+  for f in range(5000, 5003):
+    runner.begin(f, f * 50_000_000, 9., 0., False, False)
+    assert modeld.n0_carry(runner, (f, *features(rng)))
+  runner.begin(5003, 5003 * 50_000_000, 9., 0., False, False)
+  assert not modeld.n0_carry(runner, (5002, *features(rng)))
+  assert runner.context.pending is None and not runner.context.views[-1][5]   # held, marked not real
+
+
+def exited(pid):
+  """the process is gone (or a zombie nobody has reaped yet)"""
+  try:
+    return Path(f'/proc/{pid}/status').read_text().split('State:')[1].split()[0] == 'Z'
+  except FileNotFoundError:
+    return True
+
+
+def test_worker_round_trip_and_death():
+  """answers carry the frame id they were made from; one frame at a time; a dead process is an error, not a hang"""
+  w = N0Worker(Path('0'), '', FAKE)
+  try:
+    for f in (10, 11, 12):
+      assert w.free()
+      w.enqueue(np.full(PLANES, f, np.uint8), f)
+      frame, grid, early = w.collect(timeout=5.)
+      assert frame == f and grid.shape == (32, 256) and early.shape == (128, 256) and grid[0, 0] == f == early[-1, -1]
+    assert w.collect() is None   # nothing sent
+    w.enqueue(np.zeros(PLANES, np.uint8), 13)
+    assert not w.free()
+    with pytest.raises(N0WorkerError):   # a second frame before the first is answered
+      w.enqueue(np.zeros(PLANES, np.uint8), 14)
+    assert w.collect(timeout=5.)[0] == 13
+    pid = w.pid
+    os.kill(pid, signal.SIGKILL)
+    with pytest.raises(N0WorkerError):
+      for f in range(15, 18):
+        w.enqueue(np.zeros(PLANES, np.uint8), f)
+        w.collect(timeout=1.)
+  finally:
+    w.close()
+  assert exited(pid)
+
+
+def test_worker_late_then_hung():
+  """a late answer is no outputs for that frame (no frame is sent until it comes, then it comes for its own frame); no answer for
+  HUNG_TIMEOUT is an error"""
+  slow = N0Worker(Path('0.3'), '', FAKE)
+  pids = [slow.pid]
+  try:
+    slow.enqueue(np.zeros(PLANES, np.uint8), 1)
+    assert slow.collect(timeout=.02) is None and not slow.free()
+    time.sleep(.35)
+    assert slow.collect()[0] == 1 and slow.free()
+  finally:
+    slow.close()
+  hung = N0Worker(Path('5'), '', FAKE)
+  pids.append(hung.pid)
+  try:
+    hung.enqueue(np.zeros(PLANES, np.uint8), 1)
+    time.sleep(n0worker.HUNG_TIMEOUT + .1)
+    with pytest.raises(N0WorkerError):
+      hung.free()
+  finally:
+    hung.close()
+  assert all(exited(pid) for pid in pids)
+  with pytest.raises(N0WorkerError):   # the encoder does not load
+    N0Worker(Path('fail'), '', FAKE)
+
+
+def test_worker_run_error_is_a_death():
+  """an encoder error in the process (an OSError of the Chestnut's USB too) ends it with status 1: modeld sees a dead process"""
+  w = N0Worker(Path('runfail'), '', FAKE)
+  try:
+    w.enqueue(np.zeros(PLANES, np.uint8), 1)
+    with pytest.raises(N0WorkerError, match='exit status 1'):
+      w.collect(timeout=5.)
+  finally:
+    w.close()
+
+
+def test_waits_for_the_chestnut_lock(tmp_path, monkeypatch):
+  """the encoder process loads only when no other process (an earlier one that is stopping) holds the Chestnut's lock"""
+  lock = tmp_path / 'am_usb:1-1.lock'
+  lock.touch()
+  monkeypatch.setattr(n0worker, 'CHESTNUT_LOCKS', str(tmp_path / 'am_usb*.lock'))
+  holder = os.open(lock, os.O_RDWR)
+  fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  waited, held = n0worker.wait_chestnut_free(.3)
+  assert waited >= .3 and held == [str(lock)]
+  os.close(holder)
+  waited, held = n0worker.wait_chestnut_free(5.)
+  assert waited < .1 and held == []
+
+
+def test_worker_exits_with_modeld():
+  """modeld killed (SIGKILL: no clean up in modeld): its encoder process exits, so it never holds the Chestnut for the next modeld"""
+  script = "; ".join(("import time", "from pathlib import Path", "from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker",
+                       f"w = N0Worker(Path('0'), '', {FAKE!r})", "print(w.pid, flush=True)", "time.sleep(60)"))
+  parent = subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE, text=True)
+  try:
+    child = int(parent.stdout.readline())
+    assert not exited(child)
+    parent.kill()
+    parent.wait(5.)
+    deadline = time.monotonic() + 5.
+    while not exited(child) and time.monotonic() < deadline:
+      time.sleep(.05)
+    assert exited(child)
+  finally:
+    parent.kill()
+
+
+def test_neutral_command_is_finite():
+  a = modeld.n0_fallback(float('nan'))
+  assert a.desiredCurvature == 0. and a.desiredAcceleration == 0. and not a.shouldStop

@@ -134,6 +134,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     modelRequestLeftBlinker @107;
     modelRequestRightBlinker @108;
     modelRequestReverse @109;
+    ownVisionUnavailable @110;
 
     lowBatteryDEPRECATED @40;
     soundsUnavailableDEPRECATED @47;
@@ -1123,6 +1124,10 @@ struct ModelDataV2 {
 
   # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model
   parallaxHead @30 :Text;
+
+  # an own-vision head (N0) has no command for this frame: the action is the neutral one (the measured curvature, no accel) and
+  # selfdrived asks the driver to take control. No other model's action is used
+  parallaxFallback @32 :Bool;
 
   # the Parallax head's lane lines, road edges and leads (trained on the driving model's), for the UI only: no other process reads them
   parallaxScene @31 :ParallaxScene;
