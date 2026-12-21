@@ -128,4 +128,4 @@ class PlanCompNP:
     time, dist = self.compose(lat_s, lon_s, v)
     yaw = float(time[:4, 4]@self.w['yaw_w'])   # the heading rate at 0.25 s from the headings at 0.25 / 0.5 / 1 / 1.5 s
     action = np.array([time[0, 3], yaw, direct[2], time[4, 1], time[4, 2]-v, time[4, 4]], np.float32)
-    return dict(time=time, dist=dist, action=action, v0=v0, p_lat=pl, p_long=pg, pick_lat=il, pick_long=ig)
+    return {"time": time, "dist": dist, "action": action, "v0": v0, "p_lat": pl, "p_long": pg, "pick_lat": il, "pick_long": ig}
