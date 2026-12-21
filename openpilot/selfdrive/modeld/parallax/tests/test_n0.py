@@ -90,6 +90,25 @@ def test_vision_inputs_are_training_maths(n0_weights):
   assert cells[0, mask[0], :, :24].any()
 
 
+@pytest.mark.parametrize("cells_off", [False, True])
+def test_now_only_package_reads_the_current_frame(n0_weights, cells_off):
+  """a now-only package (ctx.now_only) reads no memory content, no past grids and no content in cell slots 1-7, as its training;
+  with ctx.cells_off (N0A) no content in cell slot 0 either. The slot geometry and the slot mask stay."""
+  n0_weights["ctx.now_only"] = np.ones(1, np.float32)
+  if cells_off:
+    n0_weights["ctx.cells_off"] = np.ones(1, np.float32)
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  assert runner.context.now_only and runner.context.cells_off == cells_off
+  run(runner, range(1000, 1300), np.random.default_rng(1))
+  ctx = runner.context
+  _, _, _, _, _, older, available, cells, mask = ctx._inputs()
+  assert not older[0, :, :64].any() and older[0, :, 64:].any() and not available.any()
+  if ctx.past_count:
+    assert not ctx.past_inputs[0].any() and not ctx.past_inputs[1].any()
+  assert not cells[0, 1:, :, :24].any() and cells[0, 0, :, :24].any() != cells_off
+  assert cells[0, mask[0], :, 31:].any() and mask.any()
+
+
 def test_missing_command_is_held_then_neutral(n0_weights):
   runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
   rng = np.random.default_rng(2)

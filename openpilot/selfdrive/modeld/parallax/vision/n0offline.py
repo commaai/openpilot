@@ -5,7 +5,7 @@ head's context (n0_carry), this frame's crops (vision/n0crops.py, the car's warp
 from the context (begin, with the audio features when given), and the command is the head's (held through a short gap) or the neutral
 one (n0_step, parallax_output, n0_fallback). The encoder is the package's ONNX source graph run through tinygrad's ONNX frontend (the
 car compiles the same graph with it for the Chestnut) on this machine's device, or any callable planes -> features.
-Test switches (never on the car): now_only (a head trained on the current frame only: context/n0.py), blank (the planes of the narrow
+Test switches (never on the car): now_only (True: read the current frame only, also for a package without ctx.now_only), blank (the planes of the narrow
 crop's outer thirds, of the wide crop, or both: luma 0, chroma 128, before the encoder), blank_strips (black side strips).
 
   n0 = N0Offline(ONNX)   # or N0Offline(encoder=callable)
@@ -67,7 +67,7 @@ class N0Offline:
     assert blank in BLANKS, blank
     self.runner = modeld.n0_runner()
     assert self.runner is not None, 'no N0 head in this tree'
-    self.runner.context.now_only = now_only
+    self.runner.context.now_only = self.runner.context.now_only or now_only
     self.crops = Crops(background=False)
     self.encoder = encoder if encoder is not None else TinygradEncoder(onnx)
     self.blank, self.blank_strips = blank, blank_strips

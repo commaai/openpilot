@@ -1,5 +1,5 @@
 {
- "sha256": "f20e3d118e4dbc8bb5b52667fed6e555379c09ecbffafdddb092c8401da3de16",
+ "sha256": "a28c65ac267a4e4965630e08a80d1e7704d2a4d87d30628ca01ad183c3077a42",
  "source": "weights.npz",
  "arm": "Vgp16kwp-lamp-pb-L-maux-nobig-b32a4",
  "seed": 11,
