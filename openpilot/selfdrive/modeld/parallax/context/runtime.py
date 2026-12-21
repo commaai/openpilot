@@ -112,7 +112,7 @@ class Context:
     self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
     self.frames = {}
     # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
-    self.views = deque(maxlen=SOURCE_LAG + 2)
+    self.views = deque(maxlen=SOURCE_LAG + self.max_bridge + 2)
     self.pending = None
     self.motion = deque(maxlen=DH_WINDOW)
     self.tokens = deque(maxlen=MOTION_TICKS[0] + 1)
@@ -170,12 +170,14 @@ class Context:
     return tuple(np.ascontiguousarray(v[None]) for v in base) + (cells, mask[None])
 
   def source(self):
-    """(frame ID, timestamp, grid, summary, slot item) of the source frame: SOURCE_LAG frames older than the newest, or the
-    next older one when that frame was skipped (filled with the last inputs) and the older one is real"""
-    view = self.views[-1 - SOURCE_LAG]
-    if not view[5] and len(self.views) > SOURCE_LAG + 1 and self.views[-2 - SOURCE_LAG][5]:
-      view = self.views[-2 - SOURCE_LAG]
-    return view[:5]
+    """(frame ID, timestamp, grid, summary, slot item) of the source frame: SOURCE_LAG frames older than the newest, or, when that
+    frame was skipped (filled with the last inputs), the newest real frame before it. The views hold the whole bridge, so after
+    max_bridge skipped frames in a row the source is still a frame that was received."""
+    for k in range(1 + SOURCE_LAG, len(self.views) + 1):
+      view = self.views[-k]
+      if view is not None and view[5]:
+        return view[:5]
+    return self.views[-1 - SOURCE_LAG][:5]
 
   def add_strips(self, frame_id, strips):
     """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame)."""

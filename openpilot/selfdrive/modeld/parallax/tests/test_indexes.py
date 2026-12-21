@@ -30,8 +30,9 @@ class TestIndexes(unittest.TestCase):
     ctx = V4Context()
     self.assertEqual(ctx.tokens.maxlen, indexes.MOTION_TICKS[0] + 1)
     self.assertEqual(ctx.motion.maxlen, indexes.DH_WINDOW)
-    # the source view and the one before it (a skipped source frame falls back to the real frame before it)
-    self.assertEqual(ctx.views.maxlen, indexes.SOURCE_LAG + 2)
+    # the source view and the whole bridge before it (a skipped source frame falls back to the newest real frame before it)
+    self.assertEqual(ctx.views.maxlen, indexes.SOURCE_LAG + ctx.max_bridge + 2)
+    self.assertEqual(V4Context(max_bridge=2).views.maxlen, indexes.SOURCE_LAG + 4)
     if ctx.lamp_hist:
       self.assertEqual(ctx.lamp_size, indexes.LAMP_ROWS)
     np.testing.assert_array_equal(indexes.LAMP_METRES_BACK, indexes.SLOTS_M)

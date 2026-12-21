@@ -79,6 +79,24 @@ def test_skipped_frame_is_not_a_source():
     np.testing.assert_array_equal(head_inputs(head, a, want), head_inputs(head, b, got))
 
 
+def test_two_skipped_frames_are_not_a_source():
+  """Two frames dropped in a row (the whole bridge): the source frame is the real frame before the gap until a real frame is the
+  source again, never a skipped frame's ID, and past grids are read for that real frame."""
+  fs = frames(2)
+  drop = (290, 291)
+  c = V4Context(max_bridge=2)
+  for i, f in enumerate(fs):
+    if i in drop:
+      continue
+    out = c.step(**f)
+    if out is None:
+      continue
+    want = fs[i - SOURCE_LAG]['frame_id'] if i - SOURCE_LAG not in drop else fs[drop[0] - 1]['frame_id']
+    assert c.source_frame == want, (i, c.source_frame, want)
+    if i == drop[-1] + SOURCE_LAG:
+      assert c.source_frame == fs[drop[0] - 1]['frame_id']
+
+
 def test_missing_big_row_is_a_skipped_frame():
   """begin() then finish_missing(): the frame holds the last Big outputs and is never read as a source frame."""
   head = V4Head()
