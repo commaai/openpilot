@@ -4,9 +4,9 @@ modeld starts it (N0Worker) and owns its lifetime: the child is pinned to its ow
 closes, or its parent changes: also when modeld is killed), and is the only process of the two that opens the Chestnut, so a later
 modeld (another head) can open it again. Per frame modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into
 shared memory and sends their camera frame id; the child uploads them, runs the encoder, reads features [160, 256] (grid rows 0-31,
-early rows 32-159) back into shared memory with that frame id, and answers. modeld reads them in the next frame's wait and checks the frame id is the frame it sent. A
-dead, hung or wrong answer is an error: modeld then has no features (the head's last command is held, then the neutral command and the
-takeover alert) and starts the child again once."""
+early rows 32-159) back into shared memory with that frame id, and answers. modeld reads them in the next frame's wait and checks the
+frame id is the frame it sent. A dead, hung or wrong answer is an error: modeld then has no features (the head's last command is held,
+then the neutral command and the takeover alert) and starts the child again once."""
 import hashlib
 import math
 import multiprocessing
