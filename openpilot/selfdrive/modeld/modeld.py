@@ -783,7 +783,7 @@ def main(demo=False):
     n0_carried = n0_carry(runner, features)
     if n0 is not None and valid:
       try:
-        if n0.free():   # still on an earlier frame: this frame has no outputs
+        if n0.free():   # both slots still on earlier frames: this frame has no outputs
           n0.enqueue(n0_crops.planes(cams, warps), fid)
       except Exception as e:
         n0_fail(e)

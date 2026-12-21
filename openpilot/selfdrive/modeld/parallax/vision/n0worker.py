@@ -4,13 +4,15 @@ modeld starts it (N0Worker) as a program of its own (this module, run with -m) a
 with ordinary scheduling (never with modeld's realtime priority), and the process runs on its own core with ordinary scheduling. It
 exits as soon as modeld is gone: its socket closes, or modeld is no longer its parent. It is the only process of the two that opens
 the Chestnut, so a later modeld (another head) can open it again. modeld writes the newest frame's crops [2, 6, 128, 256]
-(vision/n0crops.py) into shared memory and sends their camera frame id. The process uploads the crops, runs the encoder, writes features [160, 256] (grid rows
-0-31, early rows 32-159) and that frame id into shared memory, and sends the frame id back. modeld reads the answer in the next frame's
-wait and adds it only if it is for the frame the head's context waits for.
+(vision/n0crops.py) into one of SLOTS shared memory slots and sends their camera frame id and the slot. The process uploads the crops,
+runs the encoder, writes features [160, 256] (grid rows 0-31, early rows 32-159) and that frame id into the same slot of its shared
+memory, and sends the frame id and slot back. It takes the frames in the order they were sent. modeld reads the answer in the next
+frame's wait and adds it only if it is for the frame the head's context waits for.
 
 Failures: an answer that is not there in time gives that frame no outputs (the head holds its last command, then gives the neutral
-command and the takeover alert), and no frame is sent until the process answers. A process that is dead, gives a wrong answer, or does
-not answer for HUNG_TIMEOUT is stopped, and modeld starts it again once."""
+command and the takeover alert). The next frame goes into the free slot, so the process starts it as soon as the late one is done
+and a late answer costs only its own frame. With both slots busy no frame is sent. A process that is dead, gives a wrong answer, or
+does not answer for HUNG_TIMEOUT is stopped, and modeld starts it again once."""
 import fcntl
 import glob
 import hashlib
@@ -55,7 +57,8 @@ HUNG_TIMEOUT = .5   # s: a frame with no answer after this means the process is 
 PARENT_CHECK = 1.   # s: how often an idle process checks that modeld is still its parent
 STATS_FRAMES = 1200   # the process logs its encoder times once per this many frames
 READY = -1
-MSG = struct.Struct('<q')
+SLOTS = 2   # frames the process can hold: the late one and the next
+MSG = struct.Struct('<qq')   # (frame id, slot); the ready message is (READY, 0)
 CHESTNUT_LOCKS = '/tmp/am_usb*.lock'   # tinygrad's lock of the Chestnut (runtime/support/system.py, flock_acquire)
 CHESTNUT_FREE_TIMEOUT = 30.   # s: how long the process waits for an earlier holder of the Chestnut to let it go
 SHM_DIR = '/dev/shm'
@@ -66,24 +69,22 @@ class N0WorkerError(RuntimeError):
 
 
 class N0Worker:
-  """modeld's side. free() says whether the process can take a frame, enqueue(planes, frame_id) hands it one, and collect() returns its
-  answer (frame id, grid [32, 256], early [128, 256]) or None. Each raises N0WorkerError when the process is dead, hung or wrong."""
+  """modeld's side. free() says whether the process can take a frame, enqueue(planes, frame_id) hands it one, and collect() returns the
+  answer (frame id, grid [32, 256], early [128, 256]) of the newest frame that has one, or None. Each raises N0WorkerError when the
+  process is dead, hung or wrong."""
   def __init__(self, encoder_path: Path, encoder_sha256: str, encoder: str = DEFAULT_ENCODER):
     """encoder: 'module:Class' the process makes from (path, sha256) to run(planes) -> features (tests give their own)"""
     self.pid: int | None = None
     # unnamed shared memory: files with no name in /dev/shm, gone with the last process that has them open
     self.files = [tempfile.TemporaryFile(dir=SHM_DIR if os.path.isdir(SHM_DIR) else None) for _ in range(2)]
     self.planes_fd, self.features_fd = (f.fileno() for f in self.files)
-    os.ftruncate(self.planes_fd, PLANES_BYTES)
-    os.ftruncate(self.features_fd, FEATURES_BYTES)
-    self.planes_map = mmap.mmap(self.planes_fd, PLANES_BYTES)
-    self.features_map = mmap.mmap(self.features_fd, FEATURES_BYTES)
-    self.planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=self.planes_map)
-    self.features_frame = np.ndarray((1,), np.int64, buffer=self.features_map)
-    self.features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=self.features_map, offset=8)
+    os.ftruncate(self.planes_fd, SLOTS * PLANES_BYTES)
+    os.ftruncate(self.features_fd, SLOTS * FEATURES_BYTES)
+    self.planes_map = mmap.mmap(self.planes_fd, SLOTS * PLANES_BYTES)
+    self.features_map = mmap.mmap(self.features_fd, SLOTS * FEATURES_BYTES)
+    self.planes, self.features_frame, self.features = slot_views(self.planes_map, self.features_map)
     self.sock, child = socket.socketpair()
-    self.busy: int | None = None   # the frame id sent and not answered yet
-    self.busy_since = 0.
+    self.busy: list[tuple[int, int, float]] = []   # (frame id, slot, time sent) of the frames sent and not answered yet, oldest first
     fds = (self.planes_fd, self.features_fd, child.fileno())
     argv = [sys.executable, '-m', MODULE, *map(str, fds), str(encoder_path), encoder_sha256, encoder]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
@@ -100,13 +101,13 @@ class N0Worker:
       ready = self._answer(LOAD_TIMEOUT)
     except N0WorkerError:
       ready = None
-    if ready != READY:
+    if ready != (READY, 0):
       self.close()
       raise N0WorkerError('N0 encoder process did not load')
 
   def _answer(self, timeout: float):
-    """the next frame id from the process, or None when none came within timeout"""
-    if not select.select([self.sock], [], [], timeout)[0]:
+    """the next (frame id, slot) from the process, or None when none came within timeout"""
+    if not select.select([self.sock], [], [], max(0., timeout))[0]:
       return None
     try:
       data = self.sock.recv(MSG.size, socket.MSG_WAITALL)
@@ -115,36 +116,42 @@ class N0Worker:
     if len(data) < MSG.size:
       time.sleep(.05)   # its exit status, when it is already gone
       raise N0WorkerError(f'N0 encoder process died (exit status {self.proc.poll()})')
-    return MSG.unpack(data)[0]
+    return MSG.unpack(data)
 
   def free(self) -> bool:
-    """True when the process can take a frame, False while it is on an earlier one"""
-    if self.busy is not None and time.monotonic() - self.busy_since > HUNG_TIMEOUT:
-      raise N0WorkerError(f'N0 encoder process hung on frame {self.busy}')
-    return self.busy is None
+    """True when the process can take a frame, False while both slots hold earlier frames"""
+    if self.busy and time.monotonic() - self.busy[0][2] > HUNG_TIMEOUT:
+      raise N0WorkerError(f'N0 encoder process hung on frame {self.busy[0][0]}')
+    return len(self.busy) < SLOTS
 
   def enqueue(self, planes, frame_id: int) -> None:
     if not self.free():
-      raise N0WorkerError(f'N0 encoder process is still on frame {self.busy}')
-    np.copyto(self.planes, planes)
+      raise N0WorkerError(f'N0 encoder process is still on frames {[b[0] for b in self.busy]}')
+    slot = next(i for i in range(SLOTS) if i not in {b[1] for b in self.busy})
+    np.copyto(self.planes[slot], planes)
     try:
-      self.sock.sendall(MSG.pack(int(frame_id)))
+      self.sock.sendall(MSG.pack(int(frame_id), slot))
     except OSError:
       raise N0WorkerError(f'N0 encoder process died (exit status {self.proc.poll()})') from None
-    self.busy, self.busy_since = int(frame_id), time.monotonic()
+    self.busy.append((int(frame_id), slot, time.monotonic()))
 
   def collect(self, timeout: float = ANSWER_WAIT):
-    """(frame id, grid, early) of the frame the process had, or None when it has none or did not answer within timeout"""
-    if self.busy is None:
+    """(frame id, grid, early) of the newest frame sent that has its answer, or None when none came within timeout. It waits (up to
+    timeout) until the newest frame sent is answered; the answers of older frames (late ones) are read and dropped."""
+    deadline = time.monotonic() + timeout
+    newest = None
+    while self.busy:
+      answer = self._answer(deadline - time.monotonic())
+      if answer is None:
+        break
+      want, slot, _ = self.busy.pop(0)
+      if answer != (want, slot) or int(self.features_frame[slot][0]) != want:
+        raise N0WorkerError(f'N0 encoder process answered frame {answer[0]} slot {answer[1]} (features of '
+                            f'{int(self.features_frame[slot][0])}) for frame {want} slot {slot}')
+      newest = want, self.features[slot].copy()
+    if newest is None:
       return None
-    answer = self._answer(timeout)
-    if answer is None:
-      return None
-    want, self.busy = self.busy, None
-    if answer != want or int(self.features_frame[0]) != want:
-      raise N0WorkerError(f'N0 encoder process answered frame {answer} (features of {int(self.features_frame[0])}) for frame {want}')
-    features = self.features.copy()
-    return want, features[:32], features[32:]
+    return newest[0], newest[1][:32], newest[1][32:]
 
   def close(self) -> None:
     if self.pid is not None:
@@ -161,6 +168,15 @@ class N0Worker:
     self.features_map.close()
     for f in self.files:
       f.close()
+
+
+def slot_views(planes_map, features_map):
+  """the slots of the shared memory: planes [SLOTS] of PLANES_SHAPE uint8, and per slot its features' frame id [1] int64 and features
+  FEATURES_SHAPE float32"""
+  planes = [np.ndarray(PLANES_SHAPE, np.uint8, buffer=planes_map, offset=i * PLANES_BYTES) for i in range(SLOTS)]
+  frames = [np.ndarray((1,), np.int64, buffer=features_map, offset=i * FEATURES_BYTES) for i in range(SLOTS)]
+  features = [np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_map, offset=i * FEATURES_BYTES + 8) for i in range(SLOTS)]
+  return planes, frames, features
 
 
 def _input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
@@ -229,10 +245,10 @@ def wait_chestnut_free(timeout: float) -> tuple[float, list[str]]:
     time.sleep(.2)
 
 
-def send(sock: socket.socket, value: int) -> bool:
+def send(sock: socket.socket, value: int, slot: int) -> bool:
   """send one message to modeld; False when modeld is gone"""
   try:
-    sock.sendall(MSG.pack(value))
+    sock.sendall(MSG.pack(value, slot))
     return True
   except OSError:
     cloudlog.warning("N0 encoder process: modeld is gone (send failed)")
@@ -248,10 +264,7 @@ def worker_main(argv: list[str]) -> int:
     pass
   planes_fd, features_fd, sock_fd = map(int, argv[:3])
   sock = socket.socket(fileno=sock_fd)
-  planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=mmap.mmap(planes_fd, PLANES_BYTES))
-  features_map = mmap.mmap(features_fd, FEATURES_BYTES)
-  features_frame = np.ndarray((1,), np.int64, buffer=features_map)
-  features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_map, offset=8)
+  planes, features_frame, features = slot_views(mmap.mmap(planes_fd, SLOTS * PLANES_BYTES), mmap.mmap(features_fd, SLOTS * FEATURES_BYTES))
   module, name = argv[5].split(':')
   waited, held = wait_chestnut_free(CHESTNUT_FREE_TIMEOUT)
   if waited > .1:
@@ -263,7 +276,7 @@ def worker_main(argv: list[str]) -> int:
     cloudlog.exception("N0 encoder process: load failed")
     return 1
   times = []
-  if not send(sock, READY):
+  if not send(sock, READY, 0):
     return 0
   while True:
     try:
@@ -278,15 +291,18 @@ def worker_main(argv: list[str]) -> int:
     if len(data) < MSG.size:
       cloudlog.warning("N0 encoder process: modeld is gone (socket closed)")
       return 0
-    frame_id = MSG.unpack(data)[0]
+    frame_id, slot = MSG.unpack(data)
+    if not 0 <= slot < SLOTS:
+      cloudlog.error(f"N0 encoder process: frame {frame_id} in slot {slot}, there are {SLOTS}")
+      return 1
     t = time.monotonic()
     try:
-      features[:] = encoder.run(planes)
+      features[slot][:] = encoder.run(planes[slot])
     except Exception:   # also an OSError of the Chestnut's USB: the process ends, modeld sees it and restarts it once
       cloudlog.exception(f"N0 encoder process: run failed on frame {frame_id}")
       return 1
-    features_frame[0] = frame_id
-    if not send(sock, frame_id):
+    features_frame[slot][0] = frame_id
+    if not send(sock, frame_id, slot):
       return 0
     times.append(time.monotonic() - t)
     if len(times) == STATS_FRAMES:

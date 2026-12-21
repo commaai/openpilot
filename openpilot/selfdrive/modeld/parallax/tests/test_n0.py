@@ -131,6 +131,66 @@ def test_missing_command_is_held_then_neutral(n0_weights):
     assert not drives and curvature == pytest.approx(.0123) and accel == 0.
 
 
+class ScheduledWorker:
+  """N0Worker's queue on a frame clock: frames are run in order, each for its run time in frames (late ones longer than a frame), with
+  at most n0worker.SLOTS sent and not answered; collect() at frame time t gives the newest answer done by then"""
+  def __init__(self, rng, late):
+    self.rng, self.late, self.now = rng, late, 0.
+    self.busy, self.done_at = [], 0.
+
+  def free(self):
+    return len(self.busy) < n0worker.SLOTS
+
+  def enqueue(self, planes, frame_id):
+    assert self.free()
+    run = 1.3 if frame_id in self.late else .4
+    self.done_at = max(self.done_at, self.now) + run
+    self.busy.append((frame_id, self.done_at))
+
+  def collect(self):
+    newest = None
+    while self.busy and self.busy[0][1] <= self.now:
+      newest = self.busy.pop(0)[0]
+    return None if newest is None else (newest, *features(self.rng))
+
+
+def drive(late):
+  """modeld's N0 order per frame (collect, carry, enqueue, begin, step) for frames 4000-4099 with the given late frames; the frames
+  without the frame before's outputs and the frames the head does not drive (fallback), after the warm-up"""
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  rng = np.random.default_rng(5)
+  worker = ScheduledWorker(rng, late)
+  car = SimpleNamespace(vEgo=12., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
+  model = log.ModelDataV2.new_message()
+  missing, fallback = [], []
+  for i, f in enumerate(range(4000, 4100)):
+    worker.now = i + .1   # the small model's wait, 0.1 frame into the frame
+    carried = modeld.n0_carry(runner, worker.collect())
+    if worker.free():
+      worker.enqueue(None, f)
+    early = modeld.parallax_begin(runner, f, f * 50_000_000, car, .001, True)
+    drives = modeld.n0_step(runner, model, early, carried)
+    if f >= 4050:
+      if not carried:
+        missing.append(f)
+      if not drives:
+        fallback.append(f)
+  return missing, fallback
+
+
+def test_late_answer_costs_only_its_frame(n0_weights):
+  """a late answer (1.3 frames, as the car's 65 ms ones) loses only its own frame: the next frame is in the other slot and answered in
+  time. The head holds its command over 2 frames: 2 late answers in a row, or 2 frames apart (the car's bursts), are bridged; 3 in a
+  row (a backlog) is the fallback (the alert)"""
+  assert drive(()) == ([], [])
+  assert drive((4060,)) == ([4061], [])   # frame 4060's outputs, added in frame 4061's wait, are missing
+  assert drive((4060, 4070)) == ([4061, 4071], [])
+  assert drive((4060, 4062)) == ([4061, 4063], [])   # with one slot: 4061-4064 missing and 4063-4064 fallback
+  assert drive((4060, 4061)) == ([4061, 4062], [])
+  missing, fallback = drive((4060, 4061, 4062))
+  assert missing == [4061, 4062, 4063, 4064] and fallback == [4063, 4064]
+
+
 def test_carry_matches_finishing_at_frame_end(n0_weights):
   """adding a frame's encoder outputs in the next frame's wait gives the same forecasts as adding them at the end of their frame"""
   rng = np.random.default_rng(3)
@@ -254,7 +314,7 @@ def exited(pid):
 
 
 def test_worker_round_trip_and_death():
-  """answers carry the frame id they were made from; one frame at a time; a dead process is an error, not a hang"""
+  """answers carry the frame id they were made from; at most SLOTS frames at a time; a dead process is an error, not a hang"""
   w = N0Worker(Path('0'), '', FAKE)
   try:
     if os.cpu_count() > n0worker.WORKER_CORE:
@@ -265,15 +325,18 @@ def test_worker_round_trip_and_death():
       frame, grid, early = w.collect(timeout=5.)
       assert frame == f and grid.shape == (32, 256) and early.shape == (128, 256) and grid[0, 0] == f == early[-1, -1]
     assert w.collect() is None   # nothing sent
-    w.enqueue(np.zeros(PLANES, np.uint8), 13)
+    w.enqueue(np.full(PLANES, 13, np.uint8), 13)
+    assert w.free()   # a second frame before the first is answered: the other slot
+    w.enqueue(np.full(PLANES, 14, np.uint8), 14)
     assert not w.free()
-    with pytest.raises(N0WorkerError):   # a second frame before the first is answered
-      w.enqueue(np.zeros(PLANES, np.uint8), 14)
-    assert w.collect(timeout=5.)[0] == 13
+    with pytest.raises(N0WorkerError):   # a third
+      w.enqueue(np.zeros(PLANES, np.uint8), 15)
+    frame, grid, _ = w.collect(timeout=5.)   # the newest answer; the older one is read and dropped
+    assert frame == 14 and grid[0, 0] == 14 and w.free() and w.collect() is None
     pid = w.pid
     os.kill(pid, signal.SIGKILL)
     with pytest.raises(N0WorkerError):
-      for f in range(15, 18):
+      for f in range(16, 19):
         w.enqueue(np.zeros(PLANES, np.uint8), f)
         w.collect(timeout=1.)
   finally:
@@ -293,15 +356,20 @@ def test_worker_core_is_not_the_ui_or_modeld_core():
 
 
 def test_worker_late_then_hung():
-  """a late answer is no outputs for that frame (no frame is sent until it comes, then it comes for its own frame); no answer for
-  HUNG_TIMEOUT is an error"""
+  """a late answer is no outputs for that frame, and the next frame goes into the other slot: the process starts it when the late one is
+  done; no answer for HUNG_TIMEOUT is an error"""
   slow = N0Worker(Path('0.3'), '', FAKE)
   pids = [slow.pid]
   try:
-    slow.enqueue(np.zeros(PLANES, np.uint8), 1)
-    assert slow.collect(timeout=.02) is None and not slow.free()
+    slow.enqueue(np.full(PLANES, 1, np.uint8), 1)
+    assert slow.collect(timeout=.02) is None and slow.free()
+    slow.enqueue(np.full(PLANES, 2, np.uint8), 2)
+    assert not slow.free()
     time.sleep(.35)
-    assert slow.collect()[0] == 1 and slow.free()
+    assert slow.collect()[0] == 1   # the late one is there, the next one is not yet
+    time.sleep(.3)
+    frame, grid, _ = slow.collect()
+    assert frame == 2 and grid[0, 0] == 2 and slow.free()
   finally:
     slow.close()
   hung = N0Worker(Path('5'), '', FAKE)
