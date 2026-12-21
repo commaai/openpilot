@@ -23,7 +23,7 @@ import numpy as np
 
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
-from .plancomp import DIST, TT, ClusterPicker, PlanCompNP, near_anchors
+from .plancomp import DIST, TT, ClusterPicker, PlanCompNP, Picker, near_anchors
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
 from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, _unit, side_geometry
 
@@ -141,8 +141,7 @@ class V4Head(Head):
     self.has_read = "read_score.weight" in p
     self.dcam = None
     # composed multi-hypothesis plan: present when the weights file carries plan_hyp.* arrays. Then the driven action and the plan
-    # come from the composed plan: per axis the probability-weighted mean of the slots in the held cluster (heads.plancomp.ClusterPicker),
-    # one picker per axis kept across frames
+    # come from the composed plan: the held lateral slot and the mean of the held longitudinal cluster (_new_pickers), kept across frames
     comp = {k[len("plan_hyp."):]: v for k, v in p.items() if k.startswith("plan_hyp.")}
     self.comp = PlanCompNP(comp) if comp else None
     self.comp_out = None
@@ -170,10 +169,11 @@ class V4Head(Head):
     self.comp_last = None
 
   def _new_pickers(self):
-    """per axis: the probability-weighted mean of the slots in the held cluster of near anchors (heads.plancomp.ClusterPicker)"""
+    """lateral: the held most probable slot (heads.plancomp.Picker); longitudinal: the probability-weighted mean of the slots in the
+    held cluster of near anchors (heads.plancomp.ClusterPicker)"""
     if self.comp is None:
       return (None, None)
-    return (ClusterPicker(near_anchors(self.comp.w['lat_anchor'])), ClusterPicker(near_anchors(self.comp.w['long_anchor'][:, 10:])))
+    return (Picker(), ClusterPicker(near_anchors(self.comp.w['long_anchor'][:, 10:])))
 
   def content_read(self, cells, ok):
     """cells [8, per, 36], ok [8, per] (True = the cell is read) -> the root term [n, 1, H]. Saliency: one linear score per cell and
