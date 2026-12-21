@@ -73,6 +73,7 @@ class N0Offline:
     self.blank, self.blank_strips = blank, blank_strips
     self.features = None   # (frame id, grid, early) of the frame before, as the encoder process answers
     self.matrices = self.rpy = self.side = None
+    self.last_forecast = None   # this frame's forecast (heads.Forecast: prediction, plan), None when begin made none
     self.model_v2 = log.ModelDataV2.new_message()
 
   def warps(self, rpy_calib, narrow_intrinsics, wide_intrinsics):
@@ -113,6 +114,7 @@ class N0Offline:
         begun, forecast = True, runner.begin(frame_id, timestamp_ns, speed, curvature, left_blinker, right_blinker, audio=audio)
       except Exception:
         runner.reset()
+    self.last_forecast = forecast
     drives = modeld.n0_step(runner, self.model_v2, (begun, forecast), carried)
     action = modeld.parallax_output(runner, self.model_v2, modeld.n0_fallback(curvature))
     return action, (runner.last_plan if drives else None), drives
