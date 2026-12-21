@@ -2,6 +2,7 @@
 Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
 modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
 projections and the Big-space context tables removed."""
+import fcntl
 import os
 import signal
 import subprocess
@@ -237,6 +238,20 @@ def test_worker_late_then_hung():
   assert all(exited(pid) for pid in pids)
   with pytest.raises(N0WorkerError):   # the encoder does not load
     N0Worker(Path('fail'), '', FAKE)
+
+
+def test_waits_for_the_chestnut_lock(tmp_path, monkeypatch):
+  """the encoder process loads only when no other process (an earlier one that is stopping) holds the Chestnut's lock"""
+  lock = tmp_path / 'am_usb:1-1.lock'
+  lock.touch()
+  monkeypatch.setattr(n0worker, 'CHESTNUT_LOCKS', str(tmp_path / 'am_usb*.lock'))
+  holder = os.open(lock, os.O_RDWR)
+  fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  waited, held = n0worker.wait_chestnut_free(.3)
+  assert waited >= .3 and held == [str(lock)]
+  os.close(holder)
+  waited, held = n0worker.wait_chestnut_free(5.)
+  assert waited < .1 and held == []
 
 
 def test_worker_exits_with_modeld():

@@ -11,6 +11,8 @@ wait and adds it only if it is for the frame the head's context waits for.
 Failures: an answer that is not there in time gives that frame no outputs (the head holds its last command, then gives the neutral
 command and the takeover alert), and no frame is sent until the process answers. A process that is dead, gives a wrong answer, or does
 not answer for HUNG_TIMEOUT is stopped, and modeld starts it again once."""
+import fcntl
+import glob
 import hashlib
 import math
 import mmap
@@ -52,6 +54,8 @@ PARENT_CHECK = 1.   # s: how often an idle process checks that modeld is still i
 STATS_FRAMES = 1200   # the process logs its encoder times once per this many frames
 READY = -1
 MSG = struct.Struct('<q')
+CHESTNUT_LOCKS = '/tmp/am_usb*.lock'   # tinygrad's lock of the Chestnut (runtime/support/system.py, flock_acquire)
+CHESTNUT_FREE_TIMEOUT = 30.   # s: how long the process waits for an earlier holder of the Chestnut to let it go
 SHM_DIR = '/dev/shm'
 
 
@@ -202,6 +206,26 @@ class ChestnutEncoder:
     return features
 
 
+def wait_chestnut_free(timeout: float) -> tuple[float, list[str]]:
+  """a process that is stopping (an earlier modeld or encoder process) can hold the Chestnut for some seconds: wait until no process
+  holds its lock (at most timeout). Returns the seconds waited and the locks still held."""
+  start = time.monotonic()
+  while True:
+    held = []
+    for path in glob.glob(CHESTNUT_LOCKS):
+      fd = os.open(path, os.O_RDONLY)
+      try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+      except OSError:
+        held.append(path)
+      finally:
+        os.close(fd)
+    if not held or time.monotonic() - start > timeout:
+      return time.monotonic() - start, held
+    time.sleep(.2)
+
+
 def worker_main(argv: list[str]) -> int:
   """the encoder process: argv = planes fd, features fd, socket fd, encoder path, encoder sha256, encoder 'module:Class'"""
   parent = os.getppid()
@@ -216,6 +240,9 @@ def worker_main(argv: list[str]) -> int:
   features_frame = np.ndarray((1,), np.int64, buffer=features_map)
   features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_map, offset=8)
   module, name = argv[5].split(':')
+  waited, held = wait_chestnut_free(CHESTNUT_FREE_TIMEOUT)
+  if waited > .1:
+    cloudlog.warning(f"N0 encoder process: waited {waited:.1f} s for the Chestnut (still held: {held})")
   try:
     encoder = getattr(import_module(module), name)(Path(argv[3]), argv[4])
     encoder.run(np.zeros(PLANES_SHAPE, np.uint8))   # warm-up
