@@ -145,6 +145,7 @@ class V4Head(Head):
     self.comp = PlanCompNP(comp) if comp else None
     self.comp_out = None
     self.pickers = (Picker(), Picker())
+    self.use_pickers = True   # False: the most probable slot per axis each frame (the trainer's pick; parity tools)
     if self.comp is not None:   # the composed plan fills the time and distance views (plan_view.head_views)
       self.has_plan = True
       self.params = {**self.params, "plan_horizons": TT}
@@ -283,7 +284,7 @@ class V4Head(Head):
       self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features, unit))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
     if self.comp is not None:   # the composed plan of the picked pair; predict() returns its action (k2 stays the direct output)
-      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *self.pickers)
+      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *(self.pickers if self.use_pickers else (None, None)))
     return out[:, 0]
 
   def scene(self, speed):
