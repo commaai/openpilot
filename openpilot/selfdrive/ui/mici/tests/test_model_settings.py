@@ -131,6 +131,12 @@ def toggle_checks():
     assert params.get("ParallaxScene", return_default=True) == (not scene) == ui_state.parallax_scene
     tap(plan_row)
     assert params.get("ParallaxPlanView") == PlanView.TIME
+    # the lane centering switch is live too (modeld reads it about once a second): on by default, a tap turns it off and on
+    assert params.get("ParallaxLaneAssist", return_default=True)
+    tap(layout._lane_assist)
+    assert not params.get("ParallaxLaneAssist", return_default=True)
+    tap(layout._lane_assist)
+    assert params.get("ParallaxLaneAssist", return_default=True)
     gui_app.close()
 
 
