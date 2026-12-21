@@ -293,4 +293,9 @@ def worker_main(argv: list[str]) -> int:
       times = []
 
 if __name__ == '__main__':
-  sys.exit(worker_main(sys.argv[1:]))
+  # out at once, with no interpreter clean up: tinygrad's clean up of the Chestnut at exit can take seconds, and the Chestnut must be
+  # free for the next process (the kernel lets the lock go at exit, as after a SIGKILL)
+  status = worker_main(sys.argv[1:])
+  sys.stdout.flush()
+  sys.stderr.flush()
+  os._exit(status)
