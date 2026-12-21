@@ -26,28 +26,35 @@ def read_chestnut_state(handle, gpu_state=None):
 def chestnut_state_thread(end_event):
   pm = messaging.PubMaster(['chestnutState'])
   sm = messaging.SubMaster(['chestnutGpuState'])
-  with usb1.USBContext() as context:
-    handle = None
-    try:
-      while not end_event.is_set():
-        if handle is None:
-          devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
-                     d['product'] == CHESTNUT_USB_PRODUCT]
-          if len(devices) == 1:
-            try:
-              handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
-            except usb1.USBError:
-              pass
-        if handle is not None:
-          sm.update(0)
-          gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
-          msg = read_chestnut_state(handle, sm['chestnutGpuState'] if gpu_valid else None)
-          if not msg.valid:
-            handle.close()
-            handle = None
-          msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
-          pm.send('chestnutState', msg)
-        end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)
-    finally:
+  # a new libusb context for every open: without udev, libusb gets no hotplug events, so a context only knows the
+  # devices present when it was made, and forgets one for good after an open of it fails
+  context = handle = None
+  try:
+    while not end_event.is_set():
+      if handle is None:
+        devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
+                   d['product'] == CHESTNUT_USB_PRODUCT]
+        if len(devices) == 1:
+          try:
+            if context is not None:
+              context.close()
+            context = usb1.USBContext()
+            context.open()
+            handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
+          except usb1.USBError:
+            pass
       if handle is not None:
-        handle.close()
+        sm.update(0)
+        gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
+        msg = read_chestnut_state(handle, sm['chestnutGpuState'] if gpu_valid else None)
+        if not msg.valid:
+          handle.close()
+          handle = None
+        msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
+        pm.send('chestnutState', msg)
+      end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)
+  finally:
+    if handle is not None:
+      handle.close()
+    if context is not None:
+      context.close()
