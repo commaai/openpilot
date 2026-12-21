@@ -92,8 +92,10 @@ class N0Offline:
     return int(frame_id), f[:32].astype(np.float32), f[32:].astype(np.float32)
 
   def step(self, frame_id, timestamp_ns, v_ego, curvature, left_blinker, right_blinker, buffers, left_blindspot=False,
-           right_blindspot=False, audio=None):
-    """one camera frame: (the command: log.ModelDataV2.Action, the head's plan [n, 6] or None, True while the head drives)"""
+           right_blindspot=False, audio=None, encode=True):
+    """one camera frame: (the command: log.ModelDataV2.Action, the head's plan [n, 6] or None, True while the head drives).
+    encode=False gives the frame zero features without running the encoder: for a now-only head's warm-up frames, whose features
+    no later frame reads"""
     assert self.matrices is not None, 'warps() first'
     runner = self.runner
     if self.side is not None:
@@ -105,7 +107,8 @@ class N0Offline:
       else:
         modeld.prepare_side(runner, self.side, self.rpy, buffers[1], frame_id)
     carried = modeld.n0_carry(runner, self.features)
-    self.features = self.encode(buffers, frame_id)
+    self.features = self.encode(buffers, frame_id) if encode else (int(frame_id), np.zeros((32, 256), np.float32),
+                                                                      np.zeros((128, 256), np.float32))
     speed = max(0., float(v_ego))
     begun, forecast = False, None
     if math.isfinite(speed) and math.isfinite(curvature):
