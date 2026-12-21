@@ -240,6 +240,17 @@ def test_worker_late_then_hung():
     N0Worker(Path('fail'), '', FAKE)
 
 
+def test_worker_run_error_is_a_death():
+  """an encoder error in the process (an OSError of the Chestnut's USB too) ends it with status 1: modeld sees a dead process"""
+  w = N0Worker(Path('runfail'), '', FAKE)
+  try:
+    w.enqueue(np.zeros(PLANES, np.uint8), 1)
+    with pytest.raises(N0WorkerError, match='exit status 1'):
+      w.collect(timeout=5.)
+  finally:
+    w.close()
+
+
 def test_waits_for_the_chestnut_lock(tmp_path, monkeypatch):
   """the encoder process loads only when no other process (an earlier one that is stopping) holds the Chestnut's lock"""
   lock = tmp_path / 'am_usb:1-1.lock'

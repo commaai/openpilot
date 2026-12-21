@@ -111,7 +111,8 @@ class N0Worker:
     except OSError:
       data = b''
     if len(data) < MSG.size:
-      raise N0WorkerError('N0 encoder process died')
+      time.sleep(.05)   # its exit status, when it is already gone
+      raise N0WorkerError(f'N0 encoder process died (exit status {self.proc.poll()})')
     return MSG.unpack(data)[0]
 
   def free(self) -> bool:
@@ -127,7 +128,7 @@ class N0Worker:
     try:
       self.sock.sendall(MSG.pack(int(frame_id)))
     except OSError:
-      raise N0WorkerError('N0 encoder process died') from None
+      raise N0WorkerError(f'N0 encoder process died (exit status {self.proc.poll()})') from None
     self.busy, self.busy_since = int(frame_id), time.monotonic()
 
   def collect(self, timeout: float = ANSWER_WAIT):
@@ -226,6 +227,16 @@ def wait_chestnut_free(timeout: float) -> tuple[float, list[str]]:
     time.sleep(.2)
 
 
+def send(sock: socket.socket, value: int) -> bool:
+  """send one message to modeld; False when modeld is gone"""
+  try:
+    sock.sendall(MSG.pack(value))
+    return True
+  except OSError:
+    cloudlog.warning("N0 encoder process: modeld is gone (send failed)")
+    return False
+
+
 def worker_main(argv: list[str]) -> int:
   """the encoder process: argv = planes fd, features fd, socket fd, encoder path, encoder sha256, encoder 'module:Class'"""
   parent = os.getppid()
@@ -250,32 +261,36 @@ def worker_main(argv: list[str]) -> int:
     cloudlog.exception("N0 encoder process: load failed")
     return 1
   times = []
-  try:
-    sock.sendall(MSG.pack(READY))
-    while True:
+  if not send(sock, READY):
+    return 0
+  while True:
+    try:
       if not select.select([sock], [], [], PARENT_CHECK)[0]:
-        if os.getppid() != parent:   # modeld is gone
+        if os.getppid() != parent:
+          cloudlog.warning("N0 encoder process: modeld is gone (not the parent)")
           return 0
         continue
       data = sock.recv(MSG.size, socket.MSG_WAITALL)
-      if len(data) < MSG.size:   # modeld is gone
-        return 0
-      frame_id = MSG.unpack(data)[0]
-      t = time.monotonic()
+    except OSError:
+      data = b''
+    if len(data) < MSG.size:
+      cloudlog.warning("N0 encoder process: modeld is gone (socket closed)")
+      return 0
+    frame_id = MSG.unpack(data)[0]
+    t = time.monotonic()
+    try:
       features[:] = encoder.run(planes)
-      features_frame[0] = frame_id
-      sock.sendall(MSG.pack(frame_id))
-      times.append(time.monotonic() - t)
-      if len(times) == STATS_FRAMES:
-        ms = np.percentile(np.array(times) * 1e3, [50, 95, 99, 100])
-        cloudlog.warning(f"N0 encoder process: run ms p50 {ms[0]:.2f} p95 {ms[1]:.2f} p99 {ms[2]:.2f} max {ms[3]:.2f}")
-        times = []
-  except OSError:   # modeld is gone
-    return 0
-  except Exception:
-    cloudlog.exception("N0 encoder process: run failed")
-    return 1
-
+    except Exception:   # also an OSError of the Chestnut's USB: the process ends, modeld sees it and restarts it once
+      cloudlog.exception(f"N0 encoder process: run failed on frame {frame_id}")
+      return 1
+    features_frame[0] = frame_id
+    if not send(sock, frame_id):
+      return 0
+    times.append(time.monotonic() - t)
+    if len(times) == STATS_FRAMES:
+      ms = np.percentile(np.array(times) * 1e3, [50, 95, 99, 100])
+      cloudlog.warning(f"N0 encoder process: run ms p50 {ms[0]:.2f} p95 {ms[1]:.2f} p99 {ms[2]:.2f} max {ms[3]:.2f}")
+      times = []
 
 if __name__ == '__main__':
   sys.exit(worker_main(sys.argv[1:]))
