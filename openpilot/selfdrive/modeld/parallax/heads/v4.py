@@ -22,6 +22,7 @@ import numpy as np
 
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
+from .plancomp import DIST, TT, PlanCompNP, Picker
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
 from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, _unit, side_geometry
 
@@ -138,6 +139,24 @@ class V4Head(Head):
     # newest two slots, added to the root before the first decode
     self.has_read = "read_score.weight" in p
     self.dcam = None
+    # composed multi-hypothesis plan: present when the weights file carries plan_hyp.* arrays. Then the driven action and the plan
+    # come from the picked lateral x longitudinal pair (heads.plancomp); one hysteresis picker per axis, kept across frames
+    comp = {k[len("plan_hyp."):]: v for k, v in p.items() if k.startswith("plan_hyp.")}
+    self.comp = PlanCompNP(comp) if comp else None
+    self.comp_out = None
+    self.pickers = (Picker(), Picker())
+    if self.comp is not None:   # the composed plan fills the time and distance views (plan_view.head_views)
+      self.has_plan = True
+      self.params = {**self.params, "plan_horizons": TT}
+
+  @property
+  def has_distance_plan(self):
+    return self.comp is not None or super().has_distance_plan
+
+  def reset(self):
+    """a new stream (the runner's reset): the pickers start again"""
+    self.pickers = (Picker(), Picker())
+    self.comp_out = None
 
   def content_read(self, cells, ok):
     """cells [8, per, 36], ok [8, per] (True = the cell is read) -> the root term [n, 1, H]. Saliency: one linear score per cell and
@@ -252,7 +271,7 @@ class V4Head(Head):
     if not np.isfinite(out).all():
       raise ValueError("Nonfinite Parallax V4 forecast")
     unit = _unit(features)   # the output heads normalise the same features: do it once
-    if self.has_plan:
+    if self.has_plan and self.comp is None:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features, unit))))[:, 0].mean(axis=0)
     if self.has_blinker:
       logits = fc("blink_head.3", _silu(fc("blink_head.1", self._norm("blink_head.0", features, unit))))[:, 0]
@@ -263,6 +282,8 @@ class V4Head(Head):
     if self.has_scene:   # lane lines, road edges and leads (UI only): raw outputs, decoded by scene()
       self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features, unit))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
+    if self.comp is not None:   # the composed plan of the picked pair; predict() returns its action (k2 stays the direct output)
+      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *self.pickers)
     return out[:, 0]
 
   def scene(self, speed):
@@ -293,7 +314,7 @@ class V4Head(Head):
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
-    self.plan = self.blinker = self.reverse = self.scene_raw = None
+    self.plan = self.blinker = self.reverse = self.scene_raw = self.comp_out = None
     if self.side is None:
       side_tokens = None
     elif side_tokens is not None:
@@ -321,8 +342,26 @@ class V4Head(Head):
       if not self.lamp_hist or lamp_history.shape != (self.lamp_hist,) or not np.isfinite(lamp_history).all():
         raise ValueError("Invalid Parallax V4 lamp history")
     with np.errstate(over="ignore"):   # for _silu
-      return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                       lamp_history=lamp_history).mean(axis=0) * self.scale
+      direct = self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
+                         lamp_history=lamp_history).mean(axis=0) * self.scale
+    if self.comp_out is not None:
+      if not np.isfinite(self.comp_out["action"]).all():
+        raise ValueError("Nonfinite Parallax V4 composed action")
+      return self.comp_out["action"].astype(np.float32)
+    return direct
+
+  def path(self, speed):
+    """the composed plan (time, x, y, speed, accel, heading at the plan horizons) when the head has one; else heads.head.Head.path"""
+    if self.comp_out is None:
+      return super().path(speed)
+    return np.column_stack((TT, self.comp_out["time"])).astype(np.float32)
+
+  def distance_path(self):
+    """the composed plan by distance (distance, y, heading, time to get there) when the head has one; else heads.head.Head's"""
+    if self.comp_out is None:
+      return super().distance_path()
+    d = self.comp_out["dist"]
+    return np.column_stack((DIST, d[:, 0], d[:, 1], np.expm1(np.maximum(d[:, 2], 0.)))).astype(np.float32)
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

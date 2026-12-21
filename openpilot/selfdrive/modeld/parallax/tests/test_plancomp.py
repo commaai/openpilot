@@ -1,0 +1,63 @@
+"""The composed multi-hypothesis plan (heads.plancomp) on synthetic weights: a straight anchor composes a straight path at the head's own
+speed, a stopped speed plan stays at the car, the action is read from the composed path, and the pick rule holds a slot until another
+leads by the margin for the hold time or the held one falls below the floor."""
+import unittest
+
+import numpy as np
+
+from ..heads.plancomp import FLOOR, HOLD, MARGIN, TT, PlanCompNP, Picker
+
+GRID = np.array([.5, 1, 2, 3.5, 5, 7.5, 10, 15, 20, 30, 45, 70, 100, 150, 200, 250, 350.], np.float32)
+
+
+def synthetic(width=8, k_lat=3, k_long=2, turn_deg=30.):
+  """weights whose offsets are 0: slot 0 lateral = straight, slot 1 = a turn to the right of turn_deg at 30 m and after; longitudinal
+  slot 0 = keep speed, slot 1 = stay stopped (s - v0 t and speed - v0 cancel v0)"""
+  rng = np.random.default_rng(0)
+  n = len(GRID)
+  lat = np.zeros((k_lat, n), np.float32)
+  lat[1] = np.interp(GRID, [0, 10, 30, 350], [0, 0, turn_deg, turn_deg])
+  lon = np.zeros((k_long, 30), np.float32)
+  w = {"lat_anchor": lat, "lat_mean": np.zeros(n, np.float32), "lat_std": np.ones(n, np.float32), "grid": GRID,
+       "long_anchor": lon, "long_mean": np.zeros(30, np.float32), "long_std": np.ones(30, np.float32),
+       "body.0.weight": np.ones(width, np.float32), "body.0.bias": np.zeros(width, np.float32),
+       "body.1.weight": rng.normal(0, .1, (256, width)).astype(np.float32), "body.1.bias": np.zeros(256, np.float32),
+       "out_lat.weight": np.zeros((k_lat*n, 256), np.float32), "out_lat.bias": np.zeros(k_lat*n, np.float32),
+       "out_long.weight": np.zeros((k_long*30, 256), np.float32), "out_long.bias": np.zeros(k_long*30, np.float32),
+       "pick_lat.weight": np.zeros((k_lat, 256), np.float32), "pick_lat.bias": np.zeros(k_lat, np.float32),
+       "pick_long.weight": np.zeros((k_long, 256), np.float32), "pick_long.bias": np.zeros(k_long, np.float32),
+       "speed_now.weight": np.zeros((1, 256), np.float32), "speed_now.bias": np.array([np.log(np.expm1(15.))], np.float32)}
+  return w
+
+
+class TestPlanComp(unittest.TestCase):
+  def test_straight_and_turn(self):
+    head = PlanCompNP(synthetic())
+    out = head.forward(np.zeros(8, np.float32), np.zeros(6, np.float32))
+    self.assertAlmostEqual(out["v0"], 15., places=3)
+    np.testing.assert_allclose(out["time"][:, 0], 15. * TT, rtol=1e-4)   # keep speed, straight: x = v0 t, y = 0
+    np.testing.assert_allclose(out["time"][:, 1], 0., atol=1e-4)
+    lat, lon, _, _, v0 = head.slots(np.zeros(8, np.float32))
+    time, _, kappa = head.compose(lat[1], lon[0], v0)
+    self.assertGreater(time[-1, 1], 20.)   # the turn slot ends well to the right
+    self.assertAlmostEqual(kappa, 0., places=4)   # it starts to turn after 10 m: the car is still going straight at s(0.25 s)
+
+  def test_stopped(self):
+    w = synthetic()
+    w["speed_now.bias"] = np.array([-20.], np.float32)   # v0 about 0
+    head = PlanCompNP(w)
+    out = head.forward(np.zeros(8, np.float32), np.zeros(6, np.float32))
+    self.assertLess(np.abs(out["time"][:, :2]).max(), .01)
+    self.assertLess(abs(out["action"][1]), 1e-3)
+
+  def test_picker(self):
+    pick = Picker()
+    self.assertEqual(pick(np.array([.6, .4])), 0)
+    for _ in range(HOLD - 1):   # another slot leads by the margin, but not yet for the hold time
+      self.assertEqual(pick(np.array([.5 - MARGIN, .5 + MARGIN])), 0)
+    self.assertEqual(pick(np.array([.5 - MARGIN, .5 + MARGIN])), 1)
+    self.assertEqual(pick(np.array([1. - FLOOR / 2 - .1, FLOOR / 2, .1])), 0)   # the held slot (1) below the floor: the most probable at once
+
+
+if __name__ == "__main__":
+  unittest.main()

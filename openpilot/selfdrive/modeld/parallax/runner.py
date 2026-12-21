@@ -113,6 +113,8 @@ class ParallaxRunner:
 
   def reset(self):
     self.context.reset()
+    if hasattr(self.heads, 'reset'):   # heads with state across frames (the composed plan's pickers)
+      self.heads.reset()
     self.last_action = None
     self.last_plan = None
     self.last_distance_plan = None
