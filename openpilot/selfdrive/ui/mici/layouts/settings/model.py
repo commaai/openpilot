@@ -137,7 +137,10 @@ class ModelLayoutMici(NavScroller):
                                   initial_state=ui_state.params.get("ParallaxLaneAssist", return_default=True),
                                   toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxLaneAssist", checked),
                                   description="A small, bounded push toward the lane center on the highway, from the lane lines.\n" +
-                                              "Off: the driving model steers alone.")
+                                              "Off: the driving model steers alone.\n" +
+                                              "Unavailable while an own-vision model drives (the lane lines come from another model).")
+    # an own-vision head (N0) drives without it: the row shows that and cannot be changed while that head drives
+    self._lane_assist.set_enabled(lambda: not (ui_state.started and ui_state.parallax_own_vision))
     self._v4 = V4Toggle()
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
@@ -170,6 +173,10 @@ class ModelLayoutMici(NavScroller):
     name = driving_model() or ""
     if name != self._model_name.value:
       self._model_name.set_value(name)
+    own = ui_state.started and ui_state.parallax_own_vision
+    lane_value = "unavailable: own vision" if own else "highway assist"
+    if lane_value != self._lane_assist.value:
+      self._lane_assist.set_value(lane_value)
 
   def _refresh(self):
     ui_state.update_params()
