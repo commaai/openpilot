@@ -453,9 +453,10 @@ def n0_plan_fields(model_v2, plan, v_ego):
 
 
 class N0State:
-  """N0's camera side on the Chestnut: Big's warp graph (geometry only: the calibrated crops) makes the newest frame's YUV planes of
-  both cameras [2, 6, 128, 256], the N0 encoder (sha-checked against the head's manifest) turns them into grid [32, 256] and early
-  [128, 256]. enqueue() returns at once; collect() waits for the outputs."""
+  """N0's encoder on the Chestnut. Its input is the newest frame's YUV planes of both cameras [2, 6, 128, 256] that the small model's
+  warp (the stock warp graph on the comma's GPU, the same calibrated crops as Big's) makes for the small model anyway: only those 393 KB
+  cross the USB, not the two camera frames. The N0 encoder (sha-checked against the head's manifest) turns them into grid [32, 256]
+  and early [128, 256]. enqueue() returns once the planes are on the Chestnut; collect() waits for the outputs."""
   chestnut = True
 
   def __init__(self, cam_w: int, cam_h: int):
@@ -472,30 +473,19 @@ class N0State:
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in outs.items()}
     self.copy_grid = compile_copy(self.outputs['grid'].to('CPU'))
     self.copy_early = compile_copy(self.outputs['early'].to('CPU'))
-    stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
-    self.frame_copy_size = stride * (y_height + uv_height)
-    # one upload per frame: the two warps, then the two camera buffers
-    tfm_size = round_up(2 * 3 * 3 * 4, 128)
-    self.packed_input = np.zeros(tfm_size + 2 * self.frame_copy_size, dtype=np.uint8)
-    self.input_host = Tensor(self.packed_input, device='NPY')
+    self.planes = np.zeros((2, 6, 128, 256), dtype=np.uint8)
+    self.input_host = Tensor(self.planes, device='NPY')
     self.input_device = self.input_host.to(self.device)
     self.copy_inputs = compile_copy(self.input_device)
     self.copy_inputs()
-    self.tfm = np.ndarray((2, 3, 3), dtype=np.float32, buffer=self.packed_input, offset=0)
-    self.frames = self.packed_input[tfm_size:].reshape(2, self.frame_copy_size)
-    self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, tfm_size),
-                        'M_inv': input_view(self.input_device._buffer(), (2, 3, 3), dtypes.float32, 0)}
-    with open(MODELS_DIR / f'big_driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
-      self.run_warp = pickle.load(f)['run']
-    self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
+    self.new_img = input_view(self.input_device._buffer(), self.planes.shape, dtypes.uint8, 0)
     self.pending = False
 
-  def enqueue(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray]) -> None:
-    for i, key in enumerate(('img', 'big_img')):   # narrow, then wide: the encoder's view order
-      np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
-      self.tfm[i] = transforms[key]
+  def enqueue(self, new_img) -> None:
+    """start the encoder on the small model's warp output (a Tensor on the comma's GPU, or an array): narrow, then wide"""
+    np.copyto(self.planes, new_img.numpy() if isinstance(new_img, Tensor) else np.asarray(new_img, np.uint8))
     self.copy_inputs()
-    self.run_encoder(output_buffers=self.outputs, new_img=self.run_warp(**self.warp_inputs))
+    self.run_encoder(output_buffers=self.outputs, new_img=self.new_img)
     self.pending = True
 
   def collect(self):
@@ -511,11 +501,8 @@ class N0State:
     return grid, early
 
   def warmup(self) -> None:
-    dummy = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in ('img', 'big_img')}
-    eye = np.eye(3, dtype=np.float32)
-    self.enqueue(dummy, {'img': eye, 'big_img': eye})
+    self.enqueue(np.zeros(self.planes.shape, dtype=np.uint8))
     self.collect()
-    self.packed_input[:] = 0
 
 
 class ModelState:
@@ -577,7 +564,9 @@ class ModelState:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
 
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
-          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
+          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None,
+          after_warp: Callable[[Tensor], None] | None = None) -> dict[str, np.ndarray]:
+    """after_warp: called with this frame's warped planes [2, 6, 128, 256] (narrow, wide) before the model runs (N0's encoder input)"""
     for i, key in enumerate(self.vision_input_names):
       np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
@@ -591,6 +580,8 @@ class ModelState:
 
     self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+    if after_warp is not None:
+      after_warp(self.input_queues['new_img'])
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
@@ -908,16 +899,19 @@ def main(demo=False):
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after = chestnut_state.send if send_chestnut else None
       runner = head_runner
-      # N0: this frame's warp and encoder start on the Chestnut now and run beside the small model on the comma's GPU
+      # N0: the encoder starts on the Chestnut on the small model's warped planes, right after its warp, and runs beside the small model
       n0_started = False
-      if n0 is not None and runner is not None and parallax_valid:
+
+      def n0_after_warp(new_img):
+        nonlocal n0, n0_started
         try:
-          n0.enqueue(bufs, transforms)
+          n0.enqueue(new_img)
           n0_started = True
         except Exception:
           cloudlog.exception("N0 encoder failed")
           n0 = None
           params.put_bool("ChestnutActive", False)
+      n0_hook = n0_after_warp if (n0 is not None and runner is not None and parallax_valid) else None
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
       if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
         # cut and encode the side strips while the GPU runs Big
@@ -946,7 +940,7 @@ def main(demo=False):
         audio = audio_features()
         if early_mode:
           early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
-      model_output = model.run(bufs, transforms, inputs, after)
+      model_output = model.run(bufs, transforms, inputs, after, n0_hook)
       n0_features = None
       if n0_started:
         try:
