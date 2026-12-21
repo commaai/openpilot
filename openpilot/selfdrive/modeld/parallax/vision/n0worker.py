@@ -145,9 +145,9 @@ class N0Worker:
       if answer is None:
         break
       want, slot, _ = self.busy.pop(0)
-      if answer != (want, slot) or int(self.features_frame[slot][0]) != want:
-        raise N0WorkerError(f'N0 encoder process answered frame {answer[0]} slot {answer[1]} (features of '
-                            f'{int(self.features_frame[slot][0])}) for frame {want} slot {slot}')
+      got = int(self.features_frame[slot][0])
+      if answer != (want, slot) or got != want:
+        raise N0WorkerError(f'N0 encoder process answered frame {answer[0]} slot {answer[1]} (features of {got}) for frame {want} slot {slot}')
       newest = want, self.features[slot].copy()
     if newest is None:
       return None
