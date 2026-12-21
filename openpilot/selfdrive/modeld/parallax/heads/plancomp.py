@@ -2,9 +2,10 @@
 package's plan_hyp.* arrays (prefix removed). K_lat lateral slots (the path's heading along its arc length) and K_long longitudinal slots
 (the speed plan relative to the head's own speed estimate v0), each with a probability; the plan = one of each, composed. No measured car
 value is read.
-Pick rule (Picker): per axis, hold the slot in use unless another slot's probability leads it by MARGIN for HOLD frames in a row, or
-the held slot's probability falls below FLOOR (then the most probable at once). Both picks and both probability vectors are kept for
-logging."""
+Pick rules, per axis: Picker holds the slot in use unless another slot's probability leads it by MARGIN for HOLD frames in a row, or
+the held slot's probability falls below FLOOR (then the most probable at once). ClusterPicker holds a CLUSTER of near anchors the same
+way (on each cluster's probability mass) and drives on the probability-weighted mean of the slots in the held cluster. Both picks and
+both probability vectors are kept for logging."""
 import numpy as np
 
 TT = np.array([.25, .5, 1., 1.5, 2., 3., 4., 6., 8., 10.], np.float32)
@@ -52,6 +53,23 @@ class Picker:
     return self.held
 
 
+def near_anchors(anchor):
+  """[K, K] True where two anchors are closer than twice the median distance of an anchor to its nearest other anchor (a cluster)"""
+  d2 = ((anchor[:, None]-anchor[None])**2).mean(-1)
+  return d2 <= 2*np.median(np.sort(d2, 1)[:, 1])
+
+
+class ClusterPicker:
+  """the cluster pick of one axis: the held cluster (Picker on the clusters' probability mass) -> the weights of the slots in it"""
+  def __init__(self, near):
+    self.near = np.asarray(near, bool)
+    self.picker = Picker()
+
+  def __call__(self, p):
+    held = self.picker(self.near.astype(np.float32)@p)
+    return p*self.near[held]
+
+
 class PlanCompNP:
   def __init__(self, w):
     g = lambda k: np.asarray(w[k], np.float32)  # noqa: E731
@@ -94,15 +112,20 @@ class PlanCompNP:
     use_v, else not read) -> dict: the composed time path [10, 5], distance part [10, 3], the action [6] (accel, yaw deg/s, k2, side 2 s,
     speed change 2 s, heading 2 s), v0, both probability vectors and picks"""
     lat, lon, pl, pg, v0 = self.slots(np.asarray(latent, np.float32))
-    il = pick_lat(pl) if pick_lat is not None else int(pl.argmax())
-    ig = pick_long(pg) if pick_long is not None else int(pg.argmax())
+    sel_l = pick_lat(pl) if pick_lat is not None else int(pl.argmax())
+    sel_g = pick_long(pg) if pick_long is not None else int(pg.argmax())
+    # a picker gives one slot (int) or the weights of the slots to average (ClusterPicker)
+    lat_s = lat[sel_l] if isinstance(sel_l, int) else (sel_l[:, None]*lat).sum(0)/sel_l.sum()
+    lon_s = lon[sel_g] if isinstance(sel_g, int) else (sel_g[:, None]*lon).sum(0)/sel_g.sum()
+    il = sel_l if isinstance(sel_l, int) else int(sel_l.argmax())
+    ig = sel_g if isinstance(sel_g, int) else int(sel_g.argmax())
     if self.use_v:
       if speed is None or not np.isfinite(speed):
         raise ValueError('the composed plan needs the measured speed')
       v = max(float(speed), 0.)
     else:
       v = v0
-    time, dist = self.compose(lat[il], lon[ig], v)
+    time, dist = self.compose(lat_s, lon_s, v)
     yaw = float(time[:4, 4]@self.w['yaw_w'])   # the heading rate at 0.25 s from the headings at 0.25 / 0.5 / 1 / 1.5 s
     action = np.array([time[0, 3], yaw, direct[2], time[4, 1], time[4, 2]-v, time[4, 4]], np.float32)
     return dict(time=time, dist=dist, action=action, v0=v0, p_lat=pl, p_long=pg, pick_lat=il, pick_long=ig)

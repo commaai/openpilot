@@ -23,7 +23,7 @@ import numpy as np
 
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
-from .plancomp import DIST, TT, PlanCompNP, Picker
+from .plancomp import DIST, TT, ClusterPicker, PlanCompNP, near_anchors
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
 from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, _unit, side_geometry
 
@@ -141,11 +141,13 @@ class V4Head(Head):
     self.has_read = "read_score.weight" in p
     self.dcam = None
     # composed multi-hypothesis plan: present when the weights file carries plan_hyp.* arrays. Then the driven action and the plan
-    # come from the picked lateral x longitudinal pair (heads.plancomp); one hysteresis picker per axis, kept across frames
+    # come from the composed plan: per axis the probability-weighted mean of the slots in the held cluster (heads.plancomp.ClusterPicker),
+    # one picker per axis kept across frames
     comp = {k[len("plan_hyp."):]: v for k, v in p.items() if k.startswith("plan_hyp.")}
     self.comp = PlanCompNP(comp) if comp else None
     self.comp_out = None
-    self.pickers = (Picker(), Picker())
+    self.comp_last = None   # the last finite composed output: the fallback for a frame whose composition is not finite
+    self.pickers = self._new_pickers()
     # False: the most probable slot per axis each frame (the trainer's pick): parity tools set PARALLAX_PICKERS=0; the car never does
     self.use_pickers = os.environ.get('PARALLAX_PICKERS', '1') != '0'
     if self.comp is not None:   # the composed plan fills the time and distance views (plan_view.head_views)
@@ -163,8 +165,15 @@ class V4Head(Head):
 
   def reset(self):
     """a new stream (the runner's reset): the pickers start again"""
-    self.pickers = (Picker(), Picker())
+    self.pickers = self._new_pickers()
     self.comp_out = None
+    self.comp_last = None
+
+  def _new_pickers(self):
+    """per axis: the probability-weighted mean of the slots in the held cluster of near anchors (heads.plancomp.ClusterPicker)"""
+    if self.comp is None:
+      return (None, None)
+    return (ClusterPicker(near_anchors(self.comp.w['lat_anchor'])), ClusterPicker(near_anchors(self.comp.w['long_anchor'][:, 10:])))
 
   def content_read(self, cells, ok):
     """cells [8, per, 36], ok [8, per] (True = the cell is read) -> the root term [n, 1, H]. Saliency: one linear score per cell and
@@ -291,8 +300,14 @@ class V4Head(Head):
       self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features, unit))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
     if self.comp is not None:   # the composed plan of the picked pair; predict() returns its action (k2 stays the direct output)
-      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *(self.pickers if self.use_pickers else (None, None)),
-                                        speed=speed)
+      direct = out[0, 0] * self.scale
+      comp = self.comp.forward(features[0, 0], direct, *(self.pickers if self.use_pickers else (None, None)), speed=speed)
+      if not (np.isfinite(comp["action"]).all() and np.isfinite(comp["time"]).all() and np.isfinite(comp["dist"]).all()):
+        # never a nonfinite plan to controls: the last finite composition, else the most probable slot of each axis
+        comp = self.comp_last if self.comp_last is not None else self.comp.forward(features[0, 0], direct, speed=speed)
+      self.comp_out = comp
+      if np.isfinite(comp["action"]).all():
+        self.comp_last = comp
     return out[:, 0]
 
   def scene(self, speed):

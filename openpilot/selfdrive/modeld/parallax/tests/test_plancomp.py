@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from ..heads.plancomp import FLOOR, HOLD, MARGIN, TT, PlanCompNP, Picker
+from ..heads.plancomp import FLOOR, HOLD, MARGIN, TT, ClusterPicker, PlanCompNP, Picker, near_anchors
 
 GRID = np.array([.5, 1, 2, 3.5, 5, 7.5, 10, 15, 20, 30, 45, 70, 100, 150, 200, 250, 350.], np.float32)
 
@@ -70,6 +70,24 @@ class TestPlanComp(unittest.TestCase):
       self.assertEqual(pick(np.array([.5 - MARGIN, .5 + MARGIN])), 0)
     self.assertEqual(pick(np.array([.5 - MARGIN, .5 + MARGIN])), 1)
     self.assertEqual(pick(np.array([1. - FLOOR / 2 - .1, FLOOR / 2, .1])), 0)   # the held slot (1) below the floor: the most probable at once
+
+  def test_cluster_pick(self):
+    near = np.array([[1, 1, 0], [1, 1, 0], [0, 0, 1]], bool)   # slots 0 and 1 are one cluster, slot 2 another
+    pick = ClusterPicker(near)
+    np.testing.assert_allclose(pick(np.array([.3, .3, .4])), [.3, .3, 0.])   # cluster {0, 1} holds 0.6 > 0.4
+    for _ in range(HOLD - 1):   # the other cluster leads by the margin, but not yet for the hold time
+      np.testing.assert_allclose(pick(np.array([.1, .1, .8])), [.1, .1, 0.])
+    np.testing.assert_allclose(pick(np.array([.1, .1, .8])), [0., 0., .8])
+
+  def test_cluster_mean_plan(self):
+    w = synthetic()
+    head = PlanCompNP(w)
+    lat, lon, pl, pg, v0 = head.slots(np.zeros(8, np.float32))
+    near = np.ones((3, 3), bool)   # one cluster: the plan is the probability mean of all lateral slots
+    out = head.forward(np.zeros(8, np.float32), np.zeros(6, np.float32), ClusterPicker(near), None)
+    want, _ = head.compose((pl[:, None] * lat).sum(0) / pl.sum(), lon[int(pg.argmax())], v0)
+    np.testing.assert_allclose(out["time"], want, atol=1e-5)
+    self.assertEqual(near_anchors(w["lat_anchor"]).shape, (3, 3))
 
 
 if __name__ == "__main__":
