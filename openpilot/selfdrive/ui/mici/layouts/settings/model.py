@@ -142,6 +142,14 @@ class ModelLayoutMici(NavScroller):
     # an own-vision head (N0) drives without it: the row shows that and cannot be changed while that head drives
     self._lane_assist.set_enabled(lambda: not (ui_state.started and ui_state.parallax_own_vision))
     self._v4 = V4Toggle()
+    # the own-vision head (N0A) drives, steering and gas / brake; modeld reads it when it starts, so offroad only
+    self._own_vision = BigToggle("own vision model", "experimental",
+                                 initial_state=ui_state.params.get_bool("ParallaxOwnVisionSteer"),
+                                 toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxOwnVisionSteer", checked),
+                                 description="Experimental: our own camera model steers and drives gas and brake.\n" +
+                                             "Gas and brake are unreliable. Not validated. Off: the normal model drives.\n" +
+                                             "Change it offroad; it applies from the next drive.")
+    self._own_vision.set_enabled(lambda: not ui_state.started)
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
     self._whats_new = BigButton("what's new", card["name"] if card is not None else "")
@@ -157,6 +165,7 @@ class ModelLayoutMici(NavScroller):
       self._scene,
       self._lane_assist,
       self._v4,
+      self._own_vision,
       self._whats_new,
       self._model_name,
     ])
@@ -184,3 +193,4 @@ class ModelLayoutMici(NavScroller):
     self._scene.refresh()
     self._lane_assist.set_checked(ui_state.params.get("ParallaxLaneAssist", return_default=True))
     self._v4.refresh()
+    self._own_vision.set_checked(ui_state.params.get_bool("ParallaxOwnVisionSteer"))

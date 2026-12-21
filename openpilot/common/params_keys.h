@@ -152,6 +152,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ParallaxScene", {PERSISTENT, BOOL, "1"}},
     {"ParallaxLaneAssist", {PERSISTENT, BOOL, "1"}},
     {"ParallaxOwnVision", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL, "0"}},
+    {"ParallaxOwnVisionSteer", {PERSISTENT, BOOL, "0"}},
     {"Version", {PERSISTENT, STRING}},
     {"VoiceAck", {CLEAR_ON_MANAGER_START, STRING}},
     {"VoiceRequest", {CLEAR_ON_MANAGER_START, JSON}},

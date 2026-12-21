@@ -50,8 +50,8 @@ DESCRIPTION = ("Does not use the big model's plan: it decides from the camera fe
                "Plans its own path 10 s ahead and predicts the blinker and reverse.\n" +
                "Trained on the driver's drives and all of his takeovers, from its first stage.\n" +
                "Learns his wheel at walking pace (to 5 m/s), not only at a stop.")
-WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
-MANIFEST = Path(__file__).with_name("parallax_v4.json")
+WEIGHTS = PACKAGE_WEIGHTS = Path(__file__).with_name("parallax_v4.npz")
+MANIFEST = PACKAGE_MANIFEST = Path(__file__).with_name("parallax_v4.json")
 SCALE = (1, 5, 1, 2, 2, 10)
 READ_T = .25  # the content read's saliency temperature (training: fov/fixed/v4side_net.py READ_T)
 # motion-token columns V4 never reads: Big's plan (7-18, 27-38) and lane lines (3-6, 23-26)
@@ -83,6 +83,13 @@ class PastTable:
   def grids(self, tok):
     """the normalised grids [..., 32, 512] the training store rebuilds from PCA tokens (the reference path)"""
     return tok @ self.q + self.c
+
+
+def use_package(npz, manifest):
+  """the head's weights from another package file (modeld: the own-vision steering switch), before any head or context is made"""
+  global WEIGHTS, MANIFEST
+  WEIGHTS, MANIFEST = Path(npz), Path(manifest)
+  weights.cache_clear()
 
 
 @lru_cache(maxsize=1)

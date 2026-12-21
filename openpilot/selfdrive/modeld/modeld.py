@@ -53,7 +53,8 @@ from openpilot.selfdrive.modeld.parallax.context.n0 import N0Context, is_n0
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
-from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, MANIFEST as V4_MANIFEST, V4Head, weights as v4_weights
+from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_module
+from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head, weights as v4_weights
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops
@@ -408,20 +409,34 @@ def parallax_output(runner, model_v2, fallback):
 # the driver monitoring's disengage predictions, never for the command
 N0_RESTART_CORES = {0, 1, 2, 3}   # the little cores: where the thread that starts a new N0 encoder process runs
 N0_ENCODER_PATH = Path(__file__).parent / 'parallax' / 'vision' / 'n0_encoder_tinygrad.pkl'
+# the own-vision steering switch (model settings, ParallaxOwnVisionSteer): the N0 head's package beside the V4 head's
+N0_WEIGHTS = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.npz'
+N0_MANIFEST = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.json'
+N0_NAME = "N0A own vision (experimental)"   # shown on the home screen and logged as modelV2.parallaxHead while the switch is on
+# where gas and brake come from under N0: 'n0' (the N0 head drives both axes) or 'small' (the stock small model's own action)
+N0_LONG = 'n0'
 
 
 def n0_selected(params) -> bool:
-  """the V4 switch is on and the package's V4 weights are an own-vision head (N0)"""
+  """the own-vision steering switch is on and the N0 package is an own-vision head: the V4 head module then reads the N0 package"""
   try:
-    return params.get_bool("ParallaxV4") and is_n0(v4_weights())
+    if not (params.get_bool("ParallaxOwnVisionSteer") and N0_WEIGHTS.exists() and N0_MANIFEST.exists()):
+      return False
+    v4_module.use_package(N0_WEIGHTS, N0_MANIFEST)
+    if is_n0(v4_weights()):
+      return True
+    v4_module.use_package(v4_module.PACKAGE_WEIGHTS, v4_module.PACKAGE_MANIFEST)
+    return False
   except Exception:
-    cloudlog.exception('Parallax: cannot read the V4 weights')
+    cloudlog.exception('Parallax: cannot read the N0 package')
+    v4_module.use_package(v4_module.PACKAGE_WEIGHTS, v4_module.PACKAGE_MANIFEST)
     return False
 
 
 def n0_runner():
   try:
     runner = ParallaxRunner(context=N0Context(max_bridge=PARALLAX_MAX_BRIDGE), heads=V4Head())
+    runner.heads.name = N0_NAME
     cloudlog.info("Parallax: N0 head (own vision)")
     return runner
   except Exception:
@@ -491,10 +506,17 @@ def n0_plan_fields(model_v2, plan, v_ego):
   fill_xyzt(model_v2.orientationRate, times, zero, zero, np.gradient(psi, ts))
 
 
+def n0_small_long(action, small):
+  """N0 steering with the stock small model's gas and brake: the N0 command's curvature, the small model's accel and stop request. The
+  plan fields of modelV2 stay the small model's, so the planner's speed limits read the model whose accel it follows."""
+  action.desiredAcceleration, action.shouldStop = small.desiredAcceleration, small.shouldStop
+  return action
+
+
 def n0_encoder():
   """N0's encoder process (vision/n0worker.py): the Chestnut runs in it, never in modeld; the encoder file is checked against the head's
   manifest there"""
-  return N0Worker(N0_ENCODER_PATH, json.loads(V4_MANIFEST.read_text()).get('encoder_sha256', ''))
+  return N0Worker(N0_ENCODER_PATH, json.loads(v4_module.MANIFEST.read_text()).get('encoder_sha256', ''))
 
 
 class ModelState:
@@ -1044,10 +1066,14 @@ def main(demo=False):
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
       if n0_mode:
-        # N0: the head's command, else the neutral one; never the small model's action
+        # N0: the head's command, else the neutral one
         action = parallax_output(head_runner, modelv2_send.modelV2, n0_fallback(sm['controlsState'].curvature))
         modelv2_send.modelV2.parallaxFallback = not parallax_drives
-        n0_plan_fields(modelv2_send.modelV2, head_runner.last_plan if parallax_drives else None, v_ego)
+        if N0_LONG == 'small':
+          n0_small_long(action, get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset,
+                                                      lane_offset, False, None, fit_slowdown, None))
+        else:
+          n0_plan_fields(modelv2_send.modelV2, head_runner.last_plan if parallax_drives else None, v_ego)
       else:
         action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
                                        lane_change, fit_accel, fit_slowdown, fit_curvature)

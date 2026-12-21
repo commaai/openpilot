@@ -3,6 +3,7 @@ Big input anywhere), a missing command is held for 2 frames and then neutral (ne
 modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
 projections and the Big-space context tables removed."""
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -20,6 +21,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.tests import test_v4
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
 from openpilot.selfdrive.modeld.parallax.vision.n0offline import N0Offline, camera_buffer
@@ -324,6 +326,47 @@ def test_worker_exits_with_modeld():
     assert exited(child)
   finally:
     parent.kill()
+
+
+class SwitchParams:
+  """params with only the own-vision steering switch"""
+  def __init__(self, on):
+    self.on = on
+
+  def get_bool(self, key):
+    return self.on if key == "ParallaxOwnVisionSteer" else False
+
+
+def test_switch_picks_the_package():
+  """the switch off keeps the V4 package (the car as without N0); on, the V4 head module reads the N0 package, an own-vision head"""
+  try:
+    assert not modeld.n0_selected(SwitchParams(False))
+    assert v4.WEIGHTS == v4.PACKAGE_WEIGHTS and not n0_module.is_n0(v4.weights())
+    assert modeld.n0_selected(SwitchParams(True))
+    assert v4.WEIGHTS == modeld.N0_WEIGHTS and n0_module.is_n0(v4.weights())
+    assert modeld.n0_runner().heads.name == modeld.N0_NAME
+  finally:
+    v4.use_package(v4.PACKAGE_WEIGHTS, v4.PACKAGE_MANIFEST)
+
+
+def test_shipped_n0_package_is_the_trained_head():
+  """the N0 package's head on the package's test cases gives the trainer's reference outputs (its manifest: pack_ref_v405.py)"""
+  try:
+    v4.use_package(modeld.N0_WEIGHTS, modeld.N0_MANIFEST)
+    reference = json.loads(modeld.N0_MANIFEST.read_text())["reference"]
+    head = v4.V4Head()
+    for case, expected in enumerate(reference):
+      np.testing.assert_allclose(head.predict(*test_v4.inputs(case)), expected, atol=.0002, rtol=.0001)
+  finally:
+    v4.use_package(v4.PACKAGE_WEIGHTS, v4.PACKAGE_MANIFEST)
+
+
+def test_small_model_longitudinal():
+  """N0 steering with the small model's gas and brake: the N0 command's curvature, the small model's accel and stop request"""
+  n0 = log.ModelDataV2.Action(desiredCurvature=.01, desiredAcceleration=1.9, shouldStop=False)
+  small = log.ModelDataV2.Action(desiredCurvature=-.02, desiredAcceleration=-.7, shouldStop=True)
+  out = modeld.n0_small_long(n0, small)
+  assert out.desiredCurvature == pytest.approx(.01) and out.desiredAcceleration == pytest.approx(-.7) and out.shouldStop
 
 
 def test_neutral_command_is_finite():
