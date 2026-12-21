@@ -1,8 +1,8 @@
 {
-  "name": "V4.3.0-alpha",
+  "name": "V4.3.0-alpha-b",
   "id": "29c3b0385e6e",
   "date": "2026-12-20",
-  "summary": "ALPHA, not validated: multi-hypothesis plans; morning set, one fold held out.",
+  "summary": "ALPHA b, not validated: multi-hypothesis plans; steering from the top plan.",
   "sections": [
     {
       "title": "watch for",
