@@ -20,7 +20,9 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0offline import N0Offline, camera_buffer
 from openpilot.selfdrive.modeld.parallax.vision import n0worker
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker, N0WorkerError
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
@@ -136,6 +138,41 @@ def test_plan_fields_are_the_heads_plan():
   modeld.n0_plan_fields(model, None, 7.)
   np.testing.assert_allclose(model.velocity.x, 7., atol=1e-6)
   assert not np.any(model.orientationRate.z) and not np.any(model.position.y)
+
+
+def test_offline_runner_is_the_car_path(n0_weights):
+  """vision/n0offline.py (the car's per-frame N0 path for offline feeds) gives the same commands as modeld's functions in modeld's
+  order with the same encoder outputs: the frame's crops go to the encoder, its outputs into the context in the next frame"""
+  rng = np.random.default_rng(5)
+  table = {}
+
+  def encoder(planes):   # a stand-in encoder: features drawn per frame (the crops' content does not matter here)
+    key = int(planes[0, 0, 0, 0]) * 256 + int(planes[1, 0, 0, 0])
+    if key not in table:
+      table[key] = rng.normal(0., 1., (160, 256)).astype(np.float32)
+    return table[key]
+
+  dc = DEVICE_CAMERAS[('mici', 'os04c10')]
+  off = N0Offline(encoder=encoder)
+  off.warps([0., 0., 0.], dc.narrow_road.intrinsics, dc.wide_road.intrinsics)
+  ref = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  car = SimpleNamespace(vEgo=9., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
+  model = log.ModelDataV2.new_message()
+  w, h = dc.narrow_road.width, dc.narrow_road.height
+  previous = None
+  for f in range(3000, 3040):
+    y = np.full((h, w), f % 251, np.uint8)
+    uv = np.full((h // 2, w), (f * 7) % 253, np.uint8)
+    action, _, drives = off.step(f, f * 50_000_000, 9., .002, False, False, (camera_buffer(y, uv), camera_buffer(y, uv)))
+    carried = modeld.n0_carry(ref, previous)
+    early = modeld.parallax_begin(ref, f, f * 50_000_000, car, .002, True)
+    want_drives = modeld.n0_step(ref, model, early, carried)
+    want = modeld.parallax_output(ref, model, modeld.n0_fallback(.002))
+    feats = off.features[1:]
+    previous = (f, *feats)
+    assert drives == want_drives
+    assert action.desiredCurvature == want.desiredCurvature and action.desiredAcceleration == want.desiredAcceleration
+  assert drives and np.isfinite(action.desiredCurvature)
 
 
 def test_crops_equal_the_training_warp():
