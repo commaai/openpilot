@@ -57,6 +57,7 @@ from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, MANIFEST as V4_
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
@@ -428,15 +429,19 @@ def n0_runner():
 
 
 def n0_carry(runner, features):
-  """N0: add the encoder outputs of the frame begin() started last (the frame before this one; None = it has none: held as a skipped
-  frame) to the head's context. modeld does it in the small model's wait, before this frame's begin(): the context begin() reads is
-  the same as when the outputs are added at the end of their own frame. True when that frame's outputs were added."""
+  """N0: add the encoder outputs (frame id, grid, early) of the frame begin() started last (the frame before this one; None = it has
+  none: held as a skipped frame) to the head's context. modeld does it in the small model's wait, before this frame's begin(): the
+  context begin() reads is the same as when the outputs are added at the end of their own frame. Outputs of any other frame than the
+  one begin() started are not added (held as missing). True when that frame's outputs were added."""
   if runner.context.pending is None:   # no frame was started (invalid, or reset): nothing to add
     return False
   try:
-    if features is not None:
-      runner.finish_features(*features)
+    started = runner.context.pending[1]   # the frame id begin() started
+    if features is not None and features[0] == started:
+      runner.finish_features(features[1], features[2])
       return True
+    if features is not None:
+      cloudlog.error(f"N0 encoder outputs of frame {features[0]}, the context waits for frame {started}: held as missing")
     runner.finish_missing()
   except Exception:
     runner.reset()
@@ -482,57 +487,10 @@ def n0_plan_fields(model_v2, plan, v_ego):
   fill_xyzt(model_v2.orientationRate, times, zero, zero, np.gradient(psi, ts))
 
 
-class N0State:
-  """N0's encoder on the Chestnut. Its input is the newest frame's YUV planes of both cameras [2, 6, 128, 256] (vision/n0crops.py:
-  Big's calibrated crops, made on the CPU exactly as the training store makes them): only those 393 KB cross the USB, not the two
-  camera frames. The N0 encoder (sha-checked against the head's manifest) turns them into features [160, 256] (grid [32, 256], then
-  early [128, 256]). enqueue() returns once the planes are on the Chestnut; collect() waits for the outputs."""
-  chestnut = True
-
-  def __init__(self, cam_w: int, cam_h: int):
-    with N0_ENCODER_PATH.open('rb') as f:
-      if hashlib.file_digest(f, 'sha256').hexdigest() != json.loads(V4_MANIFEST.read_text()).get('encoder_sha256'):
-        raise ValueError('N0 encoder failed SHA-256 verification')
-    jits = load_oob(N0_ENCODER_PATH, True)
-    specs, outs = jits['input_specs'], jits['output_specs']
-    # one output, the table's row layout: grid [32, 256] then early [128, 256] (one transfer back over the USB)
-    if tuple(specs['new_img'][0]) != (2, 6, 128, 256) or tuple(outs['features'][0]) != (160, 256):
-      raise ValueError('Unexpected N0 encoder shapes')
-    self.device = specs['new_img'][2]
-    self.run_encoder = jits['run']
-    self.run_encoder.captured._linear = lower_and_compile(self.run_encoder.captured._linear)
-    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in outs.items()}
-    self.copy_features = compile_copy(self.outputs['features'].to('CPU'))
-    self.planes = np.zeros((2, 6, 128, 256), dtype=np.uint8)
-    self.input_host = Tensor(self.planes, device='NPY')
-    self.input_device = self.input_host.to(self.device)
-    self.copy_inputs = compile_copy(self.input_device)
-    self.copy_inputs()
-    self.new_img = input_view(self.input_device._buffer(), self.planes.shape, dtypes.uint8, 0)
-    self.pending = False
-
-  def enqueue(self, new_img) -> None:
-    """start the encoder on the small model's warp output (a Tensor on the comma's GPU, or an array): narrow, then wide"""
-    np.copyto(self.planes, new_img.numpy() if isinstance(new_img, Tensor) else np.asarray(new_img, np.uint8))
-    self.copy_inputs()
-    self.run_encoder(output_buffers=self.outputs, new_img=self.new_img)
-    self.pending = True
-
-  def collect(self):
-    """(grid [32, 256], early [128, 256]) of the frame enqueue() started, or None when none was started"""
-    if not self.pending:
-      return None
-    self.pending = False
-    if (err := Device[cast(str, self.outputs['features'].device)].error_state.host.view(fmt='q')[0]):
-      raise RuntimeError(f"chestnut failed with {err}")
-    features = self.copy_features().numpy()
-    if not np.isfinite(features).all():
-      raise RuntimeError("N0 encoder output not finite")
-    return features[:32], features[32:]
-
-  def warmup(self) -> None:
-    self.enqueue(np.zeros(self.planes.shape, dtype=np.uint8))
-    self.collect()
+def n0_encoder():
+  """N0's encoder process (vision/n0worker.py): the Chestnut runs in it, never in modeld; the encoder file is checked against the head's
+  manifest there"""
+  return N0Worker(N0_ENCODER_PATH, json.loads(V4_MANIFEST.read_text()).get('encoder_sha256', ''))
 
 
 class ModelState:
@@ -714,7 +672,10 @@ def main(demo=False):
       nonlocal big_model
       try:
         wait_for_chestnut()
-        m = N0State(cam_w, cam_h) if n0_mode else ModelState(cam_w, cam_h, True)
+        if n0_mode:   # the encoder process loads and warms up the encoder itself
+          big_model = n0_encoder()
+          return
+        m = ModelState(cam_w, cam_h, True)
         m.warmup()
         big_model = m
       except Exception:
@@ -760,7 +721,48 @@ def main(demo=False):
     params.remove("ParallaxPlanViews")
   # the model settings show the lane centering assist as unavailable under N0 (it reads another model's lane lines)
   params.put_bool("ParallaxOwnVision", n0_mode)
-  chestnut_state = ChestnutGpuState(pm, n0 is not None if n0_mode else model.chestnut) if CHESTNUT else None
+  # under N0 modeld never opens the Chestnut (its encoder process does): no GPU state to send from here
+  chestnut_state = ChestnutGpuState(pm, False if n0_mode else model.chestnut) if CHESTNUT else None
+  n0_restart = {'count': 0, 'worker': None}   # one restart of a failed encoder process, made beside the frames
+
+  def n0_fail(why):
+    """the encoder process failed (dead, late, wrong frame): no features from now on (the head holds its last command, then the neutral
+    one and the takeover alert); the process is stopped and started again once, beside the frames"""
+    nonlocal n0, n0_pending
+    cloudlog.error(f"N0 encoder failed: {why}")
+    old, n0, n0_pending = n0, None, False
+    params.put_bool("ChestnutActive", False)
+
+    def restart(old=old):
+      if old is not None:
+        old.close()   # the Chestnut is free again before the new process opens it
+      if n0_restart['count'] < 1:
+        n0_restart['count'] += 1
+        try:
+          n0_restart['worker'] = n0_encoder()
+        except Exception:
+          cloudlog.exception("N0 encoder restart failed")
+    threading.Thread(target=restart, daemon=True).start()
+
+  def n0_in_wait(runner, fid, valid, cams, warps):
+    """N0, all in the small model's wait: the encoder outputs of the frame before (done in the encoder process long ago) go into the
+    context; then this frame's crops (made on the CPU as the training store makes them) go to the encoder process, whose outputs go
+    into the context in the next frame's wait"""
+    nonlocal n0_pending, n0_carried
+    features = None
+    if n0_pending and n0 is not None:
+      n0_pending = False
+      try:
+        features = n0.collect()   # (frame id, grid, early) of the frame sent last frame
+      except Exception as e:
+        n0_fail(e)
+    n0_carried = n0_carry(runner, features)
+    if n0 is not None and valid:
+      try:
+        n0.enqueue(n0_crops.planes(cams, warps), fid)
+        n0_pending = True
+      except Exception as e:
+        n0_fail(e)
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
@@ -928,6 +930,10 @@ def main(demo=False):
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after = chestnut_state.send if send_chestnut else None
       runner = head_runner
+      if n0_mode and n0 is None and n0_restart['worker'] is not None:   # the restarted encoder process is ready
+        n0, n0_restart['worker'], n0_pending = n0_restart['worker'], None, False
+        params.put_bool("ChestnutActive", True)
+        cloudlog.warning("N0 encoder restarted")
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
       if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
         # cut and encode the side strips while the GPU runs Big
@@ -951,32 +957,12 @@ def main(demo=False):
 
       def after(send=after, runner=runner, early_mode=early_mode, fid=meta_main.frame_id, eof=meta_main.timestamp_eof, valid=parallax_valid,
                 cams=(buf_main, buf_extra), warps=(model_transform_main, model_transform_extra)):
-        nonlocal early, n0, n0_pending, n0_carried
+        nonlocal early
         if send is not None:
           send()
         audio = audio_features()
         if n0_mode and runner is not None:
-          # N0, all in the small model's wait: the encoder outputs of the frame before (done on the Chestnut long ago) go into the
-          # context; then this frame's crops (made on the CPU as the training store makes them) start the encoder on the Chestnut,
-          # whose outputs go into the context in the next frame's wait
-          features = None
-          if n0_pending:
-            n0_pending = False
-            try:
-              features = n0.collect()
-            except Exception:
-              cloudlog.exception("N0 encoder failed")
-              n0 = None
-              params.put_bool("ChestnutActive", False)
-          n0_carried = n0_carry(runner, features)
-          if n0 is not None and valid:
-            try:
-              n0.enqueue(n0_crops.planes(cams, warps))
-              n0_pending = True
-            except Exception:
-              cloudlog.exception("N0 encoder failed")
-              n0 = None
-              params.put_bool("ChestnutActive", False)
+          n0_in_wait(runner, fid, valid, cams, warps)
         if early_mode:
           early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
       model_output = model.run(bufs, transforms, inputs, after)

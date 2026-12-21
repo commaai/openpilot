@@ -16,6 +16,7 @@ from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker, N0WorkerError
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
 BIG_SPACE = ("ctx.grid_mean", "ctx.grid_std", "ctx.mean", "ctx.std", "ctx.proj", "ctx.mass_mean", "ctx.mass_std", "ctx.past_proj", "ctx.past_mean")
@@ -89,7 +90,7 @@ def test_missing_command_is_held_then_neutral(n0_weights):
     drives = modeld.n0_step(runner, model, early, carried)
     action = modeld.parallax_output(runner, model, modeld.n0_fallback(.0123))
     actions.append((drives, action.desiredCurvature, action.desiredAcceleration))
-    previous = None if f >= 2049 else features(rng)   # the encoder gives no outputs from frame 2049 on
+    previous = None if f >= 2049 else (f, *features(rng))   # the encoder gives no outputs from frame 2049 on
   assert actions[49][0], "the head drives before the encoder stops"
   head = actions[49][1:]
   assert actions[50][0] and actions[51][0] and actions[50][1:] == actions[51][1:] == head   # held 2 frames
@@ -107,7 +108,7 @@ def test_carry_matches_finishing_at_frame_end(n0_weights):
     fa = a.begin(f, f * 50_000_000, 9., .002, False, False)
     a.finish_features(*feats[f])
     if f > 3000:
-      modeld.n0_carry(b, feats[f - 1])
+      modeld.n0_carry(b, (f - 1, *feats[f - 1]))
     fb = b.begin(f, f * 50_000_000, 9., .002, False, False)
     assert (fa is None) == (fb is None)
     if fa is not None:
@@ -157,6 +158,56 @@ def test_crops_equal_the_training_warp():
     time.sleep(.01)
   np.testing.assert_array_equal(bg.planes((cam, cam), shifted), Crops(background=False).planes((cam, cam), shifted))
   assert first.shape == (2, 6, 128, 256)
+
+
+def test_outputs_of_another_frame_are_not_added(n0_weights):
+  """encoder outputs for any frame but the one begin() started are held as missing, never mixed in"""
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  rng = np.random.default_rng(4)
+  for f in range(5000, 5003):
+    runner.begin(f, f * 50_000_000, 9., 0., False, False)
+    assert modeld.n0_carry(runner, (f, *features(rng)))
+  runner.begin(5003, 5003 * 50_000_000, 9., 0., False, False)
+  assert not modeld.n0_carry(runner, (5002, *features(rng)))
+  assert runner.context.pending is None and not runner.context.views[-1][5]   # held, marked not real
+
+
+class FakeEncoder:
+  """the child's encoder for the process tests: features = the planes' means per row, after an optional delay"""
+  def __init__(self, path, sha256):
+    self.delay = float(Path(path).name) if Path(path).name.replace('.', '').isdigit() else 0.
+
+  def run(self, planes):
+    time.sleep(self.delay)
+    return np.full((160, 256), planes.mean(), np.float32)
+
+
+def test_worker_round_trip_and_failures():
+  w = N0Worker(Path('0'), '', FakeEncoder)
+  try:
+    for f in (10, 11, 12):
+      w.enqueue(np.full((2, 6, 128, 256), f, np.uint8), f)
+      frame, grid, early = w.collect(timeout=5.)
+      assert frame == f and grid.shape == (32, 256) and early.shape == (128, 256) and grid[0, 0] == f
+    w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 13)
+    with pytest.raises(N0WorkerError):   # a second frame before the first is collected
+      w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 14)
+    w.collect(timeout=5.)
+    w.proc.kill()   # the child dies: the next frame is an error, not a hang
+    w.proc.join(5.)
+    with pytest.raises(N0WorkerError):
+      w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 15)
+      w.collect(timeout=.5)
+  finally:
+    w.close()
+  slow = N0Worker(Path('0.3'), '', FakeEncoder)   # the child takes 0.3 s: late
+  try:
+    slow.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 1)
+    with pytest.raises(N0WorkerError):
+      slow.collect(timeout=.05)
+  finally:
+    slow.close()
+  assert not slow.proc.is_alive()
 
 
 def test_neutral_command_is_finite():
