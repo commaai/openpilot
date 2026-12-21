@@ -494,14 +494,14 @@ class N0State:
         raise ValueError('N0 encoder failed SHA-256 verification')
     jits = load_oob(N0_ENCODER_PATH, True)
     specs, outs = jits['input_specs'], jits['output_specs']
-    if (tuple(specs['new_img'][0]) != (2, 6, 128, 256) or tuple(outs['grid'][0]) != (32, 256) or tuple(outs['early'][0]) != (128, 256)):
+    # one output, the table's row layout: grid [32, 256] then early [128, 256] (one transfer back over the USB)
+    if tuple(specs['new_img'][0]) != (2, 6, 128, 256) or tuple(outs['features'][0]) != (160, 256):
       raise ValueError('Unexpected N0 encoder shapes')
     self.device = specs['new_img'][2]
     self.run_encoder = jits['run']
     self.run_encoder.captured._linear = lower_and_compile(self.run_encoder.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in outs.items()}
-    self.copy_grid = compile_copy(self.outputs['grid'].to('CPU'))
-    self.copy_early = compile_copy(self.outputs['early'].to('CPU'))
+    self.copy_features = compile_copy(self.outputs['features'].to('CPU'))
     self.planes = np.zeros((2, 6, 128, 256), dtype=np.uint8)
     self.input_host = Tensor(self.planes, device='NPY')
     self.input_device = self.input_host.to(self.device)
@@ -522,12 +522,12 @@ class N0State:
     if not self.pending:
       return None
     self.pending = False
-    if (err := Device[cast(str, self.outputs['grid'].device)].error_state.host.view(fmt='q')[0]):
+    if (err := Device[cast(str, self.outputs['features'].device)].error_state.host.view(fmt='q')[0]):
       raise RuntimeError(f"chestnut failed with {err}")
-    grid, early = self.copy_grid().numpy(), self.copy_early().numpy()
-    if not (np.isfinite(grid).all() and np.isfinite(early).all()):
+    features = self.copy_features().numpy()
+    if not np.isfinite(features).all():
       raise RuntimeError("N0 encoder output not finite")
-    return grid, early
+    return features[:32], features[32:]
 
   def warmup(self) -> None:
     self.enqueue(np.zeros(self.planes.shape, dtype=np.uint8))
