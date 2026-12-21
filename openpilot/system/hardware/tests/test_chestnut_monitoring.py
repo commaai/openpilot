@@ -3,6 +3,7 @@ import usb1
 from openpilot.system.hardware.chestnut import monitoring
 
 VID, PID, PRODUCT = 0x3801, 0x0001, "chestnut"
+NO_DEVICE = -4  # LIBUSB_ERROR_NO_DEVICE (usb1 creates its error constants and subclasses at import time)
 
 
 class Bus:
@@ -31,7 +32,7 @@ def run(monkeypatch, bus, seconds):
 
     def controlRead(self, request_type, request, value, index, length, timeout=0):
       if self.closed or bus.devnum != self.devnum:
-        raise usb1.USBErrorNoDevice()
+        raise usb1.USBError(NO_DEVICE)
       return bytes([0x10, 0x30, 0xd0, 0x07, 0]) if request == 0xC0 else bytes([0x78])
 
     def close(self):
@@ -66,7 +67,7 @@ def run(monkeypatch, bus, seconds):
       for devnum in list(self.known):
         if devnum != bus.devnum:
           self.known.discard(devnum)
-          raise usb1.USBErrorNoDevice()
+          raise usb1.USBError(NO_DEVICE)
         return Handle(devnum)
       return None
 
