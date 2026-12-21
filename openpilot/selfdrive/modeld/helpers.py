@@ -19,6 +19,13 @@ def load_oob(path, chestnut=False):
     from tinygrad_repo.examples.openpilot.helpers import load_pickle
     return load_pickle(path, out_of_band=True)
 
+def forbid_compile() -> None:
+  # tinygrad's ASSERT_COMPILE misses compiles that hit its disk cache
+  from tinygrad.renderer import Compiler
+  def compile_cached(self, src: str) -> bytes:
+    raise RuntimeError(f"{type(self).__name__} called at runtime:\n{src}")
+  setattr(Compiler, 'compile_cached', compile_cached)  # noqa: B010
+
 def chestnut_present() -> bool:
   for d in USB_DEVICES_PATH.glob("*"):
     try:
