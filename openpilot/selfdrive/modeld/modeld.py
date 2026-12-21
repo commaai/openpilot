@@ -665,6 +665,9 @@ def main(demo=False):
   # N0 (own vision): the head drives from our encoder on the Chestnut, the small model runs on the comma's GPU for everything else,
   # and neither Big's nor the small model's action is ever the command (without the encoder: the neutral command and a takeover alert)
   n0_mode = n0_selected(params)
+  # before ChestnutActive: selfdrived raises no Big model alert under N0, and the model settings show the lane centering assist as
+  # unavailable (it reads another model's lane lines)
+  params.put_bool("ParallaxOwnVision", n0_mode)
   n0 = None
   head_n0 = n0_runner() if n0_mode else None
   n0_carried = False   # the frame before this one had its encoder outputs added
@@ -722,8 +725,6 @@ def main(demo=False):
   else:
     params.remove("ParallaxModelName")
     params.remove("ParallaxPlanViews")
-  # the model settings show the lane centering assist as unavailable under N0 (it reads another model's lane lines)
-  params.put_bool("ParallaxOwnVision", n0_mode)
   # under N0 modeld never opens the Chestnut (its encoder process does): no GPU state to send from here
   chestnut_state = ChestnutGpuState(pm, False if n0_mode else model.chestnut) if CHESTNUT else None
   n0_restart = {'count': 0, 'worker': None}   # one restart of a failed encoder process, made beside the frames

@@ -422,14 +422,11 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: NormalPermanentAlert("Big Model Failed ", "Restart the car to retry,\nsmall model is still available", duration=20.),
   },
 
-  # an own-vision head (N0) has no command: modeld sends the neutral one (measured curvature, no accel), never another model's
+  # an own-vision head (N0) has no command: modeld sends the neutral one (measured curvature, no accel), never another model's,
+  # and openpilot disengages ("TAKE CONTROL IMMEDIATELY")
   EventName.ownVisionUnavailable: {
-    ET.NO_ENTRY: NoEntryAlert("Own-Vision Model Unavailable"),
-    ET.WARNING: Alert(
-      "TAKE CONTROL",
-      "Own-Vision Model Unavailable",
-      AlertStatus.userPrompt, AlertSize.mid,
-      Priority.MID, VisualAlert.steerRequired, AudibleAlert.promptRepeat, .2),
+    ET.NO_ENTRY: NoEntryAlert("Own Vision Model Unavailable"),
+    ET.SOFT_DISABLE: soft_disable_alert("Own Vision Model Unavailable"),
   },
 
   EventName.lateralManeuver: {
