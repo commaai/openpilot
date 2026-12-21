@@ -1,7 +1,6 @@
 """The V4 head on the portable fixtures of test_head.py. Expected values come from the packaged V4 weights' PyTorch network (the plan and
 lane-line columns of the motion tokens set to zero, as in training); they are stored with the weights in parallax_v4.json, so a new
 weights file brings its own."""
-import functools
 import json
 import unittest
 from unittest.mock import patch
@@ -22,8 +21,6 @@ SIDE_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("side_reference")
 AUDIO_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("audio_reference")
 # the same network with seed-9 past grids, every past frame present, no side view or audio (weights with rich memory; pack_ref_v405.py)
 PAST_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("past_reference")
-# the measured speed the references give a composed plan placed with it (weights with plan_hyp.use_v; pack_ref_v405.py REF_SPEED)
-REF_SPEED = 10.
 
 
 def past_input(n, seed=9):
@@ -56,8 +53,6 @@ class TestV4Head(unittest.TestCase):
   def setUpClass(cls):
     cls.model = V4Head()
     cls.model.use_pickers = False   # the references are the trainer's pick (the most probable slot of each axis, every frame)
-    if cls.model.comp_speed:   # its plan is placed with the measured speed: every call here gives the references' speed
-      cls.model.predict = functools.partial(cls.model.predict, speed=REF_SPEED)
 
   def test_forecast(self):
     for case, expected in enumerate(REFERENCE):
