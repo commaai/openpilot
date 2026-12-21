@@ -343,6 +343,10 @@ class SelfdriveD:
     for event in self.model_requests.update(self.sm['modelV2'].modelRequests, self.sm.updated['modelV2'], CS, self.model_requests_enabled):
       self.events.add(event)
 
+    # an own-vision head (N0) without a command: modeld sends the neutral command and the driver takes control
+    if self.sm['modelV2'].parallaxFallback:
+      self.events.add(EventName.ownVisionUnavailable)
+
     for i, pandaState in enumerate(self.sm['pandaStates']):
       # All pandas must match the list of safetyConfigs, and if outside this list, must be silent or noOutput
       if i < len(self.CP.safetyConfigs):

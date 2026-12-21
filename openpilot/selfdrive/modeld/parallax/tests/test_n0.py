@@ -1,0 +1,110 @@
+"""The N0 head's car side (context/n0.py, modeld's N0 path): its vision inputs are training's mnx maths on our encoder's outputs (no
+Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
+modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
+projections and the Big-space context tables removed."""
+import numpy as np
+import pytest
+
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld import modeld
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
+from openpilot.selfdrive.modeld.parallax.heads import v4
+from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+
+BIG_SPACE = ("ctx.grid_mean", "ctx.grid_std", "ctx.mean", "ctx.std", "ctx.proj", "ctx.mass_mean", "ctx.mass_std", "ctx.past_proj", "ctx.past_mean")
+
+
+@pytest.fixture
+def n0_weights(monkeypatch):
+  w = dict(v4.weights())
+  if not n0_module.is_n0(w):
+    w = {k: v for k, v in w.items() if k not in BIG_SPACE}
+    rng = np.random.default_rng(0)
+    for name, (o, i) in (("mnx_grid", (512, 256)), ("mnx_sum", (64, 512)), ("mnx_cell", (24, 256))):
+      w[name + ".weight"] = rng.normal(0., 1. / i**.5, (1, o, i)).astype(np.float32)
+      w[name + ".bias"] = rng.normal(0., .1, (1, o)).astype(np.float32)
+  monkeypatch.setattr(v4, "weights", lambda: w)
+  monkeypatch.setattr(n0_module.v4_module, "weights", lambda: w)
+  return w
+
+
+def features(rng):
+  return rng.normal(0., 1., (32, 256)).astype(np.float32), rng.normal(0., 1., (128, 256)).astype(np.float32)
+
+
+def run(runner, frames, rng, skip=()):
+  """begin / finish_features over frames; returns the stored features by frame and the last forecast"""
+  stored, forecast = {}, None
+  for f in frames:
+    if f in skip:
+      continue
+    out = runner.begin(f, f * 50_000_000, 12., .001, False, False)
+    stored[f] = features(rng)
+    runner.finish_features(*stored[f])
+    forecast = out if out is not None else forecast
+  return stored, forecast
+
+
+def test_vision_inputs_are_training_maths(n0_weights):
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  stored, forecast = run(runner, range(1000, 1300), np.random.default_rng(1), skip={1200})
+  assert forecast is not None and np.isfinite(forecast.as_action()["desiredCurvature"])
+  ctx = runner.context
+  x, valid, lamps, summary, grid, older, available, cells, mask = ctx._inputs()
+  src = int(ctx.source_frame)
+  g0 = stored[src][0] @ ctx.grid_w.T + ctx.grid_b
+  np.testing.assert_allclose(grid[0], g0, atol=1e-5)   # the source frame: float32
+  np.testing.assert_allclose(summary[0], g0.mean(0) @ ctx.sum_w.T + ctx.sum_b, atol=1e-5)
+  grids, ok = ctx.past_inputs
+  for k in range(1, ctx.past_count + 1):
+    frame = src - 4 * ctx.past_stride * k
+    if frame in stored:   # history: the binary16 grid, projected
+      ref = stored[frame][0].astype(np.float16).astype(np.float32) @ ctx.grid_w.T + ctx.grid_b
+      assert ok[k - 1]
+      np.testing.assert_allclose(grids[k - 1], ref, atol=1e-5)
+    else:   # the skipped frame has no grid: masked
+      assert not ok[k - 1] and not grids[k - 1].any()
+  # cells: columns 24-30 come from Big's grid in V4 (occupancy mass, depth): 0 here; 0-23 are mnx_cell of the slot frames
+  assert not cells[0, ..., 24:31].any()
+  assert cells[0, mask[0], :, :24].any()
+
+
+def test_missing_command_is_held_then_neutral(n0_weights):
+  runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
+  rng = np.random.default_rng(2)
+  car = log.CarState.new_message(vEgo=12.)
+  model = log.ModelDataV2.new_message()
+  actions = []
+  for f in range(2000, 2060):
+    early = modeld.parallax_begin(runner, f, f * 50_000_000, car, .001, True)
+    lost = f >= 2050   # the encoder stops giving outputs from frame 2050 on
+    drives = modeld.parallax_step(runner, model, None if lost else features(rng), car, .001, True, None, early,
+                                  finish=lambda feats: runner.finish_features(*feats))
+    action = modeld.parallax_output(runner, model, modeld.n0_fallback(.0123))
+    actions.append((drives, action.desiredCurvature, action.desiredAcceleration))
+  assert actions[49][0], "the head drives before the encoder stops"
+  head = actions[49][1:]
+  assert actions[50][0] and actions[51][0] and actions[50][1:] == actions[51][1:] == head   # held 2 frames
+  for drives, curvature, accel in actions[52:]:   # then neutral: the measured curvature, no accel
+    assert not drives and curvature == pytest.approx(.0123) and accel == 0.
+
+
+def test_plan_fields_are_the_heads_plan():
+  t = np.array([.25, .5, 1., 1.5, 2., 3., 4., 6., 8., 10.])
+  plan = np.column_stack((t, 10. * t, .05 * t**2, np.full(len(t), 10.), np.zeros(len(t)), 2. * t))
+  model = log.ModelDataV2.new_message()
+  modeld.n0_plan_fields(model, plan, 10.)
+  assert list(model.position.t) == pytest.approx(ModelConstants.T_IDXS)
+  np.testing.assert_allclose(model.velocity.x, 10., atol=1e-6)
+  assert model.position.x[0] == 0. and model.position.x[-1] == pytest.approx(100., abs=1e-3)
+  np.testing.assert_allclose(np.degrees(model.orientationRate.z), 2., atol=1e-3)   # heading 2 deg/s right
+  # no plan (the neutral command): straight ahead at the measured speed, no yaw for curve_speed
+  modeld.n0_plan_fields(model, None, 7.)
+  np.testing.assert_allclose(model.velocity.x, 7., atol=1e-6)
+  assert not np.any(model.orientationRate.z) and not np.any(model.position.y)
+
+
+def test_neutral_command_is_finite():
+  a = modeld.n0_fallback(float('nan'))
+  assert a.desiredCurvature == 0. and a.desiredAcceleration == 0. and not a.shouldStop
