@@ -2,6 +2,8 @@
 Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
 modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
 projections and the Big-space context tables removed."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -73,7 +75,7 @@ def test_vision_inputs_are_training_maths(n0_weights):
 def test_missing_command_is_held_then_neutral(n0_weights):
   runner = ParallaxRunner(context=n0_module.N0Context(max_bridge=2), heads=v4.V4Head())
   rng = np.random.default_rng(2)
-  car = log.CarState.new_message(vEgo=12.)
+  car = SimpleNamespace(vEgo=12., leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False)
   model = log.ModelDataV2.new_message()
   actions = []
   for f in range(2000, 2060):
