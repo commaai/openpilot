@@ -89,8 +89,10 @@ def toggle_checks():
     layout._update_state()
     assert not layout._model_name.is_visible
 
-    # onroad: the selector is greyed out and ignores a tap (modeld read it at its start)
+    # onroad: the selector is greyed out and ignores a tap (modeld read it at its start). The name as modeld writes it: show_event
+    # read the params, which have no name without modeld
     ui_state.started = True
+    ui_state.parallax_model_name = v4.NAME
     layout._update_state()
     assert layout._model_name.is_visible and layout._model_name.value == v4.NAME
     assert not model_row.enabled
