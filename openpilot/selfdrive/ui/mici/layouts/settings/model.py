@@ -1,15 +1,12 @@
 import functools
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.modeld.parallax.heads import head as current_head, v4 as v4_head
+from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_head
 from openpilot.selfdrive.modeld.parallax.heads.card import load as load_card
 from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, head_views, next_view
-from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.mici.layouts.model_card import show_card
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import description_cards
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PLAN_VIEW_NAMES = {
@@ -17,40 +14,24 @@ PLAN_VIEW_NAMES = {
   PlanView.DISTANCE: "metre path",
 }
 NOT_AVAILABLE = "not in this model"
-# the heads the V4 switch selects between: (ParallaxV4 value, head module with NAME and DESCRIPTION)
-SWITCH_HEADS = ((False, current_head), (True, v4_head))
+# the driving models of the model selector, by the value of ParallaxOwnVisionSteer (False, True)
+OWN_VISION = "own vision"
+DRIVING_MODELS = (v4_head.NAME, OWN_VISION)
 
 
 @functools.cache
-def selected_views(v4: bool) -> set[PlanView]:
-  """The plan views of the head the V4 switch selects, from its weights, so they are known before that head has driven"""
+def selected_views() -> set[PlanView]:
+  """The plan views of the V4 head, from its weights, so they are known before it has driven"""
   try:
-    return head_views(v4_head.V4Head() if v4 else current_head.Head())
+    return head_views(v4_head.V4Head())
   except Exception:
-    cloudlog.exception("Parallax: cannot read the plan views of the selected head")
+    cloudlog.exception("Parallax: cannot read the plan views of the V4 head")
     return set()
 
 
 def driving_model() -> str | None:
   """The head modeld drives with. Only onroad: modeld writes ParallaxModelName at its start and does not run offroad"""
   return ui_state.parallax_model_name if ui_state.started else None
-
-
-def model_status(v4: bool, name: str) -> str:
-  """'driving now' and / or 'next drive' for a model of the V4 switch"""
-  labels = (("driving now", driving_model() == name), ("next drive", v4 == ui_state.params.get_bool("ParallaxV4")))
-  return ", ".join(label for label, on in labels if on)
-
-
-class ModelsDialog(NavScroller):
-  """What a long press on the V4 row opens: each model the switch selects, its status and its description"""
-  def __init__(self):
-    super().__init__()
-    cards = [GreyBigButton("models", "scroll for details", gui_app.texture("icons_mici/setup/green_info.png", 64, 64))]
-    for v4, module in SWITCH_HEADS:
-      cards.append(GreyBigButton(module.NAME, model_status(v4, module.NAME)))
-      cards += description_cards(module.DESCRIPTION)
-    self._scroller.add_widgets(cards)
 
 
 class PlanViewToggle(BigMultiToggle):
@@ -62,17 +43,17 @@ class PlanViewToggle(BigMultiToggle):
                                  "10 s path: where it plans to be in the next 10 s.\n" +
                                  "Metre path: the road ahead by distance, also shown when stopped.\n" +
                                  "Both need a model that has them.")
-    self.set_enabled(lambda: len(selected_views(ui_state.parallax_v4)) > 1)
+    self.set_enabled(lambda: len(selected_views()) > 1)
 
   def _update_state(self):
     super()._update_state()
     view = ui_state.parallax_plan_view
-    value = PLAN_VIEW_NAMES[view] if view in selected_views(ui_state.parallax_v4) else NOT_AVAILABLE
+    value = PLAN_VIEW_NAMES[view] if view in selected_views() else NOT_AVAILABLE
     if value != self.value:
       self.set_value(value)
 
   def _handle_mouse_release(self, mouse_pos):
-    view = next_view(ui_state.parallax_plan_view, selected_views(ui_state.parallax_v4))
+    view = next_view(ui_state.parallax_plan_view, selected_views())
     BigButton._handle_mouse_release(self, mouse_pos)
     ui_state.params.put("ParallaxPlanView", int(view))
     # the road view picks it up at its next model frame
@@ -89,18 +70,23 @@ class PlanViewToggle(BigMultiToggle):
       self._draw_pill(x, btn_y + 35 * i, False)
 
 
-class V4Toggle(BigParamControl):
-  """Param ParallaxV4, read by modeld at start. Like the stock toggles that need a restart: a change requests an onroad cycle,
-  and the row is greyed out while engaged. A long press shows the models it selects between."""
+class ModelSelector(BigMultiToggle):
+  """Param ParallaxOwnVisionSteer, read by modeld at start: the model that drives from the next drive. Offroad only."""
   def __init__(self):
-    super().__init__("V4 model", "ParallaxV4", toggle_callback=restart_needed_callback)
-    self.set_enabled(lambda: not ui_state.engaged)
-    self.set_long_press_callback(lambda: gui_app.push_widget(ModelsDialog()))
+    super().__init__("driving model", list(DRIVING_MODELS),
+                     description=f"The model that drives from the next drive. {v4_head.NAME}: the normal model.\n" +
+                                 "Own vision: experimental. Our own camera model steers and drives gas and brake.\n" +
+                                 "Its gas and brake are unreliable. Not validated.\n" +
+                                 "Change it offroad.")
+    self.set_enabled(lambda: not ui_state.started)
+    self.refresh()
+
+  def refresh(self):
+    self.set_value(DRIVING_MODELS[int(ui_state.params.get_bool("ParallaxOwnVisionSteer"))])
 
   def _handle_mouse_release(self, mouse_pos):
     super()._handle_mouse_release(mouse_pos)
-    # the path row follows the selected head at once
-    ui_state.parallax_v4 = self._checked
+    ui_state.params.put_bool("ParallaxOwnVisionSteer", self.value == OWN_VISION)
 
 
 class SceneToggle(BigToggle):
@@ -141,15 +127,7 @@ class ModelLayoutMici(NavScroller):
                                               "Unavailable while an own-vision model drives (the lane lines come from another model).")
     # an own-vision head (N0) drives without it: the row shows that and cannot be changed while that head drives
     self._lane_assist.set_enabled(lambda: not (ui_state.started and ui_state.parallax_own_vision))
-    self._v4 = V4Toggle()
-    # the own-vision head (N0A) drives, steering and gas / brake; modeld reads it when it starts, so offroad only
-    self._own_vision = BigToggle("own vision model", "experimental",
-                                 initial_state=ui_state.params.get_bool("ParallaxOwnVisionSteer"),
-                                 toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxOwnVisionSteer", checked),
-                                 description="Experimental: our own camera model steers and drives gas and brake.\n" +
-                                             "Gas and brake are unreliable. Not validated. Off: the normal model drives.\n" +
-                                             "Change it offroad; it applies from the next drive.")
-    self._own_vision.set_enabled(lambda: not ui_state.started)
+    self._model = ModelSelector()
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
     self._whats_new = BigButton("what's new", card["name"] if card is not None else "")
@@ -164,8 +142,7 @@ class ModelLayoutMici(NavScroller):
       self._blinker_alerts,
       self._scene,
       self._lane_assist,
-      self._v4,
-      self._own_vision,
+      self._model,
       self._whats_new,
       self._model_name,
     ])
@@ -192,5 +169,4 @@ class ModelLayoutMici(NavScroller):
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
     self._scene.refresh()
     self._lane_assist.set_checked(ui_state.params.get("ParallaxLaneAssist", return_default=True))
-    self._v4.refresh()
-    self._own_vision.set_checked(ui_state.params.get_bool("ParallaxOwnVisionSteer"))
+    self._model.refresh()

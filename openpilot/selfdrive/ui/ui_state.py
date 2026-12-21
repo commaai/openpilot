@@ -104,7 +104,6 @@ class UIState:
     self.chestnut_alert: bool = False
     self.parallax_model_name: str | None = None  # the Parallax head modeld drives with, written by modeld at start
     self.parallax_own_vision: bool = False  # that head drives on our own vision encoder (N0), written by modeld at start
-    self.parallax_v4: bool = False  # the head the V4 switch selects for the next drive (settings)
     self.parallax_plan_view: PlanView = PlanView.TIME  # the plan view the driver picked in the settings
     self.parallax_scene: bool = True  # lane lines, road edges and leads from the Parallax head where it has them (settings)
     self.usb_connected: bool = False
@@ -275,7 +274,6 @@ class UIState:
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.parallax_model_name = self.params.get("ParallaxModelName")
     self.parallax_own_vision = self.params.get_bool("ParallaxOwnVision")
-    self.parallax_v4 = self.params.get_bool("ParallaxV4")
     plan_view = self.params.get("ParallaxPlanView", return_default=True)
     self.parallax_plan_view = PlanView(plan_view) if plan_view in list(PlanView) else PlanView.TIME
     self.parallax_scene = self.params.get("ParallaxScene", return_default=True)
