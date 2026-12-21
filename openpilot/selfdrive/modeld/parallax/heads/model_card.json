@@ -1,13 +1,12 @@
 {
-  "name": "V4.3.0-alpha-b",
-  "id": "29c3b0385e6e",
+  "name": "V4.2.2",
+  "id": "a2d28a0e936c",
   "date": "2026-12-20",
-  "summary": "ALPHA b, not validated: multi-hypothesis plans; steering from the top plan.",
+  "summary": "V4.2.1's personal stage retrained with tonight's long highway drive's takeovers.",
   "sections": [
     {
       "title": "watch for",
       "items": [
-        "Plan switching between options",
         "Highway lane wander",
         "Still does not stop for walkers"
       ]

@@ -113,8 +113,6 @@ class ParallaxRunner:
 
   def reset(self):
     self.context.reset()
-    if hasattr(self.heads, 'reset'):   # heads with state across frames (the composed plan's pickers)
-      self.heads.reset()
     self.last_action = None
     self.last_plan = None
     self.last_distance_plan = None
@@ -188,8 +186,6 @@ class ParallaxRunner:
       kw['audio'] = audio
     if getattr(self.heads, 'past', 0) and getattr(self.context, 'past_inputs', None) is not None:
       kw['past'] = self.context.past_inputs   # rich memory: the past grids and their validity
-    if getattr(self.heads, 'comp_speed', False):
-      kw['speed'] = speed   # the composed plan is placed with the measured speed (output side only)
     if getattr(self.heads, 'lamp_hist', 0) and getattr(self.context, 'lamp_inputs', None) is not None:
       kw['lamp_history'] = self.context.lamp_inputs   # the blinker history columns
     if getattr(self.heads, 'side', None) is not None:

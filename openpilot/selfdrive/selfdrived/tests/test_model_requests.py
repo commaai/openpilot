@@ -39,8 +39,9 @@ def first_cycle(events_per_cycle, event):
 
 
 def test_alerts_defined():
+  # blinker requests show while openpilot is engaged; the reverse request also while it is not, as the car is never engaged in reverse
   for request in REQUESTS:
-    assert ET.WARNING in EVENTS[request.event]
+    assert (ET.WARNING if request.blinker else ET.PERMANENT) in EVENTS[request.event]
 
 
 def test_score():

@@ -11,7 +11,6 @@ from ..context.runtime import SOURCE_LAG
 from ..context.v4 import V4Context
 from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
-from ..heads.plancomp import ClusterPicker, Picker
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
 from .test_head import fixture
 
@@ -53,14 +52,6 @@ class TestV4Head(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
     cls.model = V4Head()
-    cls.model.use_pickers = False   # the references are the trainer's pick (the most probable slot of each axis, every frame)
-
-  def test_pick_rules(self):
-    if self.model.comp is None:
-      self.skipTest("the package has no composed plan")
-    lat, lon = V4Head().pickers   # a new head: the car's pickers (this test class turns them off for the references)
-    self.assertIsInstance(lat, Picker)          # lateral: the held most probable slot
-    self.assertIsInstance(lon, ClusterPicker)   # longitudinal: the mean of the held cluster
 
   def test_forecast(self):
     for case, expected in enumerate(REFERENCE):

@@ -31,8 +31,7 @@ def package_settings(weights):
   out = {k: np.asarray(getattr(indexes, k)).tolist() for k in INDEX_KEYS}
   past = 'ctx.past_count' in weights
   out.update(car_grid_age=int(indexes.SOURCE_LAG),
-             # a composed multi-hypothesis plan (plan_hyp.*) is the package's plan
-             heads=sorted(['action'] + [name for name, key in HEADS if key in weights or (name == 'plan' and 'plan_hyp.grid' in weights)]),
+             heads=sorted(['action'] + [name for name, key in HEADS if key in weights]),
              past_count=int(weights['ctx.past_count'][0]) if past else 0,
              past_stride=int(weights['ctx.past_stride'][0]) if past else 0,
              lamp_width=int(weights['signal.embed.weight'].shape[2]) - 5 if 'ctx.lamp_hist' in weights else 0,

@@ -634,8 +634,9 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
   },
 
+  # the driver shifts to reverse with openpilot off: show it also when openpilot is not engaged
   EventName.modelRequestReverse: {
-    ET.WARNING: Alert(
+    ET.PERMANENT: Alert(
       "Reverse Requested",
       "",
       AlertStatus.normal, AlertSize.small,
