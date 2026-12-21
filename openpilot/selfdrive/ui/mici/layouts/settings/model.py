@@ -132,6 +132,12 @@ class ModelLayoutMici(NavScroller):
                                      description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
                                                  "Only models that can ask show it.")
     self._scene = SceneToggle()
+    # read by modeld about once a second, so it also changes while driving
+    self._lane_assist = BigToggle("lane centering", "highway assist",
+                                  initial_state=ui_state.params.get("ParallaxLaneAssist", return_default=True),
+                                  toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxLaneAssist", checked, block=True),
+                                  description="A small, bounded push toward the lane center on the highway, from the lane lines.\n" +
+                                              "Off: the driving model steers alone.")
     self._v4 = V4Toggle()
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
@@ -146,6 +152,7 @@ class ModelLayoutMici(NavScroller):
       self._plan_view,
       self._blinker_alerts,
       self._scene,
+      self._lane_assist,
       self._v4,
       self._whats_new,
       self._model_name,
@@ -168,4 +175,5 @@ class ModelLayoutMici(NavScroller):
     ui_state.update_params()
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
     self._scene.refresh()
+    self._lane_assist.set_checked(ui_state.params.get("ParallaxLaneAssist", return_default=True))
     self._v4.refresh()

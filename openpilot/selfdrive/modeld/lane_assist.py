@@ -3,12 +3,16 @@
 The head steers from its own curvature. On the highway it can drift slowly off the lane center in both directions.
 This adds a small curvature correction toward the lane center. It is bounded, it fades in and out, and it is on only at
 highway speed with sane lane lines and no blinker. Signs: y + = right, curvature + = right (same as desiredCurvature).
+The driver turns it on and off with the param ParallaxLaneAssist (on by default), also while driving: off fades it out like any
+other gate, then the head's command goes out unchanged.
 """
 import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 
 ENABLED = True
+PARAM = "ParallaxLaneAssist"
+READ_PERIOD_S = 1.0                   # s: the switch param is read at most this often
 
 MIN_SPEED, FULL_SPEED = 20., 22.      # m/s: off below MIN_SPEED, full weight above FULL_SPEED
 MIN_PROB, FULL_PROB = 0.5, 0.7        # probability of the better ego line: off below MIN_PROB, full weight above FULL_PROB
@@ -31,6 +35,20 @@ def lane_error(v_ego, x, left_y, right_y):
   c0, c1, _ = np.polynomial.polynomial.polyfit(x[near], center, 2)
   width = float(np.median(right_y[near] - left_y[near]))
   return float(c0 + c1 * v_ego * LOOK_AHEAD_T), float(c0), width
+
+
+class Switch:
+  """The driver's on / off switch: the param PARAM, read at most once per READ_PERIOD_S (not every frame)."""
+  def __init__(self, params):
+    self.params = params
+    self.on = True
+    self.read_t = -np.inf
+
+  def update(self, t):
+    if t - self.read_t >= READ_PERIOD_S:
+      self.read_t = t
+      self.on = bool(self.params.get(PARAM, return_default=True))
+    return self.on
 
 
 class LaneAssist:

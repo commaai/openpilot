@@ -1228,6 +1228,8 @@ struct ModelDataV2 {
     desiredAcceleration @1 :Float32;
     shouldStop @2 :Bool;
     actionAcceleration @3 :Float32;  # the model's action accel, not smoothed, before using the plan
+    headCurvature @4 :Float32;  # the Parallax head's own curvature, before the lane centering assist
+    laneAssistOn @5 :Bool;  # the lane centering assist switch (param ParallaxLaneAssist) for this frame
   }
 
   deprecated :group {
