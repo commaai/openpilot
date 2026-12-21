@@ -58,6 +58,8 @@ class PlanCompNP:
     self.w = {k: g(k) for k in w}
     self.k_lat, self.k_long = len(self.w['lat_anchor']), len(self.w['long_anchor'])
     self.n_grid = len(self.w['grid'])
+    # use_v: the fit places its plan with the MEASURED speed (output side only); without it with its own estimate v0
+    self.use_v = bool(self.w['use_v']) if 'use_v' in self.w else False
 
   def slots(self, latent):
     w = self.w
@@ -87,13 +89,20 @@ class PlanCompNP:
     dist = np.stack([np.interp(DIST, sg, yg), np.rad2deg(np.interp(DIST, sg, hg)), np.log1p(np.maximum(reach, 0.))], -1)
     return np.stack([x, y, speed, accel, hd], -1), dist
 
-  def forward(self, latent, direct, pick_lat=None, pick_long=None):
-    """latent [width], direct [6] (the head's direct outputs: only k2, column 2, is used) -> dict: the composed time path [10, 5], distance
-    part [10, 3], the action [6] (accel, yaw deg/s, k2, side 2 s, speed change 2 s, heading 2 s), v0, both probability vectors and picks"""
+  def forward(self, latent, direct, pick_lat=None, pick_long=None, speed=None):
+    """latent [width], direct [6] (the head's direct outputs: only k2, column 2, is used), speed: the measured speed (m/s; required when
+    use_v, else not read) -> dict: the composed time path [10, 5], distance part [10, 3], the action [6] (accel, yaw deg/s, k2, side 2 s,
+    speed change 2 s, heading 2 s), v0, both probability vectors and picks"""
     lat, lon, pl, pg, v0 = self.slots(np.asarray(latent, np.float32))
     il = pick_lat(pl) if pick_lat is not None else int(pl.argmax())
     ig = pick_long(pg) if pick_long is not None else int(pg.argmax())
-    time, dist = self.compose(lat[il], lon[ig], v0)
+    if self.use_v:
+      if speed is None or not np.isfinite(speed):
+        raise ValueError('the composed plan needs the measured speed')
+      v = max(float(speed), 0.)
+    else:
+      v = v0
+    time, dist = self.compose(lat[il], lon[ig], v)
     yaw = float(time[:4, 4]@self.w['yaw_w'])   # the heading rate at 0.25 s from the headings at 0.25 / 0.5 / 1 / 1.5 s
-    action = np.array([time[0, 3], yaw, direct[2], time[4, 1], time[4, 2]-v0, time[4, 4]], np.float32)
+    action = np.array([time[0, 3], yaw, direct[2], time[4, 1], time[4, 2]-v, time[4, 4]], np.float32)
     return dict(time=time, dist=dist, action=action, v0=v0, p_lat=pl, p_long=pg, pick_lat=il, pick_long=ig)

@@ -44,6 +44,17 @@ class TestPlanComp(unittest.TestCase):
     self.assertAlmostEqual(time[1, 4], 0., places=4)   # it starts to turn after 10 m: the heading at 0.5 s (7.5 m) is still 0
     np.testing.assert_allclose(time[2, 4], 7.5, atol=1e-3)   # the heading at 1 s (15 m): a quarter of the 30 deg from 10 m to 30 m
 
+  def test_measured_speed(self):
+    w = synthetic()
+    w["use_v"] = np.array(1., np.float32)   # the fit places its plan with the measured speed; its own v0 (15 m/s) is not used
+    head = PlanCompNP(w)
+    out = head.forward(np.zeros(8, np.float32), np.zeros(6, np.float32), speed=22.)
+    np.testing.assert_allclose(out["time"][:, 0], 22. * TT, rtol=1e-4)
+    np.testing.assert_allclose(out["time"][:, 2], 22., atol=1e-4)
+    self.assertAlmostEqual(float(out["action"][4]), 0., places=4)   # speed change at 2 s: relative to the measured speed
+    with self.assertRaises(ValueError):
+      head.forward(np.zeros(8, np.float32), np.zeros(6, np.float32))
+
   def test_stopped(self):
     w = synthetic()
     w["speed_now.bias"] = np.array([-20.], np.float32)   # v0 about 0

@@ -188,6 +188,8 @@ class ParallaxRunner:
       kw['audio'] = audio
     if getattr(self.heads, 'past', 0) and getattr(self.context, 'past_inputs', None) is not None:
       kw['past'] = self.context.past_inputs   # rich memory: the past grids and their validity
+    if getattr(self.heads, 'comp_speed', False):
+      kw['speed'] = speed   # the composed plan is placed with the measured speed (output side only)
     if getattr(self.heads, 'lamp_hist', 0) and getattr(self.context, 'lamp_inputs', None) is not None:
       kw['lamp_history'] = self.context.lamp_inputs   # the blinker history columns
     if getattr(self.heads, 'side', None) is not None:

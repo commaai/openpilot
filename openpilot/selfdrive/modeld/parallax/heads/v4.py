@@ -156,6 +156,11 @@ class V4Head(Head):
   def has_distance_plan(self):
     return self.comp is not None or super().has_distance_plan
 
+  @property
+  def comp_speed(self):
+    """True when the composed plan is placed with the measured speed: predict() then needs speed= (output side only)"""
+    return self.comp is not None and self.comp.use_v
+
   def reset(self):
     """a new stream (the runner's reset): the pickers start again"""
     self.pickers = (Picker(), Picker())
@@ -203,7 +208,7 @@ class V4Head(Head):
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-           lamp_history=None):
+           lamp_history=None, speed=None):
     fc = self._fc
     if self.lamp_hist:   # the blinker history columns at each lamp index; none = "no lamp seen yet", as in training
       extra = np.tile(LAMP_NEVER, self.lamp_hist // len(LAMP_NEVER)) if lamp_history is None else lamp_history
@@ -286,7 +291,8 @@ class V4Head(Head):
       self.scene_raw = tuple(fc(f"{name}.3", _silu(fc(f"{name}.1", self._norm(f"{name}.0", features, unit))))[:, 0].mean(axis=0)
                              for name in ("lane_head", "lead_head"))
     if self.comp is not None:   # the composed plan of the picked pair; predict() returns its action (k2 stays the direct output)
-      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *(self.pickers if self.use_pickers else (None, None)))
+      self.comp_out = self.comp.forward(features[0, 0], out[0, 0] * self.scale, *(self.pickers if self.use_pickers else (None, None)),
+                                        speed=speed)
     return out[:, 0]
 
   def scene(self, speed):
@@ -311,9 +317,10 @@ class V4Head(Head):
     return {k: v.astype(np.float32) for k, v in out.items()}
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-              lamp_history=None):
+              lamp_history=None, speed=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
-    that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view."""
+    that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view. speed: the
+    measured speed, read only to place a composed plan that needs it (comp_speed)."""
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
@@ -346,7 +353,7 @@ class V4Head(Head):
         raise ValueError("Invalid Parallax V4 lamp history")
     with np.errstate(over="ignore"):   # for _silu
       direct = self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                         lamp_history=lamp_history).mean(axis=0) * self.scale
+                         lamp_history=lamp_history, speed=speed).mean(axis=0) * self.scale
     if self.comp_out is not None:
       if not np.isfinite(self.comp_out["action"]).all():
         raise ValueError("Nonfinite Parallax V4 composed action")
