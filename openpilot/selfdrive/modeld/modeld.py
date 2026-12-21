@@ -406,6 +406,7 @@ def parallax_output(runner, model_v2, fallback):
 # N0: the V4 head on our own vision encoder (EfficientNet-B0 on Big's warped crops) on the Chestnut. Big's network never runs; the
 # stock small model runs on the comma's GPU for the pose (calibration, localizer), the UI's lane lines, the leads of the FCW alerts and
 # the driver monitoring's disengage predictions, never for the command
+N0_RESTART_CORES = {0, 1, 2, 3}   # the little cores: where the thread that starts a new N0 encoder process runs
 N0_ENCODER_PATH = Path(__file__).parent / 'parallax' / 'vision' / 'n0_encoder_tinygrad.pkl'
 
 
@@ -666,7 +667,6 @@ def main(demo=False):
   n0_mode = n0_selected(params)
   n0 = None
   head_n0 = n0_runner() if n0_mode else None
-  n0_pending = False   # the encoder runs on a frame whose outputs go into the context in the next frame's wait
   n0_carried = False   # the frame before this one had its encoder outputs added
   n0_crops = N0Crops() if n0_mode else None   # the encoder's input: both cameras' crops, made on the CPU
   if CHESTNUT:
@@ -729,14 +729,19 @@ def main(demo=False):
   n0_restart = {'count': 0, 'worker': None}   # one restart of a failed encoder process, made beside the frames
 
   def n0_fail(why):
-    """the encoder process failed (dead, late, wrong frame): no features from now on (the head holds its last command, then the neutral
+    """the encoder process failed (dead, hung, wrong frame): no features from now on (the head holds its last command, then the neutral
     one and the takeover alert); the process is stopped and started again once, beside the frames"""
-    nonlocal n0, n0_pending
+    nonlocal n0
     cloudlog.error(f"N0 encoder failed: {why}")
-    old, n0, n0_pending = n0, None, False
+    old, n0 = n0, None
     params.put_bool("ChestnutActive", False)
 
     def restart(old=old):
+      try:   # this thread has modeld's realtime scheduling and core: the new encoder process must start as an ordinary process
+        os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+        os.sched_setaffinity(0, N0_RESTART_CORES)
+      except OSError:
+        pass
       if old is not None:
         old.close()   # the Chestnut is free again before the new process opens it
       if n0_restart['count'] < 1:
@@ -750,20 +755,19 @@ def main(demo=False):
   def n0_in_wait(runner, fid, valid, cams, warps):
     """N0, all in the small model's wait: the encoder outputs of the frame before (done in the encoder process long ago) go into the
     context; then this frame's crops (made on the CPU as the training store makes them) go to the encoder process, whose outputs go
-    into the context in the next frame's wait"""
-    nonlocal n0_pending, n0_carried
+    into the context in the next frame's wait. An answer that is late, or for another frame, is held as a frame with no outputs."""
+    nonlocal n0_carried
     features = None
-    if n0_pending and n0 is not None:
-      n0_pending = False
+    if n0 is not None:
       try:
-        features = n0.collect()   # (frame id, grid, early) of the frame sent last frame
+        features = n0.collect()   # (frame id, grid, early) of the frame sent last, or None
       except Exception as e:
         n0_fail(e)
     n0_carried = n0_carry(runner, features)
     if n0 is not None and valid:
       try:
-        n0.enqueue(n0_crops.planes(cams, warps), fid)
-        n0_pending = True
+        if n0.free():   # still on an earlier frame: this frame has no outputs
+          n0.enqueue(n0_crops.planes(cams, warps), fid)
       except Exception as e:
         n0_fail(e)
 
@@ -934,7 +938,7 @@ def main(demo=False):
       after = chestnut_state.send if send_chestnut else None
       runner = head_runner
       if n0_mode and n0 is None and n0_restart['worker'] is not None:   # the restarted encoder process is ready
-        n0, n0_restart['worker'], n0_pending = n0_restart['worker'], None, False
+        n0, n0_restart['worker'] = n0_restart['worker'], None
         params.put_bool("ChestnutActive", True)
         cloudlog.warning("N0 encoder restarted")
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000

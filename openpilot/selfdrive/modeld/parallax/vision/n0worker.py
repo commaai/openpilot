@@ -1,18 +1,29 @@
 """N0's encoder in its own process, so its Chestnut work (the 393 KB upload, the encoder launch, the read back) never takes modeld's core.
 
-modeld starts it (N0Worker) and owns its lifetime: the child is pinned to its own core, exits as soon as modeld is gone (its pipe
-closes, or its parent changes: also when modeld is killed), and is the only process of the two that opens the Chestnut, so a later
-modeld (another head) can open it again. Per frame modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into
-shared memory and sends their camera frame id; the child uploads them, runs the encoder, reads features [160, 256] (grid rows 0-31,
-early rows 32-159) back into shared memory with that frame id, and answers. modeld reads them in the next frame's wait and checks the
-frame id is the frame it sent. A dead, hung or wrong answer is an error: modeld then has no features (the head's last command is held,
-then the neutral command and the takeover alert) and starts the child again once."""
+modeld starts it (N0Worker) as a program of its own (this module, run with -m) and owns its lifetime. modeld starts it from a thread
+with ordinary scheduling (never with modeld's realtime priority); the process then runs on its own core at a low realtime priority. It exits as soon as
+modeld is gone: its socket closes, or modeld is no longer its parent. It is the only process of the two that opens the Chestnut, so a
+later modeld (another head) can open it again. modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into
+shared memory and sends their camera frame id. The process uploads the crops, runs the encoder, writes features [160, 256] (grid rows
+0-31, early rows 32-159) and that frame id into shared memory, and sends the frame id back. modeld reads the answer in the next frame's
+wait and adds it only if it is for the frame the head's context waits for.
+
+Failures: an answer that is not there in time gives that frame no outputs (the head holds its last command, then gives the neutral
+command and the takeover alert), and no frame is sent until the process answers. A process that is dead, gives a wrong answer, or does
+not answer for HUNG_TIMEOUT is stopped, and modeld starts it again once."""
 import hashlib
 import math
-import multiprocessing
+import mmap
 import os
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
 from collections.abc import Callable
-from multiprocessing import shared_memory
+from importlib import import_module
 from pathlib import Path
 from typing import cast
 
@@ -24,14 +35,25 @@ from tinygrad.engine.jit import CapturedJit
 from tinygrad.tensor import Tensor
 from tinygrad.uop.ops import UOp
 
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.helpers import load_oob
 
+MODULE = 'openpilot.selfdrive.modeld.parallax.vision.n0worker'
+DEFAULT_ENCODER = f'{MODULE}:ChestnutEncoder'
 PLANES_SHAPE = (2, 6, 128, 256)
 FEATURES_SHAPE = (160, 256)
-WORKER_CORE = 5   # a big core that neither modeld (7) nor camerad (6) uses
-LOAD_TIMEOUT = 60.   # s: the encoder load and warm-up in the child
-FRAME_TIMEOUT = .02   # s: an answer is late after this, in the next frame's wait (the encoder needs ~10 ms of the 50)
-PARENT_CHECK = 1.   # s: how often an idle child checks that modeld is still its parent
+PLANES_BYTES = math.prod(PLANES_SHAPE)
+FEATURES_BYTES = 8 + math.prod(FEATURES_SHAPE) * 4   # the frame id (int64), then the features (float32)
+WORKER_CORE = 5   # a big core no realtime openpilot process uses (modeld 7, camerad and plannerd 6, controls 4)
+WORKER_PRIORITY = 10   # SCHED_FIFO: over the ordinary processes, under the kernel's interrupt threads (50) and modeld (54)
+LOAD_TIMEOUT = 60.   # s: the encoder load and warm-up
+ANSWER_WAIT = .005   # s: the longest modeld waits in its frame for an answer (the process had the frame for ~50 ms)
+HUNG_TIMEOUT = .5   # s: a frame with no answer after this means the process is hung
+PARENT_CHECK = 1.   # s: how often an idle process checks that modeld is still its parent
+STATS_FRAMES = 1200   # the process logs its encoder times once per this many frames
+READY = -1
+MSG = struct.Struct('<q')
+SHM_DIR = '/dev/shm'
 
 
 class N0WorkerError(RuntimeError):
@@ -39,103 +61,100 @@ class N0WorkerError(RuntimeError):
 
 
 class N0Worker:
-  """modeld's side: enqueue(planes, frame_id) hands one frame to the child; collect() returns (frame id, grid [32, 256], early [128,
-  256]) of that frame, or raises N0WorkerError (child dead, late, failed, or the answer is for another frame)"""
-  def __init__(self, encoder_path: Path, encoder_sha256: str, encoder: Callable | None = None):
-    """encoder: what the child builds from (path, sha256) to run(planes) -> features (default ChestnutEncoder; tests give their own)"""
-    ctx = multiprocessing.get_context('spawn')
-    self.planes_shm = shared_memory.SharedMemory(create=True, size=math.prod(PLANES_SHAPE))
-    self.features_shm = shared_memory.SharedMemory(create=True, size=math.prod(FEATURES_SHAPE) * 4 + 8)
-    self.planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=self.planes_shm.buf)
-    self.features_frame = np.ndarray((1,), np.int64, buffer=self.features_shm.buf, offset=0)
-    self.features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=self.features_shm.buf, offset=8)
-    self.conn, child = ctx.Pipe()
-    self.proc = ctx.Process(target=worker_main, args=(child, self.planes_shm.name, self.features_shm.name, str(encoder_path),
-                                                      encoder_sha256, encoder or ChestnutEncoder), daemon=True, name='n0encoder')
-    self.proc.start()
-    child.close()
-    self.pending = None   # the frame id handed to the child and not collected yet
-    if not self.conn.poll(LOAD_TIMEOUT):
+  """modeld's side. free() says whether the process can take a frame, enqueue(planes, frame_id) hands it one, and collect() returns its
+  answer (frame id, grid [32, 256], early [128, 256]) or None. Each raises N0WorkerError when the process is dead, hung or wrong."""
+  def __init__(self, encoder_path: Path, encoder_sha256: str, encoder: str = DEFAULT_ENCODER):
+    """encoder: 'module:Class' the process makes from (path, sha256) to run(planes) -> features (tests give their own)"""
+    self.pid: int | None = None
+    # unnamed shared memory: files with no name in /dev/shm, gone with the last process that has them open
+    self.files = [tempfile.TemporaryFile(dir=SHM_DIR if os.path.isdir(SHM_DIR) else None) for _ in range(2)]
+    self.planes_fd, self.features_fd = (f.fileno() for f in self.files)
+    os.ftruncate(self.planes_fd, PLANES_BYTES)
+    os.ftruncate(self.features_fd, FEATURES_BYTES)
+    self.planes_map = mmap.mmap(self.planes_fd, PLANES_BYTES)
+    self.features_map = mmap.mmap(self.features_fd, FEATURES_BYTES)
+    self.planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=self.planes_map)
+    self.features_frame = np.ndarray((1,), np.int64, buffer=self.features_map)
+    self.features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=self.features_map, offset=8)
+    self.sock, child = socket.socketpair()
+    self.busy: int | None = None   # the frame id sent and not answered yet
+    self.busy_since = 0.
+    fds = (self.planes_fd, self.features_fd, child.fileno())
+    argv = [sys.executable, '-m', MODULE, *map(str, fds), str(encoder_path), encoder_sha256, encoder]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    try:   # the process gets the scheduling of the calling thread: an ordinary one (modeld calls this from a non-realtime thread)
+      self.proc = subprocess.Popen(argv, env=env, pass_fds=fds)
+    finally:
+      child.close()
+    self.pid = self.proc.pid
+    try:
+      os.sched_setaffinity(self.pid, {WORKER_CORE})
+    except OSError:   # a PC with fewer cores
+      pass
+    try:
+      ready = self._answer(LOAD_TIMEOUT)
+    except N0WorkerError:
+      ready = None
+    if ready != READY:
       self.close()
       raise N0WorkerError('N0 encoder process did not load')
-    msg = self.conn.recv()
-    if msg[0] != 'ready':
-      self.close()
-      raise N0WorkerError(f'N0 encoder process failed to load: {msg}')
+
+  def _answer(self, timeout: float):
+    """the next frame id from the process, or None when none came within timeout"""
+    if not select.select([self.sock], [], [], timeout)[0]:
+      return None
+    try:
+      data = self.sock.recv(MSG.size, socket.MSG_WAITALL)
+    except OSError:
+      data = b''
+    if len(data) < MSG.size:
+      raise N0WorkerError('N0 encoder process died')
+    return MSG.unpack(data)[0]
+
+  def free(self) -> bool:
+    """True when the process can take a frame, False while it is on an earlier one"""
+    if self.busy is not None and time.monotonic() - self.busy_since > HUNG_TIMEOUT:
+      raise N0WorkerError(f'N0 encoder process hung on frame {self.busy}')
+    return self.busy is None
 
   def enqueue(self, planes, frame_id: int) -> None:
-    if self.pending is not None:
-      raise N0WorkerError('N0 encoder: the last frame was not collected')
+    if not self.free():
+      raise N0WorkerError(f'N0 encoder process is still on frame {self.busy}')
     np.copyto(self.planes, planes)
     try:
-      self.conn.send(int(frame_id))
-    except OSError:   # the child is gone (a broken pipe)
+      self.sock.sendall(MSG.pack(int(frame_id)))
+    except OSError:
       raise N0WorkerError('N0 encoder process died') from None
-    self.pending = int(frame_id)
+    self.busy, self.busy_since = int(frame_id), time.monotonic()
 
-  def collect(self, timeout: float = FRAME_TIMEOUT):
-    if self.pending is None:
+  def collect(self, timeout: float = ANSWER_WAIT):
+    """(frame id, grid, early) of the frame the process had, or None when it has none or did not answer within timeout"""
+    if self.busy is None:
       return None
-    want, self.pending = self.pending, None
-    if not self.conn.poll(timeout):
-      raise N0WorkerError(f'N0 encoder process {"died" if not self.proc.is_alive() else "late"} on frame {want}')
-    try:
-      msg = self.conn.recv()
-    except EOFError:
-      raise N0WorkerError('N0 encoder process died') from None
-    if msg[0] != 'done' or msg[1] != want or int(self.features_frame[0]) != want:
-      raise N0WorkerError(f'N0 encoder answer {msg} for frame {want} (features of frame {int(self.features_frame[0])})')
+    answer = self._answer(timeout)
+    if answer is None:
+      return None
+    want, self.busy = self.busy, None
+    if answer != want or int(self.features_frame[0]) != want:
+      raise N0WorkerError(f'N0 encoder process answered frame {answer} (features of {int(self.features_frame[0])}) for frame {want}')
     features = self.features.copy()
     return want, features[:32], features[32:]
 
   def close(self) -> None:
-    if self.proc.is_alive():
+    if self.pid is not None:
       self.proc.terminate()
-      self.proc.join(2.)
-      if self.proc.is_alive():
+      try:
+        self.proc.wait(2.)
+      except subprocess.TimeoutExpired:
         self.proc.kill()
-        self.proc.join(2.)
-    self.conn.close()
-    for shm in (self.planes_shm, self.features_shm):
-      shm.close()
-      shm.unlink()
-
-
-def worker_main(conn, planes_name, features_name, encoder_path, encoder_sha256, encoder_type):
-  """the child: runs on its own core, owns the Chestnut, exits when modeld is gone"""
-  parent = os.getppid()
-  try:
-    os.sched_setaffinity(0, {WORKER_CORE})
-  except OSError:
-    pass
-  planes_shm = shared_memory.SharedMemory(name=planes_name)
-  features_shm = shared_memory.SharedMemory(name=features_name)
-  planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=planes_shm.buf)
-  features_frame = np.ndarray((1,), np.int64, buffer=features_shm.buf, offset=0)
-  features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_shm.buf, offset=8)
-  try:
-    encoder = encoder_type(Path(encoder_path), encoder_sha256)
-    encoder.run(np.zeros(PLANES_SHAPE, np.uint8))   # warm-up
-  except Exception as e:
-    conn.send(('error', repr(e)))
-    return
-  conn.send(('ready',))
-  while True:
-    try:
-      if not conn.poll(PARENT_CHECK):
-        if os.getppid() != parent:   # modeld is gone (killed: its pipe may stay open in no process)
-          return
-        continue
-      frame_id = conn.recv()
-    except (EOFError, OSError):   # modeld is gone
-      return
-    try:
-      features[:] = encoder.run(planes)
-      features_frame[0] = frame_id
-      conn.send(('done', frame_id))
-    except Exception as e:
-      conn.send(('error', repr(e)))
-      return
+        self.proc.wait(2.)
+      self.pid = None
+    self.sock.close()
+    del self.planes, self.features, self.features_frame
+    self.planes_map.close()
+    self.features_map.close()
+    for f in self.files:
+      f.close()
 
 
 def _input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
@@ -182,3 +201,56 @@ class ChestnutEncoder:
     if not np.isfinite(features).all():
       raise RuntimeError("N0 encoder output not finite")
     return features
+
+
+def worker_main(argv: list[str]) -> int:
+  """the encoder process: argv = planes fd, features fd, socket fd, encoder path, encoder sha256, encoder 'module:Class'"""
+  parent = os.getppid()
+  try:
+    os.sched_setaffinity(0, {WORKER_CORE})
+    os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(WORKER_PRIORITY))
+  except OSError:   # a PC
+    pass
+  planes_fd, features_fd, sock_fd = map(int, argv[:3])
+  sock = socket.socket(fileno=sock_fd)
+  planes = np.ndarray(PLANES_SHAPE, np.uint8, buffer=mmap.mmap(planes_fd, PLANES_BYTES))
+  features_map = mmap.mmap(features_fd, FEATURES_BYTES)
+  features_frame = np.ndarray((1,), np.int64, buffer=features_map)
+  features = np.ndarray(FEATURES_SHAPE, np.float32, buffer=features_map, offset=8)
+  module, name = argv[5].split(':')
+  try:
+    encoder = getattr(import_module(module), name)(Path(argv[3]), argv[4])
+    encoder.run(np.zeros(PLANES_SHAPE, np.uint8))   # warm-up
+  except Exception:
+    cloudlog.exception("N0 encoder process: load failed")
+    return 1
+  times = []
+  try:
+    sock.sendall(MSG.pack(READY))
+    while True:
+      if not select.select([sock], [], [], PARENT_CHECK)[0]:
+        if os.getppid() != parent:   # modeld is gone
+          return 0
+        continue
+      data = sock.recv(MSG.size, socket.MSG_WAITALL)
+      if len(data) < MSG.size:   # modeld is gone
+        return 0
+      frame_id = MSG.unpack(data)[0]
+      t = time.monotonic()
+      features[:] = encoder.run(planes)
+      features_frame[0] = frame_id
+      sock.sendall(MSG.pack(frame_id))
+      times.append(time.monotonic() - t)
+      if len(times) == STATS_FRAMES:
+        ms = np.percentile(np.array(times) * 1e3, [50, 95, 99, 100])
+        cloudlog.warning(f"N0 encoder process: run ms p50 {ms[0]:.2f} p95 {ms[1]:.2f} p99 {ms[2]:.2f} max {ms[3]:.2f}")
+        times = []
+  except OSError:   # modeld is gone
+    return 0
+  except Exception:
+    cloudlog.exception("N0 encoder process: run failed")
+    return 1
+
+
+if __name__ == '__main__':
+  sys.exit(worker_main(sys.argv[1:]))

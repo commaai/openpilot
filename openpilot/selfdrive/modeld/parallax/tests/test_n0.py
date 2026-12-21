@@ -2,6 +2,10 @@
 Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
 modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
 projections and the Big-space context tables removed."""
+import os
+import signal
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,9 +20,12 @@ from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.selfdrive.modeld.parallax.vision import n0worker
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker, N0WorkerError
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
+FAKE = 'openpilot.selfdrive.modeld.parallax.tests.n0_fake_encoder:FakeEncoder'
+PLANES = (2, 6, 128, 256)
 BIG_SPACE = ("ctx.grid_mean", "ctx.grid_std", "ctx.mean", "ctx.std", "ctx.proj", "ctx.mass_mean", "ctx.mass_std", "ctx.past_proj", "ctx.past_mean")
 
 
@@ -172,42 +179,82 @@ def test_outputs_of_another_frame_are_not_added(n0_weights):
   assert runner.context.pending is None and not runner.context.views[-1][5]   # held, marked not real
 
 
-class FakeEncoder:
-  """the child's encoder for the process tests: features = the planes' means per row, after an optional delay"""
-  def __init__(self, path, sha256):
-    self.delay = float(Path(path).name) if Path(path).name.replace('.', '').isdigit() else 0.
-
-  def run(self, planes):
-    time.sleep(self.delay)
-    return np.full((160, 256), planes.mean(), np.float32)
+def exited(pid):
+  """the process is gone (or a zombie nobody has reaped yet)"""
+  try:
+    return Path(f'/proc/{pid}/status').read_text().split('State:')[1].split()[0] == 'Z'
+  except FileNotFoundError:
+    return True
 
 
-def test_worker_round_trip_and_failures():
-  w = N0Worker(Path('0'), '', FakeEncoder)
+def test_worker_round_trip_and_death():
+  """answers carry the frame id they were made from; one frame at a time; a dead process is an error, not a hang"""
+  w = N0Worker(Path('0'), '', FAKE)
   try:
     for f in (10, 11, 12):
-      w.enqueue(np.full((2, 6, 128, 256), f, np.uint8), f)
+      assert w.free()
+      w.enqueue(np.full(PLANES, f, np.uint8), f)
       frame, grid, early = w.collect(timeout=5.)
-      assert frame == f and grid.shape == (32, 256) and early.shape == (128, 256) and grid[0, 0] == f
-    w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 13)
-    with pytest.raises(N0WorkerError):   # a second frame before the first is collected
-      w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 14)
-    w.collect(timeout=5.)
-    w.proc.kill()   # the child dies: the next frame is an error, not a hang
-    w.proc.join(5.)
+      assert frame == f and grid.shape == (32, 256) and early.shape == (128, 256) and grid[0, 0] == f == early[-1, -1]
+    assert w.collect() is None   # nothing sent
+    w.enqueue(np.zeros(PLANES, np.uint8), 13)
+    assert not w.free()
+    with pytest.raises(N0WorkerError):   # a second frame before the first is answered
+      w.enqueue(np.zeros(PLANES, np.uint8), 14)
+    assert w.collect(timeout=5.)[0] == 13
+    pid = w.pid
+    os.kill(pid, signal.SIGKILL)
     with pytest.raises(N0WorkerError):
-      w.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 15)
-      w.collect(timeout=.5)
+      for f in range(15, 18):
+        w.enqueue(np.zeros(PLANES, np.uint8), f)
+        w.collect(timeout=1.)
   finally:
     w.close()
-  slow = N0Worker(Path('0.3'), '', FakeEncoder)   # the child takes 0.3 s: late
+  assert exited(pid)
+
+
+def test_worker_late_then_hung():
+  """a late answer is no outputs for that frame (no frame is sent until it comes, then it comes for its own frame); no answer for
+  HUNG_TIMEOUT is an error"""
+  slow = N0Worker(Path('0.3'), '', FAKE)
+  pids = [slow.pid]
   try:
-    slow.enqueue(np.zeros((2, 6, 128, 256), np.uint8), 1)
-    with pytest.raises(N0WorkerError):
-      slow.collect(timeout=.05)
+    slow.enqueue(np.zeros(PLANES, np.uint8), 1)
+    assert slow.collect(timeout=.02) is None and not slow.free()
+    time.sleep(.35)
+    assert slow.collect()[0] == 1 and slow.free()
   finally:
     slow.close()
-  assert not slow.proc.is_alive()
+  hung = N0Worker(Path('5'), '', FAKE)
+  pids.append(hung.pid)
+  try:
+    hung.enqueue(np.zeros(PLANES, np.uint8), 1)
+    time.sleep(n0worker.HUNG_TIMEOUT + .1)
+    with pytest.raises(N0WorkerError):
+      hung.free()
+  finally:
+    hung.close()
+  assert all(exited(pid) for pid in pids)
+  with pytest.raises(N0WorkerError):   # the encoder does not load
+    N0Worker(Path('fail'), '', FAKE)
+
+
+def test_worker_exits_with_modeld():
+  """modeld killed (SIGKILL: no clean up in modeld): its encoder process exits, so it never holds the Chestnut for the next modeld"""
+  script = "; ".join(("import time", "from pathlib import Path", "from openpilot.selfdrive.modeld.parallax.vision.n0worker import N0Worker",
+                       f"w = N0Worker(Path('0'), '', {FAKE!r})", "print(w.pid, flush=True)", "time.sleep(60)"))
+  parent = subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE, text=True)
+  try:
+    child = int(parent.stdout.readline())
+    assert not exited(child)
+    parent.kill()
+    parent.wait(5.)
+    deadline = time.monotonic() + 5.
+    while not exited(child) and time.monotonic() < deadline:
+      time.sleep(.05)
+    assert exited(child)
+  finally:
+    parent.kill()
 
 
 def test_neutral_command_is_finite():
