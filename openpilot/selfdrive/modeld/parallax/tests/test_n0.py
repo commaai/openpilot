@@ -5,6 +5,7 @@ projections and the Big-space context tables removed."""
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -256,6 +257,8 @@ def test_worker_round_trip_and_death():
   """answers carry the frame id they were made from; one frame at a time; a dead process is an error, not a hang"""
   w = N0Worker(Path('0'), '', FAKE)
   try:
+    if os.cpu_count() > n0worker.WORKER_CORE:
+      assert os.sched_getaffinity(w.pid) == {n0worker.WORKER_CORE}
     for f in (10, 11, 12):
       assert w.free()
       w.enqueue(np.full(PLANES, f, np.uint8), f)
@@ -276,6 +279,17 @@ def test_worker_round_trip_and_death():
   finally:
     w.close()
   assert exited(pid)
+
+
+def test_worker_core_is_not_the_ui_or_modeld_core():
+  """the encoder process has ordinary scheduling: on the UI's realtime core (68-77 % busy onroad) or modeld's its answers come late.
+  The cores come from the code that pins the UI and modeld."""
+  selfdrive = Path(__file__).parents[3]
+  ui_cores = re.search(r'cores = \{([\d, ]+)\}', (selfdrive / 'ui' / 'ui.py').read_text()).group(1)
+  modeld_core = re.search(r'config_realtime_process\((\d+), ', (selfdrive / 'modeld' / 'modeld.py').read_text()).group(1)
+  busy = {int(c) for c in ui_cores.split(',') if c.strip()} | {int(modeld_core)}
+  assert busy == {5, 7}   # the scan finds them
+  assert n0worker.WORKER_CORE not in busy
 
 
 def test_worker_late_then_hung():

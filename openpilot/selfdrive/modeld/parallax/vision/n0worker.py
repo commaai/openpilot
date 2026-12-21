@@ -46,7 +46,9 @@ PLANES_SHAPE = (2, 6, 128, 256)
 FEATURES_SHAPE = (160, 256)
 PLANES_BYTES = math.prod(PLANES_SHAPE)
 FEATURES_BYTES = 8 + math.prod(FEATURES_SHAPE) * 4   # the frame id (int64), then the features (float32)
-WORKER_CORE = 5   # a big core no realtime openpilot process uses (modeld 7, camerad and plannerd 6, controls 4)
+# a big core where the process is not held off: camerad's isolated core (camerad is not realtime; plannerd and radard use ~10 %).
+# Core 5 is the UI's realtime core (68-77 % busy onroad): there the encoder answers came late and the head fell back
+WORKER_CORE = 6
 LOAD_TIMEOUT = 60.   # s: the encoder load and warm-up
 ANSWER_WAIT = .005   # s: the longest modeld waits in its frame for an answer (the process had the frame for ~50 ms)
 HUNG_TIMEOUT = .5   # s: a frame with no answer after this means the process is hung
