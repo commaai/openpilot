@@ -4,7 +4,7 @@ import numpy as np
 
 from openpilot.cereal import log
 from openpilot.common.params import Params
-from openpilot.selfdrive.ui.soundd import Soundd
+from openpilot.selfdrive.ui.soundd import MAX_VOLUME, MIN_VOLUME, Soundd
 from openpilot.selfdrive.ui.voice import (MAX_PLAYS, NEW_MODEL_READY_WAV, POSTPONE_TIME, REPEAT_GAPS, VoicePlayer,
                                           load_clip, request_new_model_ready, write_wav, SAMPLE_RATE)
 
@@ -151,4 +151,17 @@ class TestSounddVoice:
     out = s.get_sound_data(100)
     assert np.allclose(out, s.loaded_sounds[AudibleAlert.engage][:100])
     # the voice did not advance while the alert sound played
+    assert s.voice.frame == 100
+
+  def test_voice_at_full_volume_in_a_quiet_car(self):
+    s = Soundd()
+    s.current_volume = MIN_VOLUME
+    s.voice.set_request("a", CLIP, 1, 0.)
+    s.voice.update(POSTPONE_TIME, False)
+    assert np.allclose(s.get_sound_data(100), 0.5 * MAX_VOLUME)
+
+    # an alert during the clip still wins, at the alert volume
+    s.update_alert(AudibleAlert.engage)
+    out = s.get_sound_data(100)
+    assert np.allclose(out, s.loaded_sounds[AudibleAlert.engage][:100] * MIN_VOLUME)
     assert s.voice.frame == 100

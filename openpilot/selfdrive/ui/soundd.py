@@ -136,10 +136,11 @@ class Soundd:
           break
 
     else:
-      # a voice clip plays only when no alert sound is active
+      # a voice clip plays only when no alert sound is active. It plays at full volume: the ambient volume is for the alert sounds
+      # and stays at its minimum in a quiet car, where a voice clip is then too quiet to hear
       voice_data = self.voice.get_frames(frames)
       if voice_data is not None:
-        ret = voice_data
+        return voice_data * MAX_VOLUME
 
     return ret * self.current_volume
 
