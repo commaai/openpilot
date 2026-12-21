@@ -7,12 +7,11 @@ from collections.abc import Callable, ValuesView
 from abc import ABC, abstractmethod
 from multiprocessing import Process
 
-from setproctitle import setproctitle
-
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
+from openpilot.common.proctitle import setproctitle
 from openpilot.common.swaglog import cloudlog
 
 

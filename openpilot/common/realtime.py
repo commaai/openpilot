@@ -4,8 +4,7 @@ import os
 import sys
 import time
 
-from setproctitle import getproctitle
-
+from openpilot.common.proctitle import getproctitle
 from openpilot.common.utils import MovingAverage
 from openpilot.common.hardware import PC
 
