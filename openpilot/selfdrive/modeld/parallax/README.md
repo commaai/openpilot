@@ -80,6 +80,9 @@ result is added to the root before the first decode. Its other inputs, outputs a
 V4.2.1 is V4.2.0's recipe trained again with the takeovers of the drives of the evening of 2026-12-20 (74 to 79), with gradient
 clipping in both stages (5 times the median gradient norm of the last 200 steps).
 
+V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the takeovers of the drives up to 7c of
+2026-12-20, the long highway drive 7a among them.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
