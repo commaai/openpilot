@@ -16,6 +16,7 @@ from functools import lru_cache
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -145,7 +146,8 @@ class V4Head(Head):
     self.comp = PlanCompNP(comp) if comp else None
     self.comp_out = None
     self.pickers = (Picker(), Picker())
-    self.use_pickers = True   # False: the most probable slot per axis each frame (the trainer's pick; parity tools)
+    # False: the most probable slot per axis each frame (the trainer's pick): parity tools set PARALLAX_PICKERS=0; the car never does
+    self.use_pickers = os.environ.get('PARALLAX_PICKERS', '1') != '0'
     if self.comp is not None:   # the composed plan fills the time and distance views (plan_view.head_views)
       self.has_plan = True
       self.params = {**self.params, "plan_horizons": TT}
