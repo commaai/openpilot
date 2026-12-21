@@ -2,6 +2,8 @@
 Big input anywhere), a missing command is held for 2 frames and then neutral (never another model's action), and the plan fields
 modelV2 carries come from the head's own plan. Without an N0 package installed, the head weights are the package's with random mnx_*
 projections and the Big-space context tables removed."""
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,6 +15,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.modeld.parallax.context import n0 as n0_module
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops
+from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
 BIG_SPACE = ("ctx.grid_mean", "ctx.grid_std", "ctx.mean", "ctx.std", "ctx.proj", "ctx.mass_mean", "ctx.mass_std", "ctx.past_proj", "ctx.past_mean")
 
@@ -53,7 +57,7 @@ def test_vision_inputs_are_training_maths(n0_weights):
   stored, forecast = run(runner, range(1000, 1300), np.random.default_rng(1), skip={1200})
   assert forecast is not None and np.isfinite(forecast.as_action()["desiredCurvature"])
   ctx = runner.context
-  x, valid, lamps, summary, grid, older, available, cells, mask = ctx._inputs()
+  _, _, _, summary, grid, _, _, cells, mask = ctx._inputs()
   src = int(ctx.source_frame)
   g0 = stored[src][0] @ ctx.grid_w.T + ctx.grid_b
   np.testing.assert_allclose(grid[0], g0, atol=1e-5)   # the source frame: float32
@@ -123,6 +127,36 @@ def test_plan_fields_are_the_heads_plan():
   modeld.n0_plan_fields(model, None, 7.)
   np.testing.assert_allclose(model.velocity.x, 7., atol=1e-6)
   assert not np.any(model.orientationRate.z) and not np.any(model.position.y)
+
+
+def test_crops_equal_the_training_warp():
+  """the encoder's input made on the car (vision/n0crops.py, from camerad's NV12 buffers) equals the training store's crops
+  (dense_build.warp, cv2's nearest warp) on every pixel: fixtures_n0crops.npz holds a real calibration's two warps and the training
+  warp's planes of a random frame (numpy seed 7, the I420 rows Y, U, V)"""
+  with np.load(Path(__file__).with_name("fixtures_n0crops.npz")) as z:
+    m, want = z["M"], z["planes"]
+  w, h = 1344, 760
+  yuv = np.random.default_rng(7).integers(0, 256, (h * 3 // 2, w), dtype=np.uint8)
+  stride, y_height, _, size = get_nv12_info(w, h)
+  buf = np.zeros(size, np.uint8)
+  buf[:stride * h].reshape(h, stride)[:, :w] = yuv[:h]
+  uv = buf[stride * y_height:stride * y_height + stride * (h // 2)].reshape(h // 2, stride)
+  uv[:, 0:w:2], uv[:, 1:w:2] = yuv[h:h + h // 4].reshape(h // 2, w // 2), yuv[h + h // 4:].reshape(h // 2, w // 2)
+  cam = SimpleNamespace(width=w, height=h, stride=stride, uv_offset=stride * y_height, data=buf.tobytes())
+  crops = Crops(background=False)
+  np.testing.assert_array_equal(crops.planes((cam, cam), m), want)
+  # a new matrix is computed beside the frames: until it is ready the last indices are used, then the new ones
+  bg = Crops()
+  bg.planes((cam, cam), m)
+  shifted = m.copy()
+  shifted[:, 0, 2] += 3.
+  first = bg.planes((cam, cam), shifted).copy()
+  for _ in range(200):
+    if not bg.lag():
+      break
+    time.sleep(.01)
+  np.testing.assert_array_equal(bg.planes((cam, cam), shifted), Crops(background=False).planes((cam, cam), shifted))
+  assert first.shape == (2, 6, 128, 256)
 
 
 def test_neutral_command_is_finite():
