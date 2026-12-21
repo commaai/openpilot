@@ -268,7 +268,9 @@ class HardwareComma(HardwareBase):
     return (self.read_param_file(f"{hwmon('ina231')}/power1_input", int) / 1e6)
 
   def get_som_power_draw(self):
-    return (self.read_param_file("/sys/class/power_supply/bms/voltage_now", int) * self.read_param_file("/sys/class/power_supply/bms/current_now", int) / 1e12)
+    # in mV and mA
+    som = hwmon("som_power")
+    return self.read_param_file(f"{som}/in1_input", int) * self.read_param_file(f"{som}/curr1_input", int) / 1e6
 
   def shutdown(self):
     subprocess.run("sudo poweroff", shell=True)
@@ -276,16 +278,15 @@ class HardwareComma(HardwareBase):
   def get_thermal_config(self):
     intake, exhaust, gnss, bottomSoc = None, None, None, None
     if self.get_device_type() == "mici":
-      gnss = ThermalZone("gnss")
-      intake = ThermalZone("intake")
-      exhaust = ThermalZone("exhaust")
-      bottomSoc = ThermalZone("bottom_soc")
-    return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-silver-usr") for i in range(4)] +
-                             [ThermalZone(f"cpu{i}-gold-usr") for i in range(4)],
-                         gpu=[ThermalZone("gpu0-usr"), ThermalZone("gpu1-usr")],
-                         dsp=ThermalZone("compute-hvx-usr"),
-                         memory=ThermalZone("ddr-usr"),
-                         pmic=[ThermalZone("pm8998_tz"), ThermalZone("pm8005_tz")],
+      gnss = ThermalZone("gnss-thermal")
+      intake = ThermalZone("intake-thermal")
+      exhaust = ThermalZone("exhaust-thermal")
+      bottomSoc = ThermalZone("bottom-soc-thermal")
+    return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-thermal") for i in range(8)],
+                         gpu=[ThermalZone("gpu-top-thermal"), ThermalZone("gpu-bottom-thermal")],
+                         dsp=ThermalZone("q6-hvx-thermal"),
+                         memory=ThermalZone("mem-thermal"),
+                         pmic=[ThermalZone("pm8998-thermal")],
                          intake=intake,
                          exhaust=exhaust,
                          gnss=gnss,
@@ -345,20 +346,12 @@ class HardwareComma(HardwareBase):
     # *** IRQ config ***
 
     # GPU, modeld core
-    affine_irq(7, "kgsl-3d0")
+    affine_irq(7, "gpu-irq")
 
     # camerad core
     camera_irqs = ("a5", "cci", "cpas_camnoc", "cpas-cdm", "csid", "ife", "csid-lite", "ife-lite")
     for n in camera_irqs:
       affine_irq(6, n)
-
-  def get_gpu_usage_percent(self):
-    try:
-      with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
-        used, total = f.read().strip().split()
-      return 100.0 * int(used) / int(total)
-    except Exception:
-      return 0
 
   def initialize_hardware(self):
     if self.amplifier is not None:
@@ -374,33 +367,20 @@ class HardwareComma(HardwareBase):
     # *** IRQ config ***
 
     # move these off the default core, and off the cores AGNOS keeps for everything but openpilot
-    affine_irq(2, "msm_vidc")  # encoders
-    affine_irq(2, "i2c_geni")  # sensors
+    affine_irq(2, "venus")  # encoders
+    for i2c in ("890000.i2c", "894000.i2c", "a88000.i2c"):  # sensors, touch, amplifier
+      affine_irq(2, i2c)
+    # touch. the display IRQ is chained in the MDSS, so it can't be moved
+    affine_irq(5, "ft3168" if self.get_device_type() == "mici" else "s6sy761_irq")
 
     # *** GPU config ***
-    # https://github.com/commaai/agnos-kernel-sdm845/blob/master/arch/arm64/boot/dts/qcom/sdm845-gpu.dtsi#L216
-    affine_irq(5, "fts_ts")    # touch
-    affine_irq(5, "msm_drm")   # display
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/max_pwrlevel")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_bus_on")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_clk_on")
-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_rail_on")
-    sudo_write("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
-    sudo_write("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
-    sudo_write("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
-
-    # setup governors
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu0/governor")
-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu4/governor")
-
-    # *** VIDC (encoder) config ***
-    sudo_write("N", "/sys/kernel/debug/msm_vidc/clock_scaling")
-    sudo_write("Y", "/sys/kernel/debug/msm_vidc/disable_thermal_mitigation")
+    # 675 MHz like KGSL's pwrlevel 1. The GPU still runtime-suspends when idle, so offroad and after
+    # openpilot exits it powers off and drops its DDR vote; onroad the models keep it awake
+    sudo_write("675000000", "/sys/class/devfreq/5000000.gpu/max_freq")
+    sudo_write("675000000", "/sys/class/devfreq/5000000.gpu/min_freq")
 
     # pandad core
-    affine_irq(3, "spi_geni")         # SPI
+    affine_irq(3, "880000.spi")  # SPI
     try:
       pid = subprocess.check_output(["pgrep", "-f", "spi0"], encoding='utf8').strip()
       subprocess.call(["sudo", "chrt", "-f", "-p", "1", pid])

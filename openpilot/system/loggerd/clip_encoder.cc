@@ -64,13 +64,11 @@ int encode_clip_worker(const std::vector<std::string> &inputs, int width, int he
   V4LDecoder decoder;
   V4LEncoder::Options options = {
     .packet_callback = std::move(packet_callback),
-    .input_format = V4L2_PIX_FMT_NV12_UBWC,
     .input_done_callback = [&decoder](VisionBuf *buf) { decoder.releaseFrame(buf); },
-    .max_performance = true,
   };
   V4LEncoder encoder(encoder_info, width, height, std::move(options));
   encoder.encoder_open();
-  if (!decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC, true, V4L2_PIX_FMT_NV12_UBWC)) return 1;
+  if (!decoder.init(width, height, V4L2_PIX_FMT_HEVC, true)) return 1;
 
   const int64_t first_frame = std::floor(start_time * CLIP_FPS);
   const int64_t end_frame = std::ceil((start_time + duration) * CLIP_FPS);

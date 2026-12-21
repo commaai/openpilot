@@ -1,34 +1,44 @@
 #include <cassert>
+#include <cstring>
 #include <string>
 #include <sys/ioctl.h>
 #include <poll.h>
 #include <utility>
 
 #include "system/loggerd/encoder/v4l_encoder.h"
+#include "system/loggerd/encoder/v4l_device.h"
 #include "common/util.h"
 #include "common/timing.h"
-
-#include <media/msm_media_info.h>
 
 // has to be in this order
 #include <linux/v4l2-controls.h>
 #include <linux/videodev2.h>
-#define V4L2_QCOM_BUF_FLAG_CODECCONFIG 0x00020000
-#define V4L2_QCOM_BUF_FLAG_EOS 0x02000000
 
 /*
   kernel debugging:
-  echo 0xff > /sys/module/videobuf2_core/parameters/debug
-  echo 0x7fffffff > /sys/kernel/debug/msm_vidc/debug_level
-  echo 0xff > /sys/devices/platform/soc/aa00000.qcom,vidc/video4linux/video33/dev_debug
+  echo 0xff > /sys/module/videobuf2_common/parameters/debug
+  echo 0xff > /sys/class/video4linux/videoN/dev_debug
 */
 const int env_debug_encoder = (getenv("DEBUG_ENCODER") != NULL) ? atoi(getenv("DEBUG_ENCODER")) : 0;
 
-static void dequeue_buffer(int fd, v4l2_buf_type buf_type, unsigned int *index=NULL, unsigned int *bytesused=NULL, unsigned int *flags=NULL, struct timeval *timestamp=NULL) {
+// Venus puts the codec header in front of the first slice of every IDR frame.
+// returns the header's length, i.e. the offset of the first VCL NAL unit's start code, or 0 if there's no header
+static size_t header_size(const uint8_t *dat, size_t len, bool h265) {
+  for (size_t i = 0; i + 3 < len; i++) {
+    if (dat[i] == 0 && dat[i+1] == 0 && dat[i+2] == 1) {
+      int nal_type = h265 ? (dat[i+3] >> 1) & 0x3f : dat[i+3] & 0x1f;
+      bool vcl = h265 ? nal_type < 32 : (nal_type >= 1 && nal_type <= 5);
+      if (vcl) return (i > 0 && dat[i-1] == 0) ? i-1 : i;
+    }
+  }
+  return 0;
+}
+
+static void dequeue_buffer(int fd, v4l2_buf_type buf_type, unsigned int *index=NULL, unsigned int *bytesused=NULL, unsigned int *flags=NULL, struct timeval *timestamp=NULL, unsigned int *data_offset=NULL) {
   v4l2_plane plane = {0};
   v4l2_buffer v4l_buf = {
     .type = buf_type,
-    .memory = V4L2_MEMORY_USERPTR,
+    .memory = V4L2_MEMORY_DMABUF,
     .m = { .planes = &plane, },
     .length = 1,
   };
@@ -38,15 +48,14 @@ static void dequeue_buffer(int fd, v4l2_buf_type buf_type, unsigned int *index=N
   if (bytesused) *bytesused = v4l_buf.m.planes[0].bytesused;
   if (flags) *flags = v4l_buf.flags;
   if (timestamp) *timestamp = v4l_buf.timestamp;
-  assert(v4l_buf.m.planes[0].data_offset == 0);
+  if (data_offset) *data_offset = v4l_buf.m.planes[0].data_offset;
 }
 
 static void queue_buffer(int fd, v4l2_buf_type buf_type, unsigned int index, VisionBuf *buf, struct timeval timestamp={}) {
   v4l2_plane plane = {
     .bytesused = (uint32_t)buf->len,
     .length = (unsigned int)buf->len,
-    .m = { .userptr = (unsigned long)buf->addr, },
-    .reserved = {(unsigned int)buf->fd}
+    .m = { .fd = buf->fd, },
   };
 
   v4l2_buffer v4l_buf = {
@@ -54,7 +63,7 @@ static void queue_buffer(int fd, v4l2_buf_type buf_type, unsigned int index, Vis
     .type = buf_type,
     .flags = V4L2_BUF_FLAG_TIMESTAMP_COPY,
     .timestamp = timestamp,
-    .memory = V4L2_MEMORY_USERPTR,
+    .memory = V4L2_MEMORY_DMABUF,
     .m = { .planes = &plane, },
     .length = 1,
   };
@@ -65,9 +74,15 @@ static void request_buffers(int fd, v4l2_buf_type buf_type, unsigned int count) 
   struct v4l2_requestbuffers reqbuf = {
     .count = count,
     .type = buf_type,
-    .memory = V4L2_MEMORY_USERPTR,
+    .memory = V4L2_MEMORY_DMABUF,
   };
   util::safe_ioctl(fd, VIDIOC_REQBUFS, &reqbuf, "VIDIOC_REQBUFS failed");
+}
+
+static void set_controls(int fd, std::initializer_list<v4l2_control> ctrls) {
+  for (auto ctrl : ctrls) {
+    util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
+  }
 }
 
 void V4LEncoder::dequeue_handler(V4LEncoder *e) {
@@ -107,21 +122,28 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
 
     int frame_id = -1;
     if (pfd.revents & (POLLIN | POLLRDNORM)) {
-      unsigned int bytesused, flags, index;
+      unsigned int bytesused, flags, index, data_offset;
       struct timeval timestamp;
-      dequeue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &index, &bytesused, &flags, &timestamp);
-      e->buf_out[index].sync(VISIONBUF_SYNC_FROM_DEVICE);
-      uint8_t *buf = (uint8_t*)e->buf_out[index].addr;
+      dequeue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &index, &bytesused, &flags, &timestamp, &data_offset);
+      VisionBuf &out = e->buf_out[index];
+      bytesused -= data_offset;
+      out.sync(VISIONBUF_SYNC_FROM_DEVICE);
+      uint8_t *buf = (uint8_t*)out.addr + data_offset;
       int64_t ts = timestamp.tv_sec * 1000000 + timestamp.tv_usec;
 
-      // eof packet, we exit
-      if (flags & V4L2_QCOM_BUF_FLAG_EOS) {
-        exit = true;
-      } else if (flags & V4L2_QCOM_BUF_FLAG_CODECCONFIG) {
-        // save header
-        header = kj::heapArray<capnp::byte>(buf, bytesused);
-        if (e->packet_callback) e->packet_callback(header.begin(), header.size(), ts, true, false);
-      } else {
+      // the header is in front of the first slice of every IDR frame. it's announced when it changes, and published
+      // with every keyframe
+      const size_t header_len = (flags & V4L2_BUF_FLAG_KEYFRAME) ? header_size(buf, bytesused, e->is_h265) : 0;
+      if (header_len > 0) {
+        if (header.size() != header_len || memcmp(header.begin(), buf, header_len) != 0) {
+          header = kj::heapArray<capnp::byte>(buf, header_len);
+          if (e->packet_callback) e->packet_callback(header.begin(), header.size(), ts, true, false);
+        }
+        buf += header_len;
+        bytesused -= header_len;
+      }
+      // the drain ends with a LAST buffer, which may hold the last frame
+      if (bytesused > 0) {
         VisionIpcBufExtra extra = e->extras.pop();
         assert(extra.timestamp_eof/1000 == ts); // stay in sync
         frame_id = extra.frame_id;
@@ -139,7 +161,8 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
       }
 
       // requeue the buffer
-      queue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, index, &e->buf_out[index]);
+      queue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, index, &out);
+      exit = flags & V4L2_BUF_FLAG_LAST;
     }
 
     if (pfd.revents & (POLLOUT | POLLWRNORM)) {
@@ -158,24 +181,22 @@ V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_hei
 V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_height, Options options)
     : VideoEncoder(encoder_info, in_width, in_height), packet_callback(std::move(options.packet_callback)),
       input_done_callback(std::move(options.input_done_callback)) {
-  fd = HANDLE_EINTR(open("/dev/v4l/by-path/platform-aa00000.qcom_vidc-video-index1", O_RDWR|O_NONBLOCK));
+  fd = open_video_device("qcom-venus-encoder");
   assert(fd >= 0);
 
   struct v4l2_capability cap;
   util::safe_ioctl(fd, VIDIOC_QUERYCAP, &cap, "VIDIOC_QUERYCAP failed");
   LOGD("opened encoder device %s %s = %d", cap.driver, cap.card, fd);
-  assert(strcmp((const char *)cap.driver, "msm_vidc_driver") == 0);
-  assert(strcmp((const char *)cap.card, "msm_vidc_venc") == 0);
+  assert(strcmp((const char *)cap.driver, "qcom-venus") == 0);
 
   EncoderSettings encoder_settings = encoder_info.get_settings(in_width);
   current_bitrate = encoder_settings.bitrate;
-  bool is_h265 = encoder_settings.encode_type == cereal::EncodeIndex::Type::FULL_H_E_V_C;
+  is_h265 = encoder_settings.encode_type == cereal::EncodeIndex::Type::FULL_H_E_V_C;
 
   struct v4l2_format fmt_out = {
     .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
     .fmt = {
       .pix_mp = {
-        // downscales are free with v4l
         .width = (unsigned int)(out_width),
         .height = (unsigned int)(out_height),
         .pixelformat = is_h265 ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264,
@@ -206,7 +227,7 @@ V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_hei
       .pix_mp = {
         .width = (unsigned int)in_width,
         .height = (unsigned int)in_height,
-        .pixelformat = options.input_format,
+        .pixelformat = V4L2_PIX_FMT_NV12,
         .field = V4L2_FIELD_ANY,
         .colorspace = V4L2_COLORSPACE_470_SYSTEM_BG,
       }
@@ -214,79 +235,52 @@ V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_hei
   };
   util::safe_ioctl(fd, VIDIOC_S_FMT, &fmt_in, "VIDIOC_S_FMT failed");
 
-  LOGD("in buffer size %d, out buffer size %d",
-    fmt_in.fmt.pix_mp.plane_fmt[0].sizeimage,
-    fmt_out.fmt.pix_mp.plane_fmt[0].sizeimage);
-
-  // shared ctrls
-  {
-    struct v4l2_control ctrls[] = {
-      { .id = V4L2_CID_MPEG_VIDEO_BITRATE, .value = encoder_settings.bitrate},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_NUM_P_FRAMES, .value = encoder_settings.gop_size - encoder_settings.b_frames - 1},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_NUM_B_FRAMES, .value = encoder_settings.b_frames},
-      { .id = V4L2_CID_MPEG_VIDEO_HEADER_MODE, .value = V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_RATE_CONTROL, .value = V4L2_CID_MPEG_VIDC_VIDEO_RATE_CONTROL_VBR_CFR},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_PRIORITY, .value = V4L2_MPEG_VIDC_VIDEO_PRIORITY_REALTIME_DISABLE},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_IDR_PERIOD, .value = 1},
-    };
-    for (auto ctrl : ctrls) {
-      util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
-    }
-  }
-  if (options.max_performance) {
-    struct v4l2_control ctrl = {
-      .id = V4L2_CID_MPEG_VIDC_VIDEO_PRIORITY,
-      .value = V4L2_MPEG_VIDC_VIDEO_PRIORITY_REALTIME_ENABLE,
-    };
-    util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL offline encode failed");
+  // Venus aligns the frame size to 128x32 for its buffers, and encodes all of it unless it's cropped to the frame
+  struct v4l2_selection sel = {
+    .type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
+    .target = V4L2_SEL_TGT_CROP,
+    .r = {.left = 0, .top = 0, .width = (uint32_t)in_width, .height = (uint32_t)in_height},
+  };
+  util::safe_ioctl(fd, VIDIOC_S_SELECTION, &sel, "VIDIOC_S_SELECTION failed");
+  // the source format and crop reset the bitstream size to the crop. a smaller one is a scaled encode, so it's set
+  // again. the stream's header has the exact size (H.264 frame cropping, the HEVC conformance window)
+  if (out_width != in_width || out_height != in_height) {
+    util::safe_ioctl(fd, VIDIOC_G_FMT, &fmt_out, "VIDIOC_G_FMT failed");
+    fmt_out.fmt.pix_mp.width = out_width;
+    fmt_out.fmt.pix_mp.height = out_height;
+    util::safe_ioctl(fd, VIDIOC_S_FMT, &fmt_out, "VIDIOC_S_FMT failed");
   }
 
+  set_controls(fd, {
+    { .id = V4L2_CID_MPEG_VIDEO_BITRATE, .value = encoder_settings.bitrate},
+    // VBR without frame skipping is the firmware's VBR_CFR
+    { .id = V4L2_CID_MPEG_VIDEO_BITRATE_MODE, .value = V4L2_MPEG_VIDEO_BITRATE_MODE_VBR},
+    { .id = V4L2_CID_MPEG_VIDEO_GOP_SIZE, .value = encoder_settings.gop_size},
+    { .id = V4L2_CID_MPEG_VIDEO_B_FRAMES, .value = encoder_settings.b_frames},
+    { .id = V4L2_CID_MPEG_VIDEO_HEADER_MODE, .value = V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME},
+  });
   if (is_h265) {
-    struct v4l2_control ctrls[] = {
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_HEVC_PROFILE, .value = V4L2_MPEG_VIDC_VIDEO_HEVC_PROFILE_MAIN},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_HEVC_TIER_LEVEL, .value = V4L2_MPEG_VIDC_VIDEO_HEVC_LEVEL_HIGH_TIER_LEVEL_5},
-      { .id = V4L2_CID_MPEG_VIDC_VIDEO_VUI_TIMING_INFO, .value = V4L2_MPEG_VIDC_VIDEO_VUI_TIMING_INFO_ENABLED},
-    };
-    for (auto ctrl : ctrls) {
-      util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
-    }
+    // Venus has no tier control, so this is Main tier. at level 5 its 25 Mbps limit is above the road cameras' 10 Mbps
+    set_controls(fd, {
+      { .id = V4L2_CID_MPEG_VIDEO_HEVC_PROFILE, .value = V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN},
+      { .id = V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, .value = V4L2_MPEG_VIDEO_HEVC_LEVEL_5},
+    });
   } else {
-    if (encoder_info.is_live) {
-      struct v4l2_control ctrls[] = {
-        { .id = V4L2_CID_MPEG_VIDEO_H264_PROFILE, .value = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH},
-        { .id = V4L2_CID_MPEG_VIDEO_H264_LEVEL, .value = V4L2_MPEG_VIDEO_H264_LEVEL_3_1},
-        { .id = V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE, .value = V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC},
-        { .id = V4L2_CID_MPEG_VIDC_VIDEO_H264_CABAC_MODEL, .value = V4L2_CID_MPEG_VIDC_VIDEO_H264_CABAC_MODEL_0},
-      };
-      for (auto ctrl : ctrls) {
-        util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
-      }
-    } else {
-      struct v4l2_control ctrls[] = {
-        { .id = V4L2_CID_MPEG_VIDEO_H264_PROFILE, .value = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH},
-        { .id = V4L2_CID_MPEG_VIDEO_H264_LEVEL, .value = V4L2_MPEG_VIDEO_H264_LEVEL_UNKNOWN},
-        { .id = V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE, .value = V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC},
-        { .id = V4L2_CID_MPEG_VIDC_VIDEO_H264_CABAC_MODEL, .value = V4L2_CID_MPEG_VIDC_VIDEO_H264_CABAC_MODEL_0},
-      };
-      for (auto ctrl : ctrls) {
-        util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
-      }
-    }
-
-    struct v4l2_control ctrls[] = {
+    // Venus can't pick the level itself. 3.1 fits up to 720p, 5.1 is its maximum
+    const auto level = (encoder_info.is_live || out_width <= 1280) ? V4L2_MPEG_VIDEO_H264_LEVEL_3_1 : V4L2_MPEG_VIDEO_H264_LEVEL_5_1;
+    set_controls(fd, {
+      { .id = V4L2_CID_MPEG_VIDEO_H264_PROFILE, .value = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH},
+      { .id = V4L2_CID_MPEG_VIDEO_H264_LEVEL, .value = level},
+      { .id = V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE, .value = V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC},
       { .id = V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_MODE, .value = V4L2_MPEG_VIDEO_H264_LOOP_FILTER_MODE_ENABLED},
-      { .id = V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_ALPHA, .value = 0},
-      { .id = V4L2_CID_MPEG_VIDEO_H264_LOOP_FILTER_BETA, .value = 0},
-      { .id = V4L2_CID_MPEG_VIDEO_MULTI_SLICE_MODE, .value = 0},
-    };
-    for (auto ctrl : ctrls) {
-      util::safe_ioctl(fd, VIDIOC_S_CTRL, &ctrl, "VIDIOC_S_CTRL failed");
-    }
+    });
   }
 
   // allocate buffers
   request_buffers(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, BUF_OUT_COUNT);
   request_buffers(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, BUF_IN_COUNT);
+  // the bitstream buffer size comes from the firmware once the buffers are requested
+  util::safe_ioctl(fd, VIDIOC_G_FMT, &fmt_out, "VIDIOC_G_FMT failed");
 
   // start encoder
   v4l2_buf_type buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
@@ -306,6 +300,12 @@ V4LEncoder::V4LEncoder(const EncoderInfo &encoder_info, int in_width, int in_hei
 }
 
 void V4LEncoder::encoder_open() {
+  if (segment_num >= 0) {
+    // the drain in encoder_close stopped the encoder, restart it with an IDR frame for the new segment
+    struct v4l2_encoder_cmd encoder_cmd = { .cmd = V4L2_ENC_CMD_START };
+    util::safe_ioctl(fd, VIDIOC_ENCODER_CMD, &encoder_cmd, "VIDIOC_ENCODER_CMD failed");
+    request_keyframe();
+  }
   dequeue_handler_thread = std::thread(V4LEncoder::dequeue_handler, this);
   this->is_open = true;
   this->counter = 0;
@@ -337,7 +337,7 @@ void V4LEncoder::encoder_close() {
     // no frames, stop the encoder
     struct v4l2_encoder_cmd encoder_cmd = { .cmd = V4L2_ENC_CMD_STOP };
     util::safe_ioctl(fd, VIDIOC_ENCODER_CMD, &encoder_cmd, "VIDIOC_ENCODER_CMD failed");
-    // join waits for V4L2_QCOM_BUF_FLAG_EOS
+    // join waits for the LAST buffer
     dequeue_handler_thread.join();
     assert(extras.empty());
   }
@@ -365,7 +365,7 @@ void V4LEncoder::set_bitrate(int bitrate) {
 
 void V4LEncoder::request_keyframe() {
   struct v4l2_control ctrl = {
-    .id = V4L2_CID_MPEG_VIDC_VIDEO_REQUEST_IFRAME,
+    .id = V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME,
     .value = 1,
   };
 
