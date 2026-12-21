@@ -70,7 +70,7 @@ class PlanCompNP:
 
   def compose(self, lat, lon, v0):
     """one lateral slot [nG] and one longitudinal slot [30] (standardised), v0 -> time path [10, 5] (x, y, speed, accel, heading deg),
-    distance part [10, 3], curvature at s(0.25 s) (rad / m)"""
+    distance part [10, 3]"""
     w = self.w
     lp = lon*w['long_std']+w['long_mean']
     sg = np.r_[0., w['grid']]
@@ -85,11 +85,7 @@ class PlanCompNP:
     speed, accel = np.maximum(v0+lp[10:20], 0.), lp[20:30]
     reach = interp_ext(DIST, s_t+np.arange(10)*1e-4, TT)
     dist = np.stack([np.interp(DIST, sg, yg), np.rad2deg(np.interp(DIST, sg, hg)), np.log1p(np.maximum(reach, 0.))], -1)
-    sa = s_t[0]
-    step = min(max(.25*sa, .25), 2.)
-    lo = max(sa-step, 0.)
-    kappa = (np.interp(sa+step, sg, hg)-np.interp(lo, sg, hg))/(sa+step-lo)
-    return np.stack([x, y, speed, accel, hd], -1), dist, kappa
+    return np.stack([x, y, speed, accel, hd], -1), dist
 
   def forward(self, latent, direct, pick_lat=None, pick_long=None):
     """latent [width], direct [6] (the head's direct outputs: only k2, column 2, is used) -> dict: the composed time path [10, 5], distance
@@ -97,6 +93,7 @@ class PlanCompNP:
     lat, lon, pl, pg, v0 = self.slots(np.asarray(latent, np.float32))
     il = pick_lat(pl) if pick_lat is not None else int(pl.argmax())
     ig = pick_long(pg) if pick_long is not None else int(pg.argmax())
-    time, dist, kappa = self.compose(lat[il], lon[ig], v0)
-    action = np.array([time[0, 3], np.rad2deg(kappa)*time[0, 2], direct[2], time[4, 1], time[4, 2]-v0, time[4, 4]], np.float32)
+    time, dist = self.compose(lat[il], lon[ig], v0)
+    yaw = float(time[:4, 4]@self.w['yaw_w'])   # the heading rate at 0.25 s from the headings at 0.25 / 0.5 / 1 / 1.5 s
+    action = np.array([time[0, 3], yaw, direct[2], time[4, 1], time[4, 2]-v0, time[4, 4]], np.float32)
     return dict(time=time, dist=dist, action=action, v0=v0, p_lat=pl, p_long=pg, pick_lat=il, pick_long=ig)

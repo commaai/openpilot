@@ -26,7 +26,8 @@ def synthetic(width=8, k_lat=3, k_long=2, turn_deg=30.):
        "out_long.weight": np.zeros((k_long*30, 256), np.float32), "out_long.bias": np.zeros(k_long*30, np.float32),
        "pick_lat.weight": np.zeros((k_lat, 256), np.float32), "pick_lat.bias": np.zeros(k_lat, np.float32),
        "pick_long.weight": np.zeros((k_long, 256), np.float32), "pick_long.bias": np.zeros(k_long, np.float32),
-       "speed_now.weight": np.zeros((1, 256), np.float32), "speed_now.bias": np.array([np.log(np.expm1(15.))], np.float32)}
+       "speed_now.weight": np.zeros((1, 256), np.float32), "speed_now.bias": np.array([np.log(np.expm1(15.))], np.float32),
+       "yaw_w": np.array([1.37143, .97143, .17143, 0.], np.float32)}
   return w
 
 
@@ -38,9 +39,10 @@ class TestPlanComp(unittest.TestCase):
     np.testing.assert_allclose(out["time"][:, 0], 15. * TT, rtol=1e-4)   # keep speed, straight: x = v0 t, y = 0
     np.testing.assert_allclose(out["time"][:, 1], 0., atol=1e-4)
     lat, lon, _, _, v0 = head.slots(np.zeros(8, np.float32))
-    time, _, kappa = head.compose(lat[1], lon[0], v0)
+    time, _ = head.compose(lat[1], lon[0], v0)
     self.assertGreater(time[-1, 1], 20.)   # the turn slot ends well to the right
-    self.assertAlmostEqual(kappa, 0., places=4)   # it starts to turn after 10 m: the car is still going straight at s(0.25 s)
+    self.assertAlmostEqual(time[1, 4], 0., places=4)   # it starts to turn after 10 m: the heading at 0.5 s (7.5 m) is still 0
+    np.testing.assert_allclose(time[2, 4], 7.5, atol=1e-3)   # the heading at 1 s (15 m): a quarter of the 30 deg from 10 m to 30 m
 
   def test_stopped(self):
     w = synthetic()
