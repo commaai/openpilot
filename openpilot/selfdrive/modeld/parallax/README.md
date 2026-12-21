@@ -77,6 +77,9 @@ read of the image cells (read_* weights): four saliency heads score every early 
 a low temperature, and a per-channel max takes the strongest cell of the newest two slots (forward, left strip, right strip). The
 result is added to the root before the first decode. Its other inputs, outputs and settings are V4.1.2's.
 
+V4.2.1 is V4.2.0's recipe trained again with the takeovers of the drives of the evening of 2026-12-20 (74 to 79), with gradient
+clipping in both stages (5 times the median gradient norm of the last 200 steps).
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
