@@ -442,6 +442,9 @@ def n0_carry(runner, features):
       return True
     if features is not None:
       cloudlog.error(f"N0 encoder outputs of frame {features[0]}, the context waits for frame {started}: held as missing")
+    if runner.context.last_inputs is None:   # no frame to hold yet (the first frame of a context): start over
+      runner.reset()
+      return False
     runner.finish_missing()
   except Exception:
     runner.reset()

@@ -1,18 +1,16 @@
 """N0's encoder in its own process, so its Chestnut work (the 393 KB upload, the encoder launch, the read back) never takes modeld's core.
 
-modeld starts it (N0Worker) and owns its lifetime: the child is pinned to its own core, gets SIGTERM when modeld exits (also when
-modeld is killed: PR_SET_PDEATHSIG), and is the only process of the two that opens the Chestnut, so a later modeld (another head) can
-open it again. Per frame modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into shared memory and sends their
-camera frame id; the child uploads them, runs the encoder, reads features [160, 256] (grid rows 0-31, early rows 32-159) back into shared
-memory with that frame id, and answers. modeld reads them in the next frame's wait and checks the frame id is the frame it sent. A
+modeld starts it (N0Worker) and owns its lifetime: the child is pinned to its own core, exits as soon as modeld is gone (its pipe
+closes, or its parent changes: also when modeld is killed), and is the only process of the two that opens the Chestnut, so a later
+modeld (another head) can open it again. Per frame modeld writes the newest frame's crops [2, 6, 128, 256] (vision/n0crops.py) into
+shared memory and sends their camera frame id; the child uploads them, runs the encoder, reads features [160, 256] (grid rows 0-31,
+early rows 32-159) back into shared memory with that frame id, and answers. modeld reads them in the next frame's wait and checks the frame id is the frame it sent. A
 dead, hung or wrong answer is an error: modeld then has no features (the head's last command is held, then the neutral command and the
 takeover alert) and starts the child again once."""
-import ctypes
 import hashlib
 import math
 import multiprocessing
 import os
-import signal
 from collections.abc import Callable
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -33,7 +31,7 @@ FEATURES_SHAPE = (160, 256)
 WORKER_CORE = 5   # a big core that neither modeld (7) nor camerad (6) uses
 LOAD_TIMEOUT = 60.   # s: the encoder load and warm-up in the child
 FRAME_TIMEOUT = .02   # s: an answer is late after this, in the next frame's wait (the encoder needs ~10 ms of the 50)
-PR_SET_PDEATHSIG = 1
+PARENT_CHECK = 1.   # s: how often an idle child checks that modeld is still its parent
 
 
 class N0WorkerError(RuntimeError):
@@ -104,8 +102,8 @@ class N0Worker:
 
 
 def worker_main(conn, planes_name, features_name, encoder_path, encoder_sha256, encoder_type):
-  """the child: dies with modeld, runs on its own core, owns the Chestnut"""
-  ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+  """the child: runs on its own core, owns the Chestnut, exits when modeld is gone"""
+  parent = os.getppid()
   try:
     os.sched_setaffinity(0, {WORKER_CORE})
   except OSError:
@@ -124,8 +122,12 @@ def worker_main(conn, planes_name, features_name, encoder_path, encoder_sha256, 
   conn.send(('ready',))
   while True:
     try:
+      if not conn.poll(PARENT_CHECK):
+        if os.getppid() != parent:   # modeld is gone (killed: its pipe may stay open in no process)
+          return
+        continue
       frame_id = conn.recv()
-    except EOFError:   # modeld is gone
+    except (EOFError, OSError):   # modeld is gone
       return
     try:
       features[:] = encoder.run(planes)
