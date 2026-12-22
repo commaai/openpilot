@@ -75,6 +75,7 @@ class Car:
     self.initialized_prev = False
 
     self.last_actuators_output = structs.CarControl.Actuators()
+    self.last_car_control_mono_time = 0
 
     self.params = Params()
 
@@ -206,7 +207,12 @@ class Car:
     co_send = messaging.new_message('carOutput')
     co_send.valid = self.sm.all_checks(['carControl'])
     co_send.carOutput.actuatorsOutput = self.last_actuators_output
+    if self.last_car_control_mono_time > 0:
+      co_send.carOutput.actuatorsInput = self.CC_prev.actuators
+      co_send.carOutput.carControlMonoTime = self.last_car_control_mono_time
+      co_send.carOutput.latActive = self.CC_prev.latActive
     self.pm.send('carOutput', co_send)
+    self.last_car_control_mono_time = 0
 
     # kick off controlsd step while we actuate the latest carControl packet
     cs_send = messaging.new_message('carState')
@@ -236,7 +242,9 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      cc_mono_time = self.sm.logMonoTime['carControl']
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
+      self.last_car_control_mono_time = cc_mono_time if (cc_mono_time > 0 and CS.canValid and self.sm.all_checks(['carControl'])) else 0
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
