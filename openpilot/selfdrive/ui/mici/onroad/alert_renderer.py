@@ -50,9 +50,9 @@ REQUEST_ICONS = {
 BLINKER_ICONS = {
   'parallaxBlinkerLeft': IconSide.left,
   'parallaxBlinkerRight': IconSide.right,
-  'parallaxTurnLeft': IconSide.left,
-  'parallaxTurnRight': IconSide.right,
 }
+# their short text is larger than other alerts: each word fits on one line next to the icon
+BLINKER_FONT_SIZE = 100
 REQUEST_ARROW = 'icons_mici/onroad/turn_signal_request_left.png'
 REQUEST_REVERSE = 'icons_mici/onroad/reverse_request.png'
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
@@ -306,6 +306,9 @@ class AlertRenderer(Widget):
       while font_size > ALERT_TITLE_MIN_FONT and \
             measure_text_cached(font, alert_text1, font_size, font_size * ALERT_TITLE_LETTER_SPACING).x > alert_layout.text_rect.width:
         font_size -= 2
+
+    if alert.alert_type.split('/')[0] in BLINKER_ICONS:
+      font_size = BLINKER_FONT_SIZE
 
     color = rl.Color(255, 255, 255, int(255 * 0.9 * self._alpha_filter.x))
 

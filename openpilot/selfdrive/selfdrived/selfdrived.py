@@ -18,7 +18,7 @@ from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.blinker_alert import BlinkerAlert
+from openpilot.selfdrive.selfdrived.blinker_alert import blinker_events
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.model_requests import ModelRequests
@@ -120,7 +120,6 @@ class SelfdriveD:
     self.AM = AlertManager()
     self.events = Events()
     self.model_requests = ModelRequests()
-    self.blinker_alert = BlinkerAlert()
 
     self.initialized = False
     self.enabled = False
@@ -332,7 +331,7 @@ class SelfdriveD:
     # Handle lane change
     if self.sm['modelV2'].parallaxHead:
       # a Parallax head decides itself when it changes lanes or turns: one alert while the blinker is on
-      for event in self.blinker_alert.update(self.sm['modelV2'], self.sm.updated['modelV2'], CS):
+      for event in blinker_events(CS):
         self.events.add(event)
     elif self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
       direction = self.sm['modelV2'].meta.laneChangeDirection

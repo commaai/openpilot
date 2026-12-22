@@ -669,7 +669,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # a Parallax head drives and the driver's blinker is on: the head decides itself when it moves (blinker_alert.py)
   EventName.parallaxBlinkerLeft: {
     ET.WARNING: Alert(
-      "Model sees your blinker",
+      "On it",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
@@ -677,23 +677,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventName.parallaxBlinkerRight: {
     ET.WARNING: Alert(
-      "Model sees your blinker",
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
-  },
-
-  EventName.parallaxTurnLeft: {
-    ET.WARNING: Alert(
-      "Turning left",
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
-  },
-
-  EventName.parallaxTurnRight: {
-    ET.WARNING: Alert(
-      "Turning right",
+      "On it",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
