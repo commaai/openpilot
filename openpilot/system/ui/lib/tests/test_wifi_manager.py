@@ -47,7 +47,7 @@ class FakeSupplicant:
       self.sock.sendto(f"<3>{text}".encode(), c)
 
   def ssid(self, nid: int) -> str:
-    return bytes.fromhex(self.nets[nid]["ssid"]).decode()
+    return bytes.fromhex(self.nets[nid].get("ssid", "")).decode()
 
   def handle(self, cmd: str) -> str:
     if cmd not in ("PING", "STATUS") and not cmd.startswith("BSS "):
@@ -79,7 +79,7 @@ class FakeSupplicant:
         self.current = None
     elif name == "REASSOCIATE" and self.nets:  # only this joins at once, otherwise the next scan does
       self.current = next(iter(self.nets))
-      networkd.JOINED.write_text(self.ssid(self.current))
+      networkd.JOINED.write_text(f"{self.current} {self.ssid(self.current)}")
     elif name == "SELECT_NETWORK":
       nid = int(args[0])
       ssid = self.ssid(nid)
@@ -87,7 +87,7 @@ class FakeSupplicant:
       if self.nets[nid].get("mode") == "2" or self.nets[nid].get("psk") == networkd.wpa_psk(ssid, self.psks.get(ssid, "")):
         self.current = nid
         if not self.stale:
-          networkd.JOINED.write_text(ssid)
+          networkd.JOINED.write_text(f"{nid} {ssid}")
       elif ssid in self.psks:
         self.event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={nid} ssid="{ssid}" auth_failures=1 duration=10 reason=WRONG_KEY')
     elif name == "BSS":  # two to a page
@@ -206,6 +206,15 @@ class TestWifiManager(OpenpilotTestCase):
     time.sleep(0.3)
     assert self.saved_ssids() == ["home"] and self.wm.connecting_to_ssid == "cafe"
 
+  def test_address_of_a_network_with_the_same_name(self):
+    self.connect("home")
+    old = networkd.read_keyfiles().keys()
+    self.wpa.stale = True
+    self.wm.connect_to_network("home", "password-home", hidden=True)
+    self.wait(lambda: self.wpa.commands[-1].startswith("SELECT_NETWORK"))
+    time.sleep(0.3)
+    assert networkd.read_keyfiles().keys() == old and self.wm.connecting_to_ssid == "home"
+
   def test_status_from_before_the_flush(self):  # and networkd is done with the switch before we look at its file
     self.connect("home")
     self.wpa.stale = True
@@ -214,7 +223,7 @@ class TestWifiManager(OpenpilotTestCase):
       s = real(ctrl)
       if s.get("ssid") == "cafe" and self.wpa.dhcp:
         self.wpa.dhcp = False
-        networkd.JOINED.write_text("cafe")
+        networkd.JOINED.write_text(f"{s['id']} cafe")
       return s
     with mock.patch.object(networkd.WpaCtrl, "status", status):
       self.wm.connect_to_network("cafe", "password-cafe")
@@ -286,6 +295,20 @@ class TestWifiManager(OpenpilotTestCase):
     self.connect("cafe")
     assert ("need_auth", "home") not in self.calls
 
+  def test_wrong_password_then_the_right_one(self):
+    for then in (lambda: self.wm.connect_to_network("home", "password-home"), lambda: self.wm.forget_connection("home")):
+      self.wm.connect_to_network("home", "wrong password")
+      then()
+      self.wait(lambda: self.wm.connected_ssid == "home" or ("forgotten", "home") in self.calls)
+      assert ("need_auth", "home") not in self.calls
+
+  def test_all_pages_of_the_networks(self):
+    ctrl = networkd.WpaCtrl()
+    pages = {"-1": "0\thome\tany\t[CURRENT]\n1\tcaf\\xc3\\xa9\tany\t", "1": "2\tx\tany\t[DISABLED]", "2": ""}
+    with mock.patch.object(networkd.WpaCtrl, "request", lambda _, cmd: "network id / ssid / bssid / flags\n" + pages[cmd.split("=")[1]]):
+      assert [n[-1] for n in ctrl.list_networks()] == ["[CURRENT]", "", "[DISABLED]"]
+      assert ctrl.networks() == {0: "home", 1: "café", 2: "x"}
+
   def test_all_pages_of_a_scan(self):
     self.wpa.psks |= dict.fromkeys(("a", "b", "c"), "")
     self.wm.set_active(True)
@@ -324,7 +347,7 @@ class TestWifiManager(OpenpilotTestCase):
       self.wm.set_tethering_active(False)
       self.wait(lambda: self.wm.wifi_state.ssid is None)
       updates.clear()
-      networkd.JOINED.write_text("home")
+      networkd.JOINED.write_text("0 home")
       self.wpa.current = 0  # by itself
       self.wait(lambda: updates)
 
@@ -369,6 +392,139 @@ class TestWifiManager(OpenpilotTestCase):
     self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid or self.wpa.current is None)
     assert self.wpa.current is None or self.wpa.nets[self.wpa.current]["psk"] == networkd.wpa_psk(self.wm._tethering_ssid, "new password")
 
+  def test_unreadable_keyfile(self):  # sudo failed. It isn't forgotten
+    self.connect("home")
+    self.wm.stop()
+    real, failed = networkd.sudo, []
+    def sudo(*cmd):
+      if cmd[0] == "cat" and not failed:
+        failed.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd)
+      return real(*cmd)
+    with mock.patch.object(networkd, "sudo", sudo):
+      self.start()
+      self.wait(lambda: self.wm.connected_ssid == "home")
+    assert failed and self.wm.is_connection_saved("home")
+
+  def test_unreadable_hotspot_file(self):
+    self.wm.set_tethering_password("old password")
+    self.wait(lambda: self.wm.tethering_password == "old password")
+    self.wm.set_tethering_active(True)
+    self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+    real, left = networkd.sudo, []
+    def sudo(*cmd):
+      if cmd[0] == "cat" and left:
+        raise subprocess.CalledProcessError(left.pop(), cmd)
+      return real(*cmd)
+    with mock.patch.object(networkd, "sudo", sudo):
+      left += [1, 1]  # it reads them twice
+      self.wm.set_tethering_password("new password")
+      self.wait(lambda: not left)
+      self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+      assert self.wm.tethering_password == "old password" and self.wpa.current is not None
+      for n in (1, 2):  # any of the reads at the start
+        self.wm.stop()
+        left += [1] * n
+        self.start()
+        self.wait(lambda: self.wm.tethering_password)
+        assert self.wm.tethering_password == "old password" and not left
+    self.wm.set_tethering_password("new password")
+    self.wait(lambda: self.wm.tethering_password == "new password")
+    assert [networkd.get_password(cp) for cp in networkd.read_keyfiles().values()] == ["new password"]
+
+  def test_hotspot_password_not_saved(self):  # it stays on with the old one
+    self.wm.set_tethering_active(True)
+    self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+    old, nid = self.wm.tethering_password, self.wpa.current
+    for bad in ("", "short", "x" * 64, "€" * 22):
+      self.wm.set_tethering_password(bad)
+    self.wait(self.wm._requests.empty)
+    assert self.wm.tethering_password == old and self.wpa.current == nid and not networkd.read_keyfiles()
+    with mock.patch.object(networkd, "write_keyfile", side_effect=OSError) as write:  # /data is full
+      self.wm.set_tethering_password("new password")
+      self.wait(lambda: write.called)
+      self.wait(lambda: self.wpa.current not in (None, nid) and self.wm.connected_ssid == self.wm._tethering_ssid)
+    assert self.wm.tethering_password == old and self.wpa.current is not None
+    assert self.wpa.nets[self.wpa.current]["psk"] == networkd.wpa_psk(self.wm._tethering_ssid, old)
+
+  def test_damaged_hotspot_file(self):  # never the default password, which everyone knows
+    networkd.write_keyfile(networkd.new_keyfile(self.wm._tethering_ssid, "€" * 22, hotspot=True))
+    self.wm.stop()
+    self.start()
+    self.wait(lambda: self.wm.tethering_password)
+    assert self.wm.tethering_password != wifi_manager.DEFAULT_TETHERING_PASSWORD
+    self.wm.set_tethering_password("new password")
+    self.wait(lambda: self.wm.tethering_password == "new password")
+    self.wm.stop()
+    self.start()
+    self.wait(lambda: self.wm.tethering_password)
+    assert self.wm.tethering_password == "new password"
+
+  def test_hotspot_password_with_new_dongle_id(self):  # it's in the name
+    self.wm.stop()
+    default, ssid = wifi_manager.DEFAULT_TETHERING_PASSWORD, self.wm._tethering_ssid
+    for files, password in (([("weedle-0123", "password")], "password"), ([("weedle-0123", "older one"), ("weedle-4567", "password")], "password"),
+                            ([("weedle-0123", "password"), ("weedle-4567", default)], "password"), ([("weedle-0123", default)], default),
+                            ([(ssid, "password"), ("weedle-0123", "newer one")], "password")):
+      with self.subTest(files):
+        for i, (name, pw) in enumerate(files):
+          path = networkd.write_keyfile(networkd.new_keyfile(name, pw, hotspot=True), f"{self.keyfiles}/{i}.nmconnection")
+          os.utime(path, (i, i))
+        cp = self.wm._hotspot()[1]
+        assert (networkd.keyfile_ssid(cp), networkd.get_password(cp)) == (ssid, password)
+        for file in Path(self.keyfiles).glob("*"):
+          file.unlink()
+    networkd.write_keyfile(networkd.new_keyfile("weedle-0123", default, hotspot=True))
+    Path(self.keyfiles, "damaged.nmconnection").touch()
+    assert networkd.get_password(self.wm._hotspot()[1]) != default
+
+  def test_keyfile_never_readable(self):  # a client's or the hotspot's, we don't know. Wi-Fi works
+    self.connect("home")
+    self.wm.stop()
+    bad = networkd.write_keyfile(networkd.new_keyfile("cafe", "password-cafe"))
+    real, broken = networkd.sudo, [True]
+    def sudo(*cmd):
+      if broken and cmd == ("cat", bad):
+        raise subprocess.CalledProcessError(1, cmd)
+      return real(*cmd)
+    with mock.patch.object(networkd, "sudo", sudo):
+      self.start()
+      self.wait(lambda: self.wm.connected_ssid == "home")
+      assert self.wm.is_connection_saved("home") and self.wm.tethering_password == ""
+      self.wm.set_tethering_active(True)  # not with the default
+      self.wait(lambda: not self.wm.is_tethering_active())
+      self.wait(lambda: self.wm.connected_ssid == "home")
+      assert not any(n.get("mode") == "2" for n in self.wpa.nets.values())
+      broken.clear()
+      self.wm.set_tethering_active(True)
+      self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+      self.wm.set_tethering_password("new password")
+      self.wait(lambda: self.wm.tethering_password == "new password")
+      broken.append(True)
+      self.wm.stop()  # the hotspot's own can be read
+      self.start()
+      self.wait(lambda: self.wm.tethering_password == "new password")
+
+  def test_default_hotspot_password(self):  # only without a hotspot's file
+    path = Path(self.keyfiles, "a.nmconnection")
+    def is_default() -> bool:
+      return networkd.get_password(self.wm._hotspot()[1]) == wifi_manager.DEFAULT_TETHERING_PASSWORD
+    self.wm.stop()
+    assert is_default()
+    data = Path(networkd.write_keyfile(networkd.new_keyfile(self.wm._tethering_ssid, "password", hotspot=True), str(path))).read_bytes()
+    for end in range(data.index(b"[ipv4]") + 1):  # cut off anywhere
+      path.write_bytes(data[:end])
+      assert not is_default(), data[:end]
+    for bad in (bytes(len(data)), b"\xff" + data, b"what\n" + data, data.replace(b"[wifi]", b"[wi"), data.replace(b"mode=ap", b"mode"),
+                data.replace(b"psk=password", b"psk="), data.replace(b"ssid=", b"sid=")):
+      path.write_bytes(bad)
+      assert not is_default(), bad
+    lte = b"[connection]\ntype=gsm\n[gsm]\napn=\n[ipv4]\nmethod=auto\n"
+    eap = b"[connection]\ntype=wifi\n[wifi]\nmode=infrastructure\nssid=work\n[wifi-security]\nkey-mgmt=wpa-eap\n[ipv4]\nmethod=auto\n"
+    for other in (lte, eap, eap[:-30]):
+      path.write_bytes(other)
+      assert is_default(), other
+
   def test_leftover_attempt(self):
     self.wpa.psks["slow"] = "password-slow"
     self.wm.connect_to_network("slow", "password-slow")
@@ -406,7 +562,8 @@ class TestWifiManager(OpenpilotTestCase):
     assert nets == {"x": (100, SecurityType.WPA), "open": (0, SecurityType.OPEN)}
     for flags, expected in (("[WPA2-EAP-CCMP][ESS]", SecurityType.UNSUPPORTED), ("[RSN-SAE-CCMP][ESS]", SecurityType.UNSUPPORTED),
                             ("[RSN-PSK+SAE-CCMP][ESS]", SecurityType.WPA),
-                            ("[RSN-SAE+PSK-SHA256-CCMP][ESS]", SecurityType.WPA), ("[OWE-TRANS-OPEN][ESS]", SecurityType.OPEN),
+                            ("[RSN-SAE+PSK-SHA256-CCMP][ESS]", SecurityType.WPA), ("[WPA2-FT/PSK-CCMP][ESS]", SecurityType.UNSUPPORTED),
+                            ("[WPA2-PSK+FT/PSK-CCMP][ESS]", SecurityType.WPA), ("[OWE-TRANS-OPEN][ESS]", SecurityType.OPEN),
                             ("[RSN-OWE-CCMP][OWE-TRANS][ESS]", SecurityType.UNSUPPORTED), ("[WEP][ESS]", SecurityType.UNSUPPORTED),
                             ("[WPS][ESS]", SecurityType.OPEN)):
       assert get_security_type(flags) == expected, re.escape(flags)

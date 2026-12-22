@@ -3,6 +3,7 @@ import configparser
 import os
 import queue
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -76,7 +77,7 @@ class Attempt:
 
 
 def get_security_type(flags: str) -> SecurityType:
-  if "PSK" in flags:
+  if "PSK" in flags.replace("FT/PSK", ""):  # the driver can't do only 802.11r
     return SecurityType.WPA
   flags = flags.replace("[OWE-TRANS-OPEN]", "")  # an open network, whose encrypted twin has another name
   return SecurityType.UNSUPPORTED if "WPA" in flags or "RSN" in flags or "WEP" in flags or "OWE" in flags else SecurityType.OPEN
@@ -240,11 +241,17 @@ class WifiManager:
         self._ctrl = networkd.WpaCtrl(networkd.UI_SOCKET)
         self._attempt = None
         status = self._ctrl.status()
-        self._sync_with_keyfiles(status)
+        try:
+          self._sync_with_keyfiles(status)
+        except subprocess.CalledProcessError:
+          cloudlog.exception("can't read the saved networks")  # leave them as they are
         if status.get("mode") != "AP":
           self._clean_up()
         self._load_saved()
-        self._tethering_password = networkd.get_password(self._hotspot()[1])
+        try:
+          self._tethering_password = networkd.get_password(self._hotspot()[1])
+        except subprocess.CalledProcessError:
+          self._tethering_password = ""  # tried again before it's needed
         while not self._exit:
           self._step()
       except Exception as e:
@@ -268,7 +275,7 @@ class WifiManager:
       attempt = self._attempt
       if attempt is not None and re.match(rf"CTRL-EVENT-SSID-TEMP-DISABLED id={attempt.nid} .*reason=WRONG_KEY", event):
         self._clean_up()
-        if self._wifi_state.ssid == attempt.ssid:  # not if the user has picked another since
+        if self._requests.empty():  # not if the user has done something else since
           self._enqueue_callbacks(self._need_auth, attempt.ssid)
       elif event.startswith("CTRL-EVENT-CONNECTED"):
         self._last_scan = time.monotonic()  # it would lose DHCP's packets
@@ -287,7 +294,7 @@ class WifiManager:
         self._ctrl.request("SCAN TYPE=ONLY" if status.get("wpa_state") == "COMPLETED" else "SCAN")
 
   def _follow(self, status: dict[str, str], network: str):
-    joined = status.get("wpa_state") == "COMPLETED" and "ip_address" in status and status.get("ssid") == network
+    joined = status.get("wpa_state") == "COMPLETED" and "ip_address" in status and network == f"{status.get('id')} {status.get('ssid')}"
     attempt, prev = self._attempt, self._wifi_state
     done = attempt is not None and joined and status.get("id") == str(attempt.nid)
     if attempt is not None and done:
@@ -331,7 +338,7 @@ class WifiManager:
   def _sync_with_keyfiles(self, status: dict[str, str]):
     """The last UI may have died between changing a keyfile and wpa_supplicant's network"""
     joined = status.get("id") if status.get("wpa_state") == "COMPLETED" else None
-    saved = [(networkd.keyfile_ssid(cp), networkd.keyfile_id_str(cp)) for cp in networkd.read_keyfiles().values() if not networkd.is_hotspot(cp)]
+    saved = [(networkd.keyfile_ssid(cp), networkd.keyfile_id_str(cp)) for cp in networkd.read_keyfiles(strict=True).values() if not networkd.is_hotspot(cp)]
     nets = self._ctrl.networks()
     for nid, ssid in nets.items():
       # with a new password for a saved one there are two of that name, and as many files if it was written
@@ -404,18 +411,24 @@ class WifiManager:
   def _set_metered(self, metered: MeteredType):
     status = self._ctrl.status()
     for path, cp in networkd.read_keyfiles().items():
-      if networkd.keyfile_ssid(cp) == networkd.decode_ssid(status.get("ssid", "")):
+      if not networkd.is_hotspot(cp) and networkd.keyfile_ssid(cp) == networkd.decode_ssid(status.get("ssid", "")):
         cp["connection"]["metered"] = str(int(metered))
         networkd.write_keyfile(cp, path)
         self._ctrl.ok(f'SET_NETWORK {status["id"]} id_str "{int(metered)}"')
 
   def _hotspot(self) -> tuple[str, configparser.ConfigParser]:
-    for path, cp in networkd.read_keyfiles().items():
-      if networkd.is_hotspot(cp) and networkd.keyfile_ssid(cp) == self._tethering_ssid:
-        return path, cp
-    return "", networkd.new_keyfile(self._tethering_ssid, DEFAULT_TETHERING_PASSWORD, hotspot=True)
+    for strict in (False, True):  # one that can't be read only matters if ours isn't among the others
+      hotspots = {networkd.keyfile_ssid(cp): (path, cp) for path, cp in networkd.read_keyfiles(strict).items() if networkd.is_hotspot(cp)}
+      if self._tethering_ssid in hotspots:
+        return hotspots[self._tethering_ssid]
+    # everyone knows the default, so it's only for when there was no other. The name changes with the DongleId
+    others = [p for ssid, (_, cp) in hotspots.items() if ssid and (p := networkd.get_password(cp)) != DEFAULT_TETHERING_PASSWORD]
+    password = others[-1] if others else secrets.token_hex(8) if "" in hotspots else DEFAULT_TETHERING_PASSWORD
+    return "", networkd.new_keyfile(self._tethering_ssid, password, hotspot=True)
 
   def _start_tethering(self):
+    if not self._tethering_password:
+      self._tethering_password = networkd.get_password(self._hotspot()[1])
     self._clean_up()
     nid = self._ctrl.add_network({"ssid": self._tethering_ssid.encode().hex(), "mode": "2", "frequency": str(TETHERING_FREQUENCY),
                                   "key_mgmt": "WPA-PSK", "proto": "RSN", "pairwise": "CCMP",
@@ -424,13 +437,19 @@ class WifiManager:
     self._select(Attempt(self._tethering_ssid, nid, time.monotonic() + CONNECT_TIMEOUT_SECONDS))
 
   def _save_tethering_password(self, password: str):
+    if not 8 <= len(password.encode()) <= 63:
+      cloudlog.error("bad hotspot password")
+      return
+    path, cp = self._hotspot()
+    networkd.set_password(cp, password)
     # wifi_state is empty for a moment after a late reply
     if active := self.is_tethering_active() or self._ctrl.status().get("mode") == "AP":
       self._clean_up()  # or it could stay on with the old password
-    path, cp = self._hotspot()
-    networkd.set_password(cp, password)
-    networkd.write_keyfile(cp, path)
-    self._tethering_password = password
+    try:
+      networkd.write_keyfile(cp, path)
+      self._tethering_password = password
+    except (OSError, subprocess.CalledProcessError):
+      cloudlog.exception("couldn't save the hotspot's password")
     if active:
       self._start_tethering()
 

@@ -96,12 +96,15 @@ class WpaCtrl:
   def status(self) -> dict[str, str]:
     return dict(line.split("=", 1) for line in self.request("STATUS").splitlines() if "=" in line)
 
-  def networks(self) -> dict[int, str]:
-    """SSIDs by network id. A reply holds 4 KB, so ask for more until there are none."""
-    nets: dict[int, str] = {}
-    while page := self.request(f"LIST_NETWORKS LAST_ID={max(nets, default=-1)}").splitlines()[1:]:
-      nets |= {int(f[0]): decode_ssid(f[1]) for f in (line.split("\t") for line in page)}
+  def list_networks(self) -> list[list[str]]:
+    """(id, ssid, bssid, flags) each. A reply holds 4 KB, so ask for more until there are none."""
+    nets: list[list[str]] = []
+    while page := self.request(f"LIST_NETWORKS LAST_ID={nets[-1][0] if nets else -1}").splitlines()[1:]:
+      nets += [line.split("\t") for line in page]
     return nets
+
+  def networks(self) -> dict[int, str]:
+    return {int(n[0]): decode_ssid(n[1]) for n in self.list_networks()}
 
   def clean_up(self) -> None:
     """Back to the saved networks, all enabled: turns the hotspot off, and forgets what was only being tried"""
@@ -139,19 +142,30 @@ def sudo(*cmd: str) -> str:
   return subprocess.run(["sudo", *cmd], capture_output=True, check=True).stdout.decode()
 
 
-def read_keyfiles() -> dict[str, configparser.ConfigParser]:
-  """The saved Wi-Fi networks by path, the last used last."""
+def read_keyfiles(strict: bool = False) -> dict[str, configparser.ConfigParser]:
+  """The saved Wi-Fi networks by path, the last used last. Strict: raises CalledProcessError if one can't be read.
+  A damaged file that may have been the hotspot's is a hotspot without a name"""
   keyfiles = {}
   for path in sorted(filter(os.path.isfile, glob.glob(f"{KEYFILE_DIR}/*.nmconnection")), key=os.path.getmtime):
     cp = configparser.ConfigParser(interpolation=None, strict=False)
+    damaged = True
     try:
       text = sudo("cat", path)
       cp.read_string(re.sub(r" +$", lambda m: r"\s" * len(m[0]), text, flags=re.M))  # NetworkManager only escapes leading spaces
+      damaged = is_hotspot(cp) or "ipv4" not in cp  # that comes last
       if cp.get("connection", "type", fallback="") == "wifi" and 0 < len(keyfile_ssid(cp).encode()) <= 32:
         get_password(cp)
         keyfiles[path] = cp
-    except (configparser.Error, subprocess.CalledProcessError, KeyError, ValueError):
-      continue  # damaged, or for something else, like WPA-Enterprise
+        continue
+    except subprocess.CalledProcessError:
+      if strict:
+        raise
+      continue
+    except (configparser.Error, KeyError, ValueError):
+      pass  # damaged, or for something else, like WPA-Enterprise
+    if damaged and cp.get("wifi", "mode", fallback="") != "infrastructure":
+      keyfiles[path] = configparser.ConfigParser()
+      keyfiles[path]["wifi"] = {"mode": "ap"}
   return keyfiles
 
 
@@ -442,15 +456,16 @@ class Networkd:
     self.ctrl: WpaCtrl | None = None
     self.leases: dict[str, Dhcp] = {}
     self.addresses: dict[str, str] = {}  # the last by network
-    self.ssid, self.mode = JOINED.read_text() if JOINED.exists() else "", ""
+    self.network, self.mode = JOINED.read_text() if JOINED.exists() else "", ""
     self.trying: tuple[str, bool, list[list[str]]] = "", False, []  # while there's no address: joined this one, out of these
     self.trying_since = time.monotonic()
+    self.started = float("-inf")  # wpa_supplicant
 
   def drop(self, iface: str):
     if (dhcp := self.leases.pop(iface, None)) is not None:
       dhcp.sock.close()
       if iface == IFACE:
-        self.addresses[self.ssid] = dhcp.bound
+        self.addresses[self.network] = dhcp.bound
 
   def ethernet(self):
     ifaces = {os.path.basename(p) for p in glob.glob("/sys/class/net/eth[0-9]")}
@@ -478,18 +493,20 @@ class Networkd:
       self.trying_since = min(self.trying_since, time.monotonic() - 40)  # a UI that's alive gives up by itself
     status = ctrl.status()
     up = status.get("wpa_state") == "COMPLETED"
-    ssid, mode = (status.get("ssid", ""), status.get("mode", "")) if up else ("", "")
-    if adopted or (ssid, mode) != (self.ssid, self.mode):
-      log.info("%s %s", status.get("wpa_state"), ssid)
+    network, mode = (f"{status.get('id')} {status.get('ssid')}", status.get("mode", "")) if up else ("", "")
+    if adopted or (network, mode) != (self.network, self.mode):
+      log.info("%s %s", status.get("wpa_state"), network)
       self.drop(IFACE)
       if mode != "AP" and (self.mode == "AP" or address(IFACE) == HOTSPOT_IP):
         set_hotspot(False)
-      elif not (adopted and up and ssid == self.ssid):
+      elif not (adopted and up and network == self.network):
         flush(IFACE)
       if mode == "station":
-        self.leases[IFACE] = Dhcp(IFACE, address(IFACE) or self.addresses.get(ssid, ""))
-      self.ssid, self.mode = ssid, mode
-      JOINED.write_text(ssid)
+        ip = address(IFACE)
+        dhcp = self.leases[IFACE] = Dhcp(IFACE, ip or self.addresses.get(network, ""))
+        dhcp.bound, dhcp.expires = ip, time.monotonic() + 45  # an adopted one has to be confirmed too
+      self.network, self.mode = network, mode
+      JOINED.write_text(network)
     share = status.get("id_str") == "share"
     if mode == "AP" and not (dnsmasq_running() and FORWARDING.read_text() == f"{int(share)}\n"):
       set_hotspot(True, share)
@@ -497,20 +514,20 @@ class Networkd:
     if mode == "AP" or address(IFACE):
       self.trying = "", False, []
       return
-    networks = ctrl.request("LIST_NETWORKS").splitlines()[1:]
-    enabled = [n.split("\t")[:2] for n in networks if "[DISABLED]" not in n.split("\t")[-1]]
+    networks = ctrl.list_networks()
+    enabled = [n[:2] for n in networks if "[DISABLED]" not in n[-1]]
     # the UI disables the saved networks while it tries one, for 30 s at most
     by_ui = len(enabled) < len(networks)
-    trying = self.ssid, by_ui, enabled
-    if (by_ui and trying != self.trying) or self.ssid != self.trying[0]:
+    trying = self.network, by_ui, enabled
+    if (by_ui and trying != self.trying) or self.network != self.trying[0]:
       self.trying_since = time.monotonic()
     self.trying = trying
     late = time.monotonic() > self.trying_since + 45
     if by_ui and (late or UI_SOCKET.encode() not in Path("/proc/net/unix").read_bytes()):
       log.warning("the UI is gone, back to the saved networks")  # it died or hangs. Nobody else would enable them
       ctrl.clean_up()
-    elif late and self.ssid:
-      log.warning("%s gives no address, trying others", self.ssid)
+    elif late and self.network:
+      log.warning("%s gives no address, trying others", self.network)
       ctrl.request(f"BSSID_IGNORE {status.get('bssid')}")
       ctrl.ok("REASSOCIATE")
       self.trying_since = time.monotonic()
@@ -527,7 +544,8 @@ class Networkd:
         log.warning("starting wpa_supplicant: %r", e)
         self.ctrl = None
         self.drop(IFACE)
-        if start_supplicant():
+        if start_supplicant() and time.monotonic() > self.started + 5:  # or it dies each time, then take a break
+          self.started = time.monotonic()
           return
         if address(IFACE) or _dns.get(IFACE):
           flush(IFACE)  # so LTE takes over

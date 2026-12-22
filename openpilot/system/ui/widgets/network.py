@@ -232,10 +232,14 @@ class AdvancedNetworkSettings(Widget):
 
   def _edit_tethering_password(self):
     def update_password(result: DialogResult):
+      password = self._keyboard.text
       if result != DialogResult.CONFIRM:
         return
+      if len(password.encode()) > 63:
+        self._keyboard.set_title(tr("Enter new tethering password"), tr("Too long"))
+        gui_app.push_widget(self._keyboard)
+        return
 
-      password = self._keyboard.text
       self._wifi_manager.set_tethering_password(password)
       self._tethering_password_action.set_enabled(False)
 
