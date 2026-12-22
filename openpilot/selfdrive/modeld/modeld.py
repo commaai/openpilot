@@ -173,8 +173,13 @@ class ModelState:
 
     stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
     self.frame_copy_size = stride * (y_height + uv_height)
+    warp_artifact = load_model(f'driving_warp_{cam_w}x{cam_h}', chestnut)
+    self.zero_copy_warp = self.model_device.startswith('QCOM') and 'input_frame_0' in warp_artifact['input_specs']
+    self.can_map_blob = self.zero_copy_warp and hasattr(Device[self.model_device].iface, 'map')
+    self._blob_cache: dict[int, Tensor] = {}
+    self._fallback_frames: list[Tensor] | None = None
     self.pack_inputs()
-    self.run_warp = load_model(f'driving_warp_{cam_w}x{cam_h}', chestnut)['run']
+    self.run_warp = warp_artifact['run']
     self.run_model = jits['run']
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
@@ -187,29 +192,57 @@ class ModelState:
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
                                    if name not in self.state_pairs and name != 'new_img'}
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
-    self.input_host = Tensor(self.packed_input, device='NPY')
-    self.input_device = self.input_host.to(self.model_device)
-    self.copy_inputs = compile_copy(self.input_device)
-    self.copy_inputs()
+    total_size = npy_size if self.zero_copy_warp else npy_size + 2 * self.frame_copy_size
+    if self.model_device.startswith('QCOM'):
+      # QCOM KGSL/MSM allocations are CPU-mapped write-combining memory; stage inputs directly to avoid extra copies.
+      self.input_device = Tensor(np.zeros(total_size, dtype=np.uint8), device=self.model_device).realize()
+      self.packed_input = np.frombuffer(self.input_device._buffer().host.view(fmt='B').mv, dtype=np.uint8)
+      self.copy_inputs: Callable[[], Tensor] = lambda: self.input_device
+    else:
+      self.packed_input = np.zeros(total_size, dtype=np.uint8)
+      self.input_host = Tensor(self.packed_input, device='NPY')
+      self.input_device = self.input_host.to(self.model_device)
+      self.copy_inputs = compile_copy(self.input_device)
+      self.copy_inputs()
     self.npy = {}
     offset = 0
     for name, shape in shapes.items():
       self.npy[name] = np.ndarray(shape, dtype=np.float32, buffer=self.packed_input, offset=offset)
       self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.float32, offset)
       offset += round_up(self.npy[name].nbytes, 128)
-    self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
-    self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
-                        'M_inv': self.input_queues.pop('tfm')}
+    tfm_tensor = self.input_queues.pop('tfm')
+    if self.zero_copy_warp:
+      self.frames = np.empty((0,), dtype=np.uint8)
+      self.warp_inputs = {'M_inv': tfm_tensor}
+    else:
+      self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
+      self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
+                          'M_inv': tfm_tensor}
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
 
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
           inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
-    for i, key in enumerate(self.vision_input_names):
-      np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
-      self.npy['tfm'][i] = transforms[key]
+    if self.zero_copy_warp:
+      for i, key in enumerate(self.vision_input_names):
+        buf = bufs[key]
+        arr = np.frombuffer(buf.data, dtype=np.uint8, count=self.frame_copy_size)
+        if self.can_map_blob and hasattr(buf, 'fd'):
+          ptr = arr.ctypes.data
+          if ptr not in self._blob_cache:
+            self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_copy_size,), dtype='uint8', device=self.model_device)
+          self.warp_inputs[f'input_frame_{i}'] = self._blob_cache[ptr]
+        else:
+          if self._fallback_frames is None:
+            self._fallback_frames = [Tensor(np.zeros(self.frame_copy_size, dtype=np.uint8), device=self.model_device).realize() for _ in range(2)]
+          np.copyto(np.frombuffer(self._fallback_frames[i]._buffer().host.view(fmt='B').mv, dtype=np.uint8), arr)
+          self.warp_inputs[f'input_frame_{i}'] = self._fallback_frames[i]
+        self.npy['tfm'][i] = transforms[key]
+    else:
+      for i, key in enumerate(self.vision_input_names):
+        np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
+        self.npy['tfm'][i] = transforms[key]
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0

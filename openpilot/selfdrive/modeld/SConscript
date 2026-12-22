@@ -24,8 +24,11 @@ tinygrad_files = ["#"+x for x in glob.glob(env.Dir("#tinygrad_repo").relpath + "
 
 camera_configs = [(c.width, c.height) for c in (_ar_ox_fisheye, _os_fisheye)]
 
+qcom_opt_deps = []
 if arch == 'comma_arm64':
-  tg_flags = 'DEV=QCOM:IR3 IMAGE=1 FLOAT16=1 NOLOCALS=1 JIT_BATCH_SIZE=0 OPENPILOT_HACKS=1'
+  lenv.PrependENVPath('PYTHONPATH', Dir('qcom_opt').abspath)
+  qcom_opt_deps = [File('qcom_opt/sitecustomize.py'), File('qcom_opt/a6xx_gemm.py')]
+  tg_flags = 'DEV=QCOM IMAGE=1 FLOAT16=1 NOLOCALS=1 JIT_BATCH_SIZE=0 OPENPILOT_HACKS=1 OPENPILOT_QCOM_OPT=1'
 else:
   # JIT=2 disables graph batching, which produces incorrect outputs after buffers change.
   # Use Apple's clang for the CPU helper runtime without requiring libLLVM.
@@ -45,7 +48,7 @@ def compile_model(onnx_path, output_path):
          f'"{onnx_path}" "{output_path}" --benchmark-runs 1')
   lenv.Command(
     output_path,
-    tinygrad_files + [onnx_path, Value(cmd)],
+    tinygrad_files + qcom_opt_deps + [onnx_path, Value(cmd)],
     Action(cmd, "  [ONNX] $TARGET"),
   )
 
@@ -53,14 +56,22 @@ compile_model('models/dmonitoring_model.onnx', 'models/dmonitoring_model_tinygra
 compile_model('models/driving_supercombo.onnx', 'models/driving_tinygrad.safetensors')
 
 model_w, model_h = MEDMODEL_INPUT_SIZE
+qcom_driving_warp = File('qcom_opt/compile_driving_warp.py')
 for cam_w, cam_h in camera_configs:
   warp_path = File(f"models/driving_warp_{cam_w}x{cam_h}_tinygrad.safetensors").abspath
   stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
-  cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_warp.py" '
-         f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
-         f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 '
-         f'--output {warp_path}')
-  lenv.Command(warp_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  if arch == 'comma_arm64':
+    cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{qcom_driving_warp.abspath}" '
+           f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
+           f'--warp-to {model_w}x{model_h} --output {warp_path}')
+    extra_deps = [qcom_driving_warp]
+  else:
+    cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_warp.py" '
+           f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
+           f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 '
+           f'--output {warp_path}')
+    extra_deps = []
+  lenv.Command(warp_path, tinygrad_files + qcom_opt_deps + warp_deps + extra_deps + [Value(cmd)], cmd)
 
 dm_w, dm_h = DM_INPUT_SIZE
 for cam_w, cam_h in camera_configs:
@@ -69,4 +80,4 @@ for cam_w, cam_h in camera_configs:
   cmd = (f'{tg_flags} {mac_brew_string} python3 "{compiler}/compile_warp.py" '
          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size} --warp-to {dm_w}x{dm_h} '
          f'--layout luma --border-fill 16 --transform-device NPY --output {dm_path}')
-  lenv.Command(dm_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  lenv.Command(dm_path, tinygrad_files + qcom_opt_deps + warp_deps + [Value(cmd)], cmd)
