@@ -324,6 +324,8 @@ def main():
             observation_input_invalid[which] += 1
           elif res == HandleLogResult.SUCCESS:
             observation_input_invalid[which] *= input_invalid_decay[which]
+          # recover in INPUT_INVALID_RECOVERY no matter how long the inputs were bad
+          observation_input_invalid[which] = min(observation_input_invalid[which], input_invalid_limit[which])
     else:
       filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
 
