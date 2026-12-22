@@ -65,17 +65,19 @@ def get_security_type(flags: str) -> SecurityType:
 def parse_scan_results(results: list[list[str]], tethering_ssid: str | None) -> list[Network]:
   """The strongest access point of each network"""
   networks: dict[str, Network] = {}
-  for _, dbm, flags, ssid in results:
+  for _, dbm, flags, ssid in sorted(results, key=lambda r: int(r[1])):  # the strongest of a name last
     strength = round((max(-100, min(-40, int(dbm))) + 100) / 60 * 100)  # NetworkManager's scale
-    if ssid.strip("\0") and (ssid not in networks or strength > networks[ssid].strength):
-      networks[ssid] = Network(ssid, strength, get_security_type(flags), ssid == tethering_ssid)
+    if ssid.strip("\0"):
+      networks[ssid] = Network(ssid, strength, get_security_type(flags), False)
+  if tethering_ssid is not None:  # a scan doesn't show it
+    networks[tethering_ssid] = Network(tethering_ssid, 100, SecurityType.WPA, True)
   return list(networks.values())
 
 
 class WifiManager:
   """networkd runs Wi-Fi. This sends it what the user wants, and shows the state it sends back"""
   def __init__(self):
-    self._active = True  # used to not run when not in settings
+    self._active = True  # networkd scans while this is on
     self._ipv4_forward = False
 
     self._sock: socket.socket | None = None
@@ -158,6 +160,12 @@ class WifiManager:
 
   def _request(self, *request, **state):
     self._state = {**self._state, **state}
+    self._send(*request)
+    if self._sock is None:  # networkd hangs up when nobody reads for minutes, like under the big screen's keyboard
+      self._connect()
+      self._send(*request)
+
+  def _send(self, *request):
     self._sent += 1
     try:
       if self._sock is not None:
@@ -167,7 +175,7 @@ class WifiManager:
 
   def set_active(self, active: bool):
     self._active = active
-    self._request("active", active)
+    self._request("active", active, **({} if active else {"wrong_password": None}))  # no dialog when it's opened hours later
 
   def set_ipv4_forward(self, enabled: bool):
     self._ipv4_forward = enabled
@@ -203,7 +211,7 @@ class WifiManager:
       sock.close()
       return
     self._sock, self._sent = sock, 0
-    self._request("active", self._active)
+    self._send("active", self._active)
 
   def _disconnect(self):
     if self._sock is not None:
@@ -235,14 +243,17 @@ class WifiManager:
     prev, prev_wrong = self.wifi_state, self._state["wrong_password"]
     self._state = state
     self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None)
+    self._call(self._networks_updated, self.networks)
     if state["wrong_password"] and prev_wrong == "":  # not from before we were started
       self._call(self._need_auth, state["wrong_password"])
-    if self.wifi_state != prev and self.wifi_state.status != ConnectStatus.CONNECTING:
-      self._call(self._activated if self.wifi_state.status == ConnectStatus.CONNECTED else self._disconnected)
+    # also if it's what the user wanted, or if it's trying another one by now
+    if self.wifi_state.status == ConnectStatus.DISCONNECTED or (self.wifi_state.status == ConnectStatus.CONNECTING and self.wifi_state.ssid != prev.ssid):
+      self._call(self._disconnected)
+    elif self.wifi_state != prev and self.wifi_state.status == ConnectStatus.CONNECTED:
+      self._call(self._activated)
     forgetting, self._forgetting = self._forgetting, []
     for ssid in forgetting:
       self._call(self._forgotten, ssid)
-    self._call(self._networks_updated, self.networks)
 
   def _call(self, callbacks: list[Callable], *args):
     for cb in callbacks:

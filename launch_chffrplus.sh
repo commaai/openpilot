@@ -80,7 +80,7 @@ function launch {
   # hardware specific init
   if [ -f /AGNOS ]; then
     agnos_init
-    # after agnos_init, the AGNOS updater needs NetworkManager. This can go once AGNOS starts it
+    # after agnos_init, the AGNOS updater needs NetworkManager. It replaces AGNOS's own networkd if that's another version
     until setsid -w python3 "$DIR/openpilot/system/networkd.py" < /dev/null &> /dev/null; do sleep 1; done &
   fi
 

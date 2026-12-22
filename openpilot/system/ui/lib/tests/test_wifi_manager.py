@@ -1,7 +1,9 @@
 import contextlib
+import fcntl
 import hashlib
 import os
 import re
+import signal
 import socket
 import tempfile
 import threading
@@ -11,7 +13,8 @@ from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.system import networkd
-from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, SecurityType, WifiManager, WifiState, get_security_type, parse_scan_results
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, Network, SecurityType, WifiManager, WifiState, get_security_type, \
+                                                    parse_scan_results
 
 HOTSPOT = "weedle"
 
@@ -25,6 +28,7 @@ class FakeSupplicant:
     self.commands: list[str] = []
     self.clients: set[bytes] = set()
     self.busy = False
+    self.wpa_state = "COMPLETED"
     self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     self.sock.bind(path)
     self.late = b"nothing"
@@ -36,7 +40,8 @@ class FakeSupplicant:
       if addr is None:  # stopped
         self.sock.close()
         return
-      self.clients.add(addr)
+      if cmd == b"ATTACH":
+        self.clients.add(addr)
       reply = self.handle(cmd.decode())
       if cmd.startswith(self.late):
         time.sleep(0.2)
@@ -71,10 +76,10 @@ class FakeSupplicant:
       if self.current is None:
         return "wpa_state=DISCONNECTED\n"
       net = self.nets[self.current]
-      return f"ssid={self.escape(self.ssid(self.current))}\nid={self.current}\nid_str={net.get('id_str', '').strip(chr(34))}\nwpa_state=COMPLETED\n" + \
+      return f"ssid={self.escape(self.ssid(self.current))}\nid={self.current}\nid_str={net.get('id_str', '').strip(chr(34))}\nwpa_state={self.wpa_state}\n" + \
              f"mode={'AP' if net.get('mode') == '2' else 'station'}\n"
     elif name == "ADD_NETWORK":
-      self.nets[nid := max(self.nets, default=-1) + 1] = {}  # it reuses them too
+      self.nets[nid := max(self.nets, default=-1) + 1] = {"off": "1"}  # it reuses them too
       return f"{nid}\n"
     elif name == "SET_NETWORK":
       if args[1] == "ssid" and len(args[2]) > 64:
@@ -95,14 +100,20 @@ class FakeSupplicant:
       self.current = max(good, key=lambda n: int(self.nets[n].get("priority", 0)), default=None)
     elif name == "SELECT_NETWORK":
       nid = int(args[0])
+      for n, net in self.nets.items():
+        net.pop("off", None) if n == nid else net.update(off="1")
       self.current = nid if self.works(nid) else None
       if self.current is None and self.ssid(nid) in self.psks:
         self.event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={nid} ssid="{self.ssid(nid)}" auth_failures=1 duration=10 reason=WRONG_KEY')
     elif name == "SCAN" and self.busy:
       return "FAIL-BUSY\n"
-    elif name == "BSS":  # two to a page
-      first = int(args[0].removeprefix("RANGE=").removesuffix("-"))
-      return "".join(f"id={i}\nlevel=-50\nflags=[WPA2-PSK-CCMP][ESS]\nssid={self.escape(s)}\n" for i, s in list(enumerate(self.psks))[first:first + 2])
+    elif name == "BSS":  # 4 KB at most, and it writes over the end of the one before when a WPA3 network doesn't fit
+      first, _, last = args[0].removeprefix("RANGE=").replace("ALL", "0-").partition("-")
+      page = ""
+      for i, s in list(enumerate(self.psks))[int(first):int(last or 9999) + 1]:
+        ap = f"id={i}\n" + (args[1] != "MASK=0x1") * f"level=-50\nflags=[WPA2-PSK+SAE-CCMP][SAE-H2E][ESS]\nssid={self.escape(s)}\n"
+        page = page + ap if len(page + ap) < 4096 else page[:-1]
+      return page
     return "OK\n"
 
 
@@ -122,6 +133,7 @@ class TestWifi(OpenpilotTestCase):
     self.wpa: FakeSupplicant | None = None
     self.psks = {"home": "password-home", "cafe": "password-cafe"}
     self.run_calls: list[tuple[str, ...]] = []
+    self.expected: tuple[type[Exception], ...] = ()  # what a step may raise, main() goes on after it
     self.dnsmasq = mock.Mock(poll=lambda: None)
     self.flush, self.stop_hotspot, self.start_hotspot = mock.Mock(), mock.Mock(), mock.Mock(return_value=self.dnsmasq)
     self.dhcp_starts: list[str] = []
@@ -151,7 +163,7 @@ class TestWifi(OpenpilotTestCase):
     self.start_networkd()
     self.start_ui()
 
-  def run_cmd(self, *cmd, check=True):
+  def run_cmd(self, *cmd, may_fail=False):
     self.run_calls.append(cmd)
     if cmd[0] == "pkill" and "wpa_supplicant" in cmd and self.wpa is not None:
       self.wpa.stop()
@@ -176,10 +188,8 @@ class TestWifi(OpenpilotTestCase):
 
   def run_for(self, steps: int = 5, ui: bool = True):
     for _ in range(steps):
-      try:
+      with contextlib.suppress(*self.expected):
         self.networkd.step()
-      except Exception as e:  # as in main()
-        self.error = e
       if ui:
         self.wm.process_callbacks()
 
@@ -211,19 +221,57 @@ class TestWifi(OpenpilotTestCase):
     nets = self.fake.nets
     assert {self.fake.ssid(n) for n in nets} == {"home", "cafe"} and max(nets, key=lambda n: int(nets[n]["priority"])) == next(
       n for n in nets if self.fake.ssid(n) == "home")
+    assert not any("off" in n for n in nets.values())
+
+  def test_only_the_pick(self):  # wpa_supplicant would start with a saved one, and may ignore the pick during that
+    self.connect("home")
+    for pick in (lambda: self.wm.connect_to_network("cafe", "password-cafe"), lambda: self.wm.activate_connection("home"),
+                 lambda: self.wm.set_tethering_active(True), lambda: self.wm.set_tethering_password("new password")):
+      self.fake.commands.clear()
+      pick()
+      self.run_for()
+      commands = self.fake.commands
+      assert "ENABLE_NETWORK all" not in commands[:next(i for i, c in enumerate(commands) if c.startswith("SELECT_NETWORK"))]
+      assert self.wm.is_tethering_active() or not any("off" in n for n in self.fake.nets.values())
 
   def test_wrong_password(self):
+    self.expected = (KeyError,)
     self.connect("home")
     for i in range(1, 3):  # the second time on the same network too
       self.connect("cafe", "wrong password")
       assert self.calls.count(("need_auth", "cafe")) == i
-    assert self.files() == {"home": "password-home"} and list(self.fake.nets) == [0]
+    assert self.files() == {"home": "password-home"} and list(self.fake.nets) == [0] and "off" not in self.fake.nets[0]
     self.wm.activate_connection("nobody")  # it can't even try that
     self.run_for()
     assert self.calls.count(("need_auth", "cafe")) == 2
     self.connect("cafe", "wrong password")
     self.start_ui()  # this one hasn't asked
     assert ("need_auth", "cafe") not in self.calls
+
+  def test_wrong_password_right_before_the_next_try(self):  # which may get the same id
+    self.connect("home")
+    self.connect("cafe")
+    self.dhcp = False
+    for nid, ssid, pick in ((0, "home", lambda: self.networkd.do_activate("home")),
+                            (2, "cafe", lambda: self.networkd.do_connect("cafe", "password-cafe", False))):
+      self.fake.event(f"CTRL-EVENT-SSID-TEMP-DISABLED id={nid} auth_failures=1 duration=10 reason=WRONG_KEY")
+      pick()
+      self.run_for()
+      assert self.wm.connecting_to_ssid == ssid
+
+  def test_still_on_the_old_network(self):  # the new one, with a wrong password, isn't saved yet
+    self.connect("home")
+    handle = self.fake.handle
+    with mock.patch.object(self.fake, "handle", lambda cmd: "OK\n" if cmd.startswith("SELECT") else handle(cmd)):
+      self.connect("cafe", "wrong password")
+    assert self.files() == {"home": "password-home"} and self.wm.connecting_to_ssid == "cafe"
+
+  def test_hidden(self):  # it's only found if it's asked for, also after a restart
+    self.wm.connect_to_network("home", "password-home", hidden=True)
+    self.run_for()
+    self.start_networkd()
+    self.run_for()
+    assert [n["scan_ssid"] for n in self.fake.nets.values()] == ["1"]
 
   def test_wrong_password_keeps_the_saved_one(self):
     self.connect("home")
@@ -245,12 +293,54 @@ class TestWifi(OpenpilotTestCase):
     self.run_for()
     assert self.wm.connected_ssid == "home" and ("need_auth", "cafe") not in self.calls
 
+  def test_too_short_password(self):  # it doesn't cost the network we're on
+    self.expected = (ValueError,)
+    self.connect("home")
+    self.fake.commands.clear()
+    self.connect("cafe", "short")
+    assert self.wm.connected_ssid == "home" and not any(c.startswith("SELECT") for c in self.fake.commands)
+
+  def test_wrong_password_after_the_page_was_closed(self):  # no dialog hours later
+    self.dhcp = False
+    self.connect("home")
+    self.wm.set_active(False)
+    self.fake.event("CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"home\" auth_failures=1 duration=10 reason=WRONG_KEY")
+    self.run_for()
+    self.wm.set_active(True)
+    self.run_for()
+    assert self.networkd.wrong_password == "home" and ("need_auth", "home") not in self.calls
+
+  def test_no_scan_while_the_hotspot_starts(self):
+    self.wm.set_tethering_active(True)
+    self.wm.process_callbacks()
+    with mock.patch.object(self.fake, "works", return_value=False):
+      self.run_for()
+      assert self.wm.is_tethering_active() and self.scans() == self.scans() == []
+
+  def test_no_scan_without_an_address(self):  # it would lose DHCP's packets, also in the step in which the pick fails
+    self.dhcp = False
+    self.connect("home")
+    self.fake.commands.clear()
+    for _ in range(networkd.CONNECT_TIMEOUT // 6 + 1):
+      self.now += networkd.SCAN_PERIOD + 1
+      self.run_for(1)
+      assert not any(c.startswith("SCAN") for c in self.fake.commands)
+
+  def test_list_comes_before_the_wrong_password(self):  # the big screen looks the network up in it
+    self.wm.connect_to_network("hidden", "wrong password", hidden=True)
+    self.calls.clear()
+    self.wm._update({**self.wm._state, "networks": [("0", "-50", "[WPA2-PSK-CCMP]", "hidden")], "ssid": None, "wrong_password": "hidden"})
+    assert self.calls[:2] == [("networks_updated",), ("need_auth", "hidden")]
+
   def test_timeout(self):
     self.connect("home")
     self.dhcp = False
     self.connect("cafe")
-    assert self.wm.connecting_to_ssid == "cafe"
-    self.now += 31
+    self.calls.clear()
+    self.now += 29
+    self.run_for()
+    assert self.wm.connecting_to_ssid == "cafe" and ("disconnected",) not in self.calls
+    self.now += 2
     self.run_for()
     assert self.wm.connecting_to_ssid is None and ("disconnected",) in self.calls and self.files() == {"home": "password-home"}
 
@@ -260,6 +350,13 @@ class TestWifi(OpenpilotTestCase):
       wm = WifiManager()
       wm.process_callbacks()
     assert wm.networks == []
+
+  def test_networkd_is_gone(self):  # its socket's file stays
+    self.connect("home")
+    self.networkd.server.close()
+    self.wm._disconnect()
+    self.wm.process_callbacks()
+    assert self.wm.wifi_state == WifiState()
 
   def test_ui_dies(self):  # at any point: networkd finishes by itself
     for steps in range(5):
@@ -293,12 +390,29 @@ class TestWifi(OpenpilotTestCase):
     priority = {self.fake.ssid(n): int(net["priority"]) for n, net in self.fake.nets.items()}
     assert -2**31 <= priority["cafe"] < priority["home"] < 2**31
 
+  def test_other_keyfiles(self):  # a damaged one, and the hotspot's
+    self.connect("home")
+    self.connect("cafe")
+    (self.keyfiles / "damaged.nmconnection").write_text("damaged")
+    self.wm.set_tethering_password("new password")
+    self.run_for()
+    self.start_networkd()
+    self.run_for()
+    assert set(self.networkd.saved) == {"home", "cafe"}
+    self.wm.forget_connection("cafe")
+    self.wm.forget_connection(HOTSPOT)
+    self.run_for()
+    assert self.files() == {"home": "password-home", HOTSPOT: "new password"}
+
   def test_disk_full(self):
+    self.expected = (OSError,)
     with mock.patch.object(networkd, "write_keyfile", side_effect=OSError):
       self.connect("home")
     assert self.wm.connected_ssid == "home" and self.files() == {}
-    self.wm.set_current_network_metered(MeteredType.YES)  # can't be saved either
-    self.run_for()
+    with mock.patch.object(networkd, "write_keyfile", side_effect=OSError):
+      self.wm.set_current_network_metered(MeteredType.YES)  # can't be saved either. It counts until the next start, like the network
+      self.run_for()
+    assert self.wm.current_network_metered == MeteredType.YES
     self.wm.forget_connection("home")
     self.run_for()
     assert self.wm.connected_ssid is None and self.fake.nets == {}
@@ -309,6 +423,13 @@ class TestWifi(OpenpilotTestCase):
     self.wm.forget_connection("cafe")
     self.run_for()
     assert ("forgotten", "cafe") in self.calls and self.wm.connected_ssid == "home" and self.files() == {"home": "password-home"}
+
+  def test_forget_while_joining(self):
+    self.dhcp = False
+    self.connect("cafe")
+    self.wm.forget_connection("cafe")
+    self.run_for()
+    assert not self.fake.nets and self.networkd.attempt is None
 
   def test_forget_without_wlan0(self):
     self.connect("home")
@@ -331,6 +452,7 @@ class TestWifi(OpenpilotTestCase):
     assert self.files() == {"cafe": "password-cafe"}
 
   def test_late_reply(self):  # it isn't taken for the next one's
+    self.expected = (TimeoutError,)
     self.connect("home")
     self.connect("cafe")
     ctrl = self.networkd.ctrl
@@ -394,6 +516,7 @@ class TestWifi(OpenpilotTestCase):
     self.run_for()
     assert self.wm.connected_ssid == HOTSPOT and self.wm.ipv4_address == networkd.HOTSPOT_IP
     self.start_hotspot.assert_called_once_with(True)
+    assert self.wm.networks[0].ssid == HOTSPOT and self.wm.networks[0].is_tethering  # the screens show it in the list
     self.start_ui()  # a UI restart leaves it on
     assert self.wm.is_tethering_active() and not self.wm.is_connection_saved(HOTSPOT)
     self.wm.forget_connection(HOTSPOT)
@@ -403,7 +526,15 @@ class TestWifi(OpenpilotTestCase):
     self.run_for()
     assert not self.wm.is_tethering_active() and len(self.fake.nets) == 1 and self.networkd.dnsmasq is None
 
+  def test_hotspot_name(self):  # phones know it by that
+    with mock.patch("openpilot.system.ui.lib.wifi_manager.Params", lambda: {"DongleId": "0123456789abcdef"}):
+      self.start_ui()
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    assert self.wm.connected_ssid == self.fake.ssid(0) == "weedle-0123" and self.scans() == []  # and would lose it during a scan
+
   def test_hotspot_password(self):
+    self.expected = (ValueError, OSError)
     assert self.wm.tethering_password == networkd.DEFAULT_HOTSPOT_PASSWORD
     self.wm.set_tethering_active(True)
     self.run_for()
@@ -422,6 +553,72 @@ class TestWifi(OpenpilotTestCase):
       assert self.wm.tethering_password == networkd.hotspot_password() == password and self.files() == {HOTSPOT: password}
       assert self.wm.connected_ssid == HOTSPOT and [n["psk"] for n in self.fake.nets.values()] == [networkd.wpa_psk(HOTSPOT, password)]
 
+  def test_hotspot_password_is_replaced_at_once(self):  # there are never two, if the power goes
+    self.wm.set_tethering_password("old password")
+    self.run_for()
+    with mock.patch.object(networkd.os, "unlink", side_effect=OSError):
+      self.wm.set_tethering_password("new password")
+      self.run_for()
+    assert self.files() == {HOTSPOT: "new password"} and len(list(self.keyfiles.iterdir())) == 1
+
+  def test_hotspot_password_power_cut(self):  # at any point, with the clock behind: the old one or the new one
+    for cut in range(6):
+      for f in self.keyfiles.iterdir():
+        f.unlink()
+      for used, password in ((1000, "older password"), (2000, "old password"), (3000, networkd.DEFAULT_HOTSPOT_PASSWORD)):
+        networkd.write_keyfile(networkd.new_keyfile(f"weedle-{used}", password, hotspot=True), str(self.keyfiles / f"{used}.nmconnection"), used)
+      self.start_networkd()
+      self.networkd.step()
+      real = {"rename": os.rename, "unlink": os.unlink}
+      done: list[str] = []
+
+      def step(name, *args, real=real, done=done, cut=cut):
+        if len(done) == cut:
+          raise KeyboardInterrupt
+        real[name](*args)
+        done.append(name)
+
+      with mock.patch.object(networkd.time, "time", return_value=5.), mock.patch.object(networkd.os, "rename", lambda *a, step=step: step("rename", *a)), \
+           mock.patch.object(networkd.os, "unlink", lambda *a, step=step: step("unlink", *a)), contextlib.suppress(KeyboardInterrupt):
+        self.networkd.do_hotspot_password("weedle", "new password")
+      assert networkd.hotspot_password() == ("new password" if done else "old password"), done
+    assert done == ["rename", "unlink", "unlink"]
+
+  def test_hotspot_password_back_to_default_power_cut(self):  # not one from before the current one
+    for used, password in ((1000, "older password"), (2000, "current password")):
+      networkd.write_keyfile(networkd.new_keyfile(f"weedle-{used}", password, hotspot=True), str(self.keyfiles / f"{used}.nmconnection"), used)
+    self.start_networkd()
+    with mock.patch.object(networkd.os, "unlink", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+      self.networkd.do_hotspot_password("weedle", networkd.DEFAULT_HOTSPOT_PASSWORD)
+    assert networkd.hotspot_password() == "current password"
+
+  def test_hotspot_while_waiting_for_an_address(self):  # it gets the same id, and is up before the next STATUS
+    self.dhcp = False
+    self.connect("home")
+    assert networkd.IFACE in self.networkd.leases
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    assert self.networkd.dnsmasq is not None and networkd.IFACE not in self.networkd.leases
+
+  def test_hotspot_in_the_step_of_a_timeout(self):
+    self.dhcp = False
+    self.connect("home")
+    self.now += networkd.CONNECT_TIMEOUT + 1
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    assert self.networkd.dnsmasq is not None and networkd.IFACE not in self.networkd.leases
+
+  def test_hotspot_off_before_it_was_on(self):  # the screen doesn't stay on "CONNECTING" for the network before it
+    self.dhcp = False
+    self.connect("home")
+    self.start_hotspot.return_value = None
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    self.calls.clear()
+    self.wm.set_tethering_active(False)
+    self.run_for()
+    assert ("disconnected",) in self.calls and self.wm.wifi_state == WifiState()
+
   def test_hotspot_password_before_wlan0_is_there(self):
     self.ifaces = []
     self.run_for()
@@ -435,6 +632,28 @@ class TestWifi(OpenpilotTestCase):
     self.stop_hotspot.reset_mock()
     self.connect("home")
     assert self.stop_hotspot.called and self.wm.connected_ssid == "home"
+
+  def test_bad_pick_leaves_the_hotspot_on(self):
+    self.expected = (ValueError, KeyError)
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    for pick in (lambda: self.wm.connect_to_network("x" * 33, "password"), lambda: self.wm.activate_connection("nobody"),
+                 lambda: self.wm.connect_to_network("home", "x" * 64)):  # only a key may be that long
+      pick()
+      self.run_for()
+      assert self.wm.is_tethering_active() and self.wm.connected_ssid == HOTSPOT and len(self.fake.nets) == 1
+
+  def test_bad_hotspot_name(self):  # not from our UI. The saved networks aren't left disabled
+    self.expected = (ValueError,)
+    self.connect("home")
+    self.wm.set_tethering_active(True)
+    self.run_for()
+    self.wm._request("hotspot", True, "x" * 33, False)
+    self.run_for()
+    assert self.wm.is_tethering_active() and self.wm.connected_ssid == HOTSPOT
+    self.wm.set_tethering_active(False)
+    self.run_for()
+    assert not any("off" in n for n in self.fake.nets.values())
 
   def test_client_network_named_like_the_hotspot(self):
     self.psks[HOTSPOT] = "password-weedle"
@@ -490,6 +709,13 @@ class TestWifi(OpenpilotTestCase):
     self.stop_hotspot.assert_called()
     assert not self.wm.is_tethering_active() and self.wm.wifi_state == WifiState()
 
+  def test_starts_with_the_link_down(self):  # or a driver whose hotspot was killed never starts another one
+    self.run_calls.clear()
+    self.start_networkd()
+    self.run_for()
+    down = self.run_calls.index(("ip", "link", "set", "wlan0", "down"))
+    assert self.run_calls[down - 1] == ("pkill", "-9", "-x", "wpa_supplicant") and self.run_calls[down + 1][0] == "wpa_supplicant"
+
   def test_supplicant_dies(self):
     self.connect("home")
     self.fake.stop()
@@ -512,6 +738,7 @@ class TestWifi(OpenpilotTestCase):
     assert ("ip", "link", "set", "wlan0", "up") in self.run_calls
 
   def test_bad_requests(self):
+    self.expected = (Exception,)
     self.connect("home")
     client = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     client.connect(str(networkd.SOCKET))
@@ -534,6 +761,21 @@ class TestWifi(OpenpilotTestCase):
     self.run_for()
     assert self.wm.connected_ssid == "home" and len(self.calls) < 10
 
+  def test_nobody_reads(self):  # for minutes, under the big screen's keyboard: networkd hangs up
+    self.connect("home")
+    self.connect("cafe", "wrong password")
+    for request, done in ((lambda: self.wm.connect_to_network("cafe", "password-cafe"), lambda: self.wm.connected_ssid == "cafe"),
+                          (lambda: self.wm.set_tethering_password("new password"), lambda: self.wm.tethering_password == "new password"),
+                          (lambda: self.wm.forget_connection("home"), lambda: "home" not in self.files())):
+      while self.networkd.clients:
+        self.psks[f"{len(self.psks)} {'x' * 28}"] = ""
+        self.fake.event("CTRL-EVENT-SCAN-RESULTS ")
+        self.run_for(ui=False)
+      self.calls.clear()
+      request()
+      self.run_for()
+      assert done() and ("need_auth", "cafe") not in self.calls
+
   def test_settings_closed_for_hours(self):
     self.wm.set_active(False)
     self.run_for()
@@ -548,13 +790,18 @@ class TestWifi(OpenpilotTestCase):
     self.run_for()
     assert self.wm.connected_ssid == "home" and self.wm.networks and self.calls.count(("activated",)) == 1, (self.wm.wifi_state, self.calls)
 
-  def test_request_while_networkd_restarts(self):  # it's lost, and the screens don't wait for it
-    for request in (lambda: self.wm.connect_to_network("cafe", "password-cafe"), lambda: self.wm.set_tethering_active(True)):
-      self.start_networkd()
+  def test_request_while_networkd_restarts(self):  # it's lost while there's none, and the screens don't wait for it
+    for request, ssid in ((lambda: self.wm.connect_to_network("cafe", "password-cafe"), "cafe"), (lambda: self.wm.set_tethering_active(True), HOTSPOT)):
+      for s in (self.networkd.server, *self.networkd.clients):
+        s.close()
       self.calls.clear()
       request()
-      self.run_for()
+      self.wm.process_callbacks()
       assert self.wm.connecting_to_ssid is None and not self.wm.is_tethering_active() and ("networks_updated",) in self.calls
+      self.start_networkd()
+      request()
+      self.run_for()
+      assert self.wm.connected_ssid == ssid
 
   def test_networkd_restarts(self):
     self.connect("home")
@@ -580,10 +827,22 @@ class TestWifi(OpenpilotTestCase):
     self.dhcp = True
     self.now += 2
     self.run_for()
-    assert self.wm.connected_ssid == "cafe"
+    assert self.wm.connected_ssid == "cafe" and [self.fake.ssid(n) for n, net in self.fake.nets.items() if "off" in net] == ["home"]
     self.now += 16
     self.run_for()
     assert not any("off" in n for n in self.fake.nets.values())
+
+  def test_pick_without_an_address(self):  # it isn't kept after it failed, and the screens hear of it even if the next one is joined at once
+    self.connect("cafe")
+    self.connect("home")
+    self.dhcp = False
+    self.wm.activate_connection("cafe")
+    self.run_for()
+    self.now += networkd.CONNECT_TIMEOUT + 1
+    self.calls.clear()
+    self.run_for(3, ui=False)
+    self.wm.process_callbacks()
+    assert self.wm.connecting_to_ssid == "home" and ("disconnected",) in self.calls
 
   def test_two_without_an_address(self):  # not back and forth between them: the third one works
     self.psks["phone"] = "password-phone"
@@ -615,21 +874,68 @@ class TestWifi(OpenpilotTestCase):
     self.connect("cafe")
     assert self.fake.current == 0 and self.asked_for[-1] == ""
 
+  def test_lost_right_after_the_first_join(self):
+    self.dhcp = False
+    self.connect("home")
+    self.networkd.leases["wlan0"].bound = "10.0.0.5"
+    self.run_for(1)
+    self.fake.current = None
+    self.run_for(1)
+    self.fake.handle("REASSOCIATE")
+    self.run_for(1)
+    assert self.asked_for == ["", "10.0.0.5"]
+
+  def test_new_key(self):  # some access points want one every hour. The connection stays
+    self.connect("home")
+    self.flush.reset_mock()
+    self.fake.wpa_state = "4WAY_HANDSHAKE"
+    self.run_for()
+    assert self.wm.connected_ssid == "home" and not self.flush.called
+    self.fake.current = None
+    self.run_for()
+    assert self.wm.connected_ssid is None and self.flush.called
+
   def test_roamed(self):  # maybe to an access point whose router is gone
     self.connect("home")
     lease = self.networkd.leases["wlan0"]
     self.fake.event("CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:02 completed")
+    self.networkd.last_scan = 0.
+    self.fake.commands.clear()
     self.run_for()
     assert self.dhcp_starts == ["10.0.0.5"] and lease.expires == self.now + 45
+    assert not any("SCAN" in c for c in self.fake.commands)  # that would lose DHCP's packets
+    lease.bound = ""  # and before there was an address: ask here at once
+    self.fake.event("CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:03 completed")
+    self.run_for()
+    assert self.dhcp_starts == ["10.0.0.5", ""]
+
+  def test_dhcp_gets_its_packets(self):  # and its next try isn't late
+    self.dhcp = False
+    self.connect("home")
+    sock, server = socket.socketpair()
+    self.addCleanup(server.close)
+    server.send(b"offer")
+    lease = self.networkd.leases["wlan0"] = mock.Mock(sock=sock, bound="", next_send=self.now + 0.3)
+    with mock.patch.object(networkd.select, "select", side_effect=networkd.select.select) as select:
+      self.networkd.step()
+    assert lease.receive.called and lease.step.called and 0.2 < select.call_args.args[3] < 0.4
 
   def test_ethernet(self):
+    self.expected = (OSError,)
     self.ifaces.append((4, "eth0"))
     self.ifaces.append((5, "eth0.100"))  # somebody's VLAN
     self.run_for()
-    assert list(self.networkd.leases) == ["eth0"]
-    (self.dir / "carrier").write_text("0\n")
+    lease = self.networkd.leases["eth0"]
     self.run_for()
-    assert not self.networkd.leases
+    assert self.networkd.leases == {"eth0": lease}
+    (self.dir / "carrier").write_text("0\n")
+    self.flush.reset_mock(side_effect=True)
+    self.flush.side_effect = [OSError, None]  # its address would stay for good
+    self.run_for()
+    assert not self.networkd.leases and self.flush.mock_calls == [mock.call("eth0")] * 2
+    (self.dir / "carrier").unlink()  # it's down, as at boot
+    self.run_for()
+    assert ("ip", "link", "set", "eth0", "up") in self.run_calls
 
   # *** scans ***
 
@@ -646,6 +952,10 @@ class TestWifi(OpenpilotTestCase):
     self.wm.set_active(False)
     self.run_for()
     assert self.scans() == []
+    self.start_networkd()
+    self.run_for()
+    assert self.scans() == []
+    self.connect("home")
     self.wm.set_active(True)
     self.run_for()
     assert self.scans() == ["SCAN TYPE=ONLY"]
@@ -698,11 +1008,25 @@ class TestWifi(OpenpilotTestCase):
     self.connect(name)
     assert self.wm.connected_ssid == name and self.wm.is_connection_saved(name)
 
+  def test_many_networks(self):
+    self.psks.update((f"{'x' * (i % 29)}{i}", "password") for i in range(200))
+    self.fake.event("CTRL-EVENT-SCAN-RESULTS ")
+    self.run_for()
+    assert {n.ssid for n in self.wm.networks} == set(self.psks)
+
+  def test_order(self):  # the one we're on, the saved ones, the strongest
+    self.wm._state = {**self.wm._state, "ssid": "a", "saved": ["b"]}
+    self.wm._networks = [Network(s, d, SecurityType.WPA, False) for s, d in (("d", 10), ("c", 90), ("b", 20), ("a", 5))]
+    assert [n.ssid for n in self.wm.networks] == ["a", "b", "c", "d"]
+
   def test_scan_results(self):
     wpa2 = "[WPA2-PSK-CCMP][ESS]"
-    results = [["0", "-90", wpa2, "x"], ["1", "-40", wpa2, "x"], ["2", "-100", "[ESS]", "open"], ["3", "-50", "[ESS]", "\0\0"]]
-    nets = {n.ssid: (n.strength, n.security_type) for n in parse_scan_results(results, HOTSPOT)}
+    results = [["0", "-90", wpa2, "x"], ["1", "-40", wpa2, "x"], ["4", "-80", wpa2, "x"], ["2", "-100", "[ESS]", "open"], ["3", "-50", "[ESS]", "\0\0"]]
+    nets = {n.ssid: (n.strength, n.security_type) for n in parse_scan_results(results, None)}
     assert nets == {"x": (100, SecurityType.WPA), "open": (0, SecurityType.OPEN)}
+    both = [["0", "-39", "[RSN-SAE-CCMP][ESS]", "x"], ["1", "-26", wpa2, "x"]]  # both at 100
+    assert all(parse_scan_results(b, None)[0].security_type == SecurityType.WPA for b in (both, both[::-1]))
+    assert parse_scan_results([], HOTSPOT) == [Network(HOTSPOT, 100, SecurityType.WPA, True)]  # with a lock
     for flags, expected in (("[WPA2-EAP-CCMP][ESS]", SecurityType.UNSUPPORTED), ("[RSN-SAE-CCMP][ESS]", SecurityType.UNSUPPORTED),
                             ("[RSN-PSK+SAE-CCMP][ESS]", SecurityType.WPA),
                             ("[RSN-SAE+PSK-SHA256-CCMP][ESS]", SecurityType.WPA), ("[WPA2-FT/PSK-CCMP][ESS]", SecurityType.UNSUPPORTED),
@@ -713,6 +1037,46 @@ class TestWifi(OpenpilotTestCase):
 
 
 class TestMain(OpenpilotTestCase):
+  def test_openpilots_own(self):  # in a scope, so it stays when openpilot stops
+    with mock.patch.object(networkd.os, "getuid", return_value=1000), mock.patch.object(networkd.os, "execvp", side_effect=SystemExit) as run:
+      self.assertRaises(SystemExit, networkd.main)
+    cmd = run.call_args.args[1]
+    assert cmd[:3] == ["sudo", "systemd-run", "--scope"] and "After=wifi.service" in cmd and cmd[-1] == "openpilot"
+
+  def test_goes_on_waits_and_restarts(self):
+    with tempfile.TemporaryDirectory() as d:
+      code = f"""if 1:
+        import sys; from pathlib import Path; from unittest import mock; from openpilot.system import networkd as n
+        n.RUN, n.os.getuid, n.logging.handlers.SysLogHandler = Path("{d}"), lambda: 0, lambda _: n.logging.NullHandler()
+        n.take_from_networkmanager = Path("{d}/up").touch
+        n.Networkd = lambda: mock.Mock(step=mock.Mock(side_effect=[KeyError, SystemExit(3)]))
+        n.main()"""
+      cmd = [networkd.sys.executable, "-c", code]
+      assert networkd.subprocess.run([*cmd, "openpilot"]).returncode == 3  # so the launch script starts it again
+      Path(d, "up").unlink()
+      with open(f"{d}/lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p = networkd.subprocess.Popen(cmd)  # AGNOS's
+        self.addCleanup(p.kill)
+        self.assertRaises(networkd.subprocess.TimeoutExpired, p.wait, 1)
+        assert not Path(d, "up").exists()
+      assert p.wait(10) == 3 and Path(d, "up").exists()
+
+  def test_ends_while_a_command_runs(self):  # that one ends first, so it's never in the way of the next networkd's
+    with tempfile.TemporaryDirectory() as d:
+      script = Path(d, "networkd.py")
+      script.write_text(Path(networkd.__file__).read_text().replace('Path("/run/networkd")', f'Path("{d}")').replace(
+        "  take_from_networkmanager()", f'  run("sh", "-c", "echo $$ > {d}/tmp; mv {d}/tmp {d}/pid; exec sleep 60")').replace(
+        '[logging.handlers.SysLogHandler("/dev/log")]', "[]").replace("os.getuid() != 0", "False"))
+      p = networkd.subprocess.Popen([networkd.sys.executable, script, "openpilot"])
+      end = time.monotonic() + 10
+      while not Path(d, "pid").exists() and time.monotonic() < end:
+        time.sleep(0.02)
+      os.kill(int(Path(d, "lock").read_text().split()[0]), signal.SIGTERM)
+      assert p.wait(5) == 0
+      with self.assertRaises(ProcessLookupError):
+        os.kill(int(Path(d, "pid").read_text()), 0)
+
   def test_changed_while_it_waited(self):  # openpilot was changed and started again: the old one doesn't end the new one
     with tempfile.TemporaryDirectory() as d:
       script = Path(d, "networkd.py")
@@ -731,6 +1095,9 @@ class TestMain(OpenpilotTestCase):
       time.sleep(1)  # the one that waited has looked again
       pid, version = Path(d, "lock").read_text().split()
       assert version == hashlib.sha256(script.read_bytes()).hexdigest() and procs[0].wait(5) == 0 and procs[2].poll() is None
+      script.write_text(script.read_text() + "# changed again, not started yet\n")
+      time.sleep(1.5)
+      assert Path(d, "lock").read_text().split() == [pid, version]
       procs[1].kill()
       os.kill(int(pid), 9)
       for p in procs:

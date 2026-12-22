@@ -212,10 +212,10 @@ class AdvancedNetworkSettings(Widget):
         if result != DialogResult.CONFIRM:
           return
 
-        password = self._keyboard.text
-        if password == "":
-          # connect without password
-          self._wifi_manager.connect_to_network(ssid, "", hidden=True)
+        password = self._keyboard.text  # none for an open network
+        if 0 < len(password.encode()) < MIN_PASSWORD_LENGTH:
+          self._keyboard.set_title(tr("Enter password"), tr("Too short"))
+          gui_app.push_widget(self._keyboard)
           return
 
         self._wifi_manager.connect_to_network(ssid, password, hidden=True)
@@ -393,7 +393,7 @@ class WifiManagerUI(Widget):
     self._draw_signal_strength_icon(signal_icon_rect, network)
 
   def _networks_buttons_callback(self, network):
-    if not self._wifi_manager.is_connection_saved(network.ssid) and network.security_type != SecurityType.OPEN:
+    if not (self._wifi_manager.is_connection_saved(network.ssid) or network.is_tethering or network.security_type == SecurityType.OPEN):
       self.state = UIState.NEEDS_AUTH
       self._state_network = network
       self._password_retry = False

@@ -1,4 +1,5 @@
 import configparser
+import re
 import socket
 import struct
 import tempfile
@@ -31,6 +32,7 @@ class TestKeyfiles(OpenpilotTestCase):
 
   def test_psk(self):  # IEEE 802.11i, annex H.4
     assert networkd.wpa_psk("IEEE", "password") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
+    assert networkd.wpa_psk("IEEE", "0aF" * 21 + "0") == "0aF" * 21 + "0"  # the key itself
 
 
 class TestKeyfileDir(OpenpilotTestCase):
@@ -55,6 +57,13 @@ class TestKeyfileDir(OpenpilotTestCase):
     (self.dir / "dead.nmconnection").symlink_to("/nowhere")
     (self.dir / "1.nmconnection").chmod(0)
     assert self.saved() == {"home": "password"}
+
+  def test_skipped_ones_are_logged(self):
+    self.saved(b"[connection]\ntype=wifi\n[wifi]\nssid=work\n[wifi-security]\nkey-mgmt=wpa-eap\n[ipv4]\nmethod=auto\n",
+               b"[connection]\ntype=gsm\n[ipv4]\nmethod=auto\n", b"")
+    with self.assertLogs(networkd.log) as logs:
+      networkd.read_keyfiles()
+    assert [line.split("/")[-1].split(".")[0] for line in logs.output] == ["0", "2"]
 
   def test_wpa_never_becomes_open(self):
     path = self.dir / "0.nmconnection"
@@ -127,11 +136,24 @@ class TestKeyfileDir(OpenpilotTestCase):
     (self.dir / "netplan").mkdir()
     netplan = self.dir / "netplan" / "netplan-NM-0b0e8f7e-0000-0000-0000-000000000000-home.nmconnection"
     netplan.write_text("[connection]\ntype=wifi\n[ipv4]\nmethod=auto\n[wifi]\nssid=home \nmode=infrastructure\n[wifi-security]\npsk=password\n")
-    with mock.patch.object(networkd, "NETPLAN", self.dir / "none"), mock.patch.object(networkd, "NETPLAN_KEYFILES", netplan.parent), \
+    yaml = self.dir / "90-NM-0b0e8f7e-0000-0000-0000-000000000000.yaml"
+    yaml.touch()
+    with mock.patch.object(networkd, "NETPLAN", self.dir), mock.patch.object(networkd, "NETPLAN_KEYFILES", netplan.parent), \
          mock.patch.object(networkd, "run"):
       networkd.take_from_networkmanager()
     data = (self.dir / netplan.name).read_text()
+    assert not yaml.exists()  # or it's back after it was forgotten
     assert not netplan.exists() and self.saved() == {"home ": "password"} and data.index("[ipv4]") > data.index("[wifi-security]")
+
+  def test_cut_off_import(self):  # the original stays
+    (self.dir / "netplan").mkdir()
+    netplan = self.dir / "netplan" / "netplan-NM-0b0e8f7e-0000-0000-0000-000000000000-home.nmconnection"
+    for data in ("", "[connection]\ntype=wifi\n"):
+      netplan.write_text(data)
+      with mock.patch.object(networkd, "NETPLAN", self.dir / "none"), mock.patch.object(networkd, "NETPLAN_KEYFILES", netplan.parent), \
+           mock.patch.object(networkd, "run"):
+        networkd.take_from_networkmanager()
+      assert netplan.exists() and not (self.dir / netplan.name).exists()
 
   def test_networkmanager_stops_first(self):  # or it writes a file again that we've just taken
     with mock.patch.object(networkd.os.path, "exists", return_value=True), mock.patch.object(networkd, "NETPLAN", self.dir), \
@@ -139,6 +161,7 @@ class TestKeyfileDir(OpenpilotTestCase):
       (self.dir / "a.yaml").touch()
       networkd.take_from_networkmanager()
       assert [c.args[0] for c in run.call_args_list] == ["systemctl", "netplan"]
+      assert "--runtime" in run.call_args_list[0].args  # an older openpilot has it back after a reboot
 
 
 class TestDhcp(OpenpilotTestCase):
@@ -168,9 +191,9 @@ class TestDhcp(OpenpilotTestCase):
       i += 2 + p[i + 1]
     return opts
 
-  def reply(self, kind: int, ip: str = "10.0.0.5", xid: bytes | None = None, lease: int = 3600, server: int = 1):
-    options = {53: bytes([kind]),
-               54: bytes([10, 0, 0, server]), 51: struct.pack("!I", lease), 1: b"\xff\xff\xff\0", 3: bytes([10, 0, 0, 1]), 6: bytes([10, 0, 0, 1])}
+  def reply(self, kind: int, ip: str = "10.0.0.5", xid: bytes | None = None, lease: int = 3600, server: int = 1, options: dict[int, bytes] | None = None):
+    options = {53: bytes([kind]), 54: bytes([10, 0, 0, server]), 51: struct.pack("!I", lease), 1: b"\xff\xff\xff\0",
+               3: bytes([10, 0, 0, 1]), 6: bytes([10, 0, 0, 1])} | (options or {})
     bootp = bytes([2, 1, 6, 0]) + (xid or self.dhcp.xid) + bytes(8) + socket.inet_aton(ip) + bytes(8) + self.dhcp.mac + bytes(202) + b"\x63\x82\x53\x63"
     packet = bytes([0x45]) + bytes(19) + bytes(8) + bootp + b"\0" + b"".join(bytes([k, len(v)]) + v for k, v in options.items()) + b"\xff"
     self.received = packet, ("wlan0", 0x0800, 0, 1, bytes([2, 0, 0, 0, 0, server]))
@@ -198,17 +221,39 @@ class TestDhcp(OpenpilotTestCase):
   def test_router_goes_away(self):  # a renewal without one: other interfaces have the default route then
     for router, gone in ((bytes([10, 0, 0, 1]), False), (b"", True)):
       self.dhcp.apply("10.0.0.5", {1: b"\xff\xff\xff\0", 3: router})
-      assert (mock.call("ip", "route", "del", "default", "dev", "wlan0", "metric", "600", check=False) in self.cmd.mock_calls) == gone
+      assert (mock.call("ip", "route", "del", "default", "dev", "wlan0", "metric", "600", may_fail=True) in self.cmd.mock_calls) == gone
+
+  def test_other_subnet_after_a_renewal(self):
+    self.dhcp.apply("10.0.0.5", {})
+    self.dhcp.apply("10.1.0.6", {1: b"\xff\xff\0\0"})
+    self.flush.assert_called_once_with("wlan0")
+    self.cmd.assert_any_call("ip", "route", "replace", "10.1.0.0/16", "dev", "wlan0", "src", "10.1.0.6", "metric", "600")
+
+  def test_socket(self):
+    with mock.patch.object(networkd.socket, "socket") as sock, mock.patch.object(networkd, "attach_filter") as attach, \
+         mock.patch.object(networkd.Path, "read_text", return_value="02:00:00:00:00:00\n"):
+      assert [networkd.Dhcp(iface, "").metric for iface in ("eth0", "wlan0")] == ["100", "600"]  # Ethernet first
+    attach.assert_called_with(sock.return_value, self.dhcp.mac)
+    sock.return_value.bind.assert_called_with(("wlan0", 0x0800))
 
   def test_packet_is_valid(self):
     self.join()
     ip = self.sent[-1][:20]
     assert sum(struct.unpack("!10H", ip)) % 0xffff == 0
     assert struct.unpack("!H", ip[2:4])[0] == len(self.sent[-1])
+    assert struct.unpack("!4H", self.sent[-1][20:28]) == (68, 67, len(self.sent[-1]) - 20, 0)
+    assert {1, 3, 6} <= set(self.options()[55])  # some servers only send what was asked for
 
   def test_identity(self):  # as NetworkManager's: its address and reservations stay ours. Some servers ignore 0 seconds
     self.join()
     assert self.options()[61] == b"\x01" + self.dhcp.mac and self.sent[-1][36:38] == b"\0\x01"
+
+  def test_seconds(self):  # a failover server only answers if nobody else has for some
+    self.join()
+    self.reply(networkd.OFFER)
+    self.now += 5
+    self.dhcp.step()
+    assert self.sent[-1][36:38] == b"\0\x05"
 
   def test_ignores_other_clients(self):
     self.join()
@@ -266,6 +311,13 @@ class TestDhcp(OpenpilotTestCase):
     assert self.dhcp.bound == ""
     self.reply(networkd.ACK, "10.0.0.99")
     assert self.dhcp.bound == "10.0.0.99"
+
+  def test_offer_without_an_address(self):  # the other server's counts
+    self.join()
+    self.reply(networkd.OFFER, "0.0.0.0")
+    self.reply(networkd.OFFER)
+    self.reply(networkd.ACK)
+    assert self.dhcp.bound == "10.0.0.5"
 
   def test_offers_then_refuses(self):
     self.join()
@@ -350,6 +402,17 @@ class TestDhcp(OpenpilotTestCase):
       self.reply(networkd.ACK, lease=lease)
       assert self.dhcp.expires == self.now + expected
 
+  def test_bad_lease_and_mask(self):  # an exception stops everything for a second
+    for lease, expected in ((b"", 10), (b"\x0e\x10", 3600), (b"\0\0\x0e\x10\0", 3600), (b"\xff" * 255, 2**32 - 1)):
+      self.join("10.0.0.5")
+      self.reply(networkd.ACK, options={51: lease})
+      assert self.dhcp.expires == self.now + expected
+    for mask, bits in ((b"", 24), (bytes(4), 24), (b"\xff\xff\xff", 24), (b"\xff\0\xff\0", 16), (b"\xff" * 255, 32), (b"\xff\xff\xff\x80\0", 25)):
+      self.join("10.0.0.5")
+      self.reply(networkd.ACK, options={1: mask})
+      self.cmd.assert_any_call("ip", "addr", "replace", f"10.0.0.5/{bits}", "broadcast", "+", "dev", "wlan0", "noprefixroute")
+      self.cmd.reset_mock()
+
   def test_renews_then_expires(self):
     self.join("10.0.0.5")
     self.reply(networkd.ACK, lease=100)
@@ -384,6 +447,20 @@ class TestFlush(OpenpilotTestCase):
     with mock.patch.object(networkd, "run"), mock.patch.object(networkd, "set_dns", side_effect=OSError):
       networkd.flush("wlan0")
 
+  def test_dns(self):
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(networkd, "RESOLV_CONF", Path(d, "conf")) as conf, \
+         mock.patch.object(networkd, "_dns", {}), mock.patch.object(networkd, "run") as run, \
+         mock.patch.object(networkd.socket, "if_nameindex", return_value=[(3, "wlan0"), (4, "eth0")]):
+      for iface, servers, used in (("wlan0", ["1.1.1.1"], "1.1.1.1"), ("eth0", ["2.2.2.2"], "2.2.2.2"), ("eth0", [], "1.1.1.1")):
+        networkd.set_dns(iface, servers)
+        assert conf.read_text().split()[:2] == ["nameserver", used]
+        assert mock.call("sysctl", "net.ipv6.conf.wlan0.accept_ra=1", f"net.ipv6.conf.wlan0.disable_ipv6={int(used == '2.2.2.2')}") in run.mock_calls
+        run.assert_any_call("mount", "--bind", str(conf), mock.ANY)
+        run.reset_mock()
+      networkd.flush("wlan0")
+      assert conf.read_text() == "nameserver 127.0.0.53\n"  # systemd-resolved, for LTE
+      run.assert_any_call("ip", "-4", "addr", "flush", "dev", "wlan0")
+
 
 class TestHotspot(OpenpilotTestCase):
   def test_not_without_the_firewall(self):
@@ -392,3 +469,15 @@ class TestHotspot(OpenpilotTestCase):
            mock.patch.object(networkd.subprocess, "Popen") as dnsmasq:
         assert (networkd.start_hotspot(share=True) is None) == (broken is not None) == (not dnsmasq.called)
       assert (mock.call("sysctl", "net.ipv4.ip_forward=1") in run.mock_calls) == (broken is None)
+    assert "--dhcp-authoritative" in dnsmasq.call_args.args[0]  # phones come back at once after a reboot
+
+  def test_shares_only_if_wanted_and_stops(self):
+    with mock.patch.object(networkd, "run", return_value=True) as run, mock.patch.object(networkd.subprocess, "Popen") as dnsmasq:
+      networkd.start_hotspot(share=False)
+      assert mock.call("sysctl", "net.ipv4.ip_forward=1") not in run.mock_calls
+      run.reset_mock()
+      networkd.stop_hotspot()
+    forward, kill, *rules = (c.args for c in run.call_args_list)
+    assert forward == ("sysctl", "net.ipv4.ip_forward=0") and kill[0] == "pkill" and re.search(kill[-1], " ".join(dnsmasq.call_args.args[0]))
+    assert {(*rule[:2], *rule[4:]) for rule in rules} == {("iptables", "-t", *rule) for rule in networkd.HOTSPOT_RULES.values()}
+    assert networkd.run("true") and not networkd.run("false")  # it's what says if the firewall is there

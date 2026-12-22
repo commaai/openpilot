@@ -122,7 +122,7 @@ class WifiButton(BigButton):
     self._wifi_manager.forget_connection(self._network.ssid)
 
   def on_forgotten(self):
-    self._network_forgetting = False
+    self._network_forgetting = self._wrong_password = False
 
   def set_network_missing(self, missing: bool):
     self._network_missing = missing
@@ -141,7 +141,7 @@ class WifiButton(BigButton):
     if self._network.is_tethering or self._network_forgetting:
       return False
 
-    return (self._is_saved and not self._wrong_password) or self._is_connecting
+    return self._is_saved or self._is_connecting
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     if self._show_forget_btn and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._forget_btn.rect):
@@ -220,7 +220,7 @@ class WifiButton(BigButton):
       elif self._is_connected:
         self.set_value("tethering" if self._network.is_tethering else "connected")
       elif self._network_missing:
-        # after connecting/connected since NM will still attempt to connect/stay connected for a while
+        # after connecting/connected since wpa_supplicant will still attempt to connect/stay connected for a while
         self.set_value("not in range")
       else:
         self.set_value("unsupported")
