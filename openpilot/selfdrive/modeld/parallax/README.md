@@ -92,6 +92,7 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.2.9: V4.2.7's recipe, base and data (r19e: r2x-a1, takeover set m9t, rq2; audit fixes) with a fixed takeover share of 1/3 per batch in the personal stage (V4_BATCH_PLAN takeover=0.33,normal=0.67).
 
 - V4.2.10: V4.2.9's recipe on data rebuilt by the one builder (every drive so far: his manual driving, car-assist driving left out, and all his takeovers), long-standstill rule in the personal stage only, fleet base rows at vision age 1 with a fixed US share of 0.5.
+- V4.2.11: V4.2.10's recipe on the rebuilt data with the newest drives and takeovers added.
 
 ## Quick start
 
