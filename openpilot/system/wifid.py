@@ -8,6 +8,7 @@ openpilot doesn't start. openpilot's copy takes over from that one, and that one
 dnsmasq outlive both: a new wifid picks up where the last one was, and the network stays up.
 """
 import configparser
+import contextlib
 import ctypes
 import fcntl
 import glob
@@ -26,6 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import uuid
 from pathlib import Path
@@ -547,6 +549,9 @@ class Wifid:
 
 def main():
   if os.getuid() != 0:  # openpilot's. The manager looks for the last argument
+    # sudo would keep the manager's terminal open, and the manager only exits once that's closed
+    with contextlib.suppress(OSError), open("/dev/tty") as tty:
+      fcntl.ioctl(tty, termios.TIOCNOTTY)
     # systemd would stop wpa_supplicant and dnsmasq along with openpilot. At shutdown it has to be before the modem turns off, so access
     # points hear that we left. They refuse us at first after the reboot otherwise
     scope = ["systemd-run", "--scope", "--collect", "--quiet", "-p", "After=wifi.service"]
