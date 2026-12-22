@@ -87,6 +87,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 
 - V4.2.6: V4.2.5's recipe and bases; takeover set m10 (+116 cases over m7: drive 83's highway corrections, 87, 88, 8d), logged blinker inputs, creep labels off.
 
+- V4.2.8: V4.2.6's recipe, base and trainer (W_r17); takeover set m11 = m10 + 108 new highway takeover cases (> 25 m/s; drives 8d, 90, 97, 9a; 75 with V4 rows), their side strips and audio masked.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.
