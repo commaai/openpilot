@@ -262,8 +262,11 @@ class Updater:
   @property
   def update_available(self) -> bool:
     if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
+      # a restart invalidates the finalized update, so it has to be fetched again
+      downloaded = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
+      path = OVERLAY_MERGED if downloaded else BASEDIR
+      hash_mismatch = self.get_commit_hash(path) != self.branches[self.target_branch]
+      branch_mismatch = self.get_branch(path) != self.target_branch
       return hash_mismatch or branch_mismatch
     return False
 
