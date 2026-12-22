@@ -516,6 +516,27 @@ def test_shipped_n0_package_is_the_trained_head():
     v4.use_package(v4.PACKAGE_WEIGHTS, v4.PACKAGE_MANIFEST)
 
 
+def test_lane_assist_acts_for_every_head():
+  """the lane centering assist acts on the driving head's command whichever head the selector picks (own vision included): on, a car
+  left of the lane center gets a push to the right; off, or while no head drives, the head's command goes out unchanged"""
+  x = np.array(ModelConstants.X_IDXS)
+  lines = np.zeros((1, ModelConstants.NUM_LANE_LINES, ModelConstants.IDX_N, ModelConstants.LANE_LINES_WIDTH), np.float32)
+  lines[0, 1, :, 0], lines[0, 2, :, 0] = .5 - 1.75, .5 + 1.75   # the car 0.5 m left of the lane center
+  output = {'lane_lines': lines, 'lane_lines_prob': np.full((1, 2 * ModelConstants.NUM_LANE_LINES), .95, np.float32)}
+
+  def final(switch_on, drives):
+    assist = modeld.LaneAssist()
+    for _ in range(100):
+      action = modeld.lane_assist_step(log.ModelDataV2.Action(desiredCurvature=.001), assist, switch_on, drives, output, 30., x,
+                                       False, False, True)
+    return action
+
+  on, off, idle = final(True, True), final(False, True), final(True, False)
+  assert on.laneAssistOn and on.headCurvature == np.float32(.001) and on.desiredCurvature > on.headCurvature
+  assert not off.laneAssistOn and off.desiredCurvature == off.headCurvature == np.float32(.001)
+  assert idle.desiredCurvature == idle.headCurvature
+
+
 def test_small_model_longitudinal():
   """N0 steering with the small model's gas and brake: the N0 command's curvature, the small model's accel and stop request"""
   n0 = log.ModelDataV2.Action(desiredCurvature=.01, desiredAcceleration=1.9, shouldStop=False)

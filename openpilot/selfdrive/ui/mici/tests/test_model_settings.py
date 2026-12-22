@@ -130,6 +130,14 @@ def toggle_checks():
     assert written("ParallaxLaneAssist", False)
     tap(layout._lane_assist)
     assert written("ParallaxLaneAssist", True)
+    # while an own-vision head drives the switch works the same
+    ui_state.parallax_own_vision = True
+    layout._update_state()
+    assert layout._lane_assist.enabled
+    tap(layout._lane_assist)
+    assert written("ParallaxLaneAssist", False)
+    tap(layout._lane_assist)
+    assert written("ParallaxLaneAssist", True)
     assert blocking_writes == []
     gui_app.close()
 

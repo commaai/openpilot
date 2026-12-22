@@ -514,6 +514,20 @@ def n0_encoder():
                   planes_shape=N0_TWO_FRAMES if two_frame(v4_weights()) else N0_PLANES)
 
 
+def lane_assist_step(action, assist, switch_on, drives, model_output, v_ego, lane_x, blinker, lane_change, lat_active):
+  """The head's command plus the lane centering correction toward the ego lane lines of the model that ran on the comma (Big on V4,
+  the stock small model under own vision), while the driver's switch is on. The same for every head the selector picks."""
+  action.headCurvature = action.desiredCurvature
+  action.laneAssistOn = switch_on
+  if drives:
+    lane_y, lane_probs = model_output['lane_lines'][0, 1:3, :, 0], model_output['lane_lines_prob'][0, 1::2][1:3]
+    action.desiredCurvature = float(action.desiredCurvature + assist.update(
+      v_ego, lane_x, lane_y[0], lane_y[1], lane_probs[0], lane_probs[1], blinker, lane_change, lat_active and switch_on))
+  else:
+    assist.reset()
+  return action
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
@@ -1080,18 +1094,9 @@ def main(demo=False):
         action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
                                        lane_change, fit_accel, fit_slowdown, fit_curvature)
         action = parallax_output(model.parallax_runner, modelv2_send.modelV2, action)
-      # Big's ego lane lines keep the head's command near the lane center on the highway, while the driver's switch is on (never
-      # under N0: the lane lines are another model's)
-      action.headCurvature = action.desiredCurvature
-      action.laneAssistOn = lane_switch.update(time.monotonic()) and not n0_mode
-      if parallax_drives and not n0_mode:
-        lane_y, lane_probs = model_output['lane_lines'][0, 1:3, :, 0], model_output['lane_lines_prob'][0, 1::2][1:3]
-        blinker = sm['carState'].leftBlinker or sm['carState'].rightBlinker
-        action.desiredCurvature = float(action.desiredCurvature + lane_assist.update(
-          v_ego, lane_x, lane_y[0], lane_y[1], lane_probs[0], lane_probs[1], blinker, lane_change,
-          sm['carControl'].latActive and action.laneAssistOn))
-      else:
-        lane_assist.reset()
+      # the ego lane lines keep the head's command near the lane center on the highway, while the driver's switch is on, for every head
+      action = lane_assist_step(action, lane_assist, lane_switch.update(time.monotonic()), parallax_drives, model_output, v_ego, lane_x,
+                                sm['carState'].leftBlinker or sm['carState'].rightBlinker, lane_change, sm['carControl'].latActive)
       prev_action = action
       modelv2_send.modelV2.action = action
 
