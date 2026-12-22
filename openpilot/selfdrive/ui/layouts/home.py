@@ -42,7 +42,7 @@ class HomeLayout(Widget):
     self.alert_count = 0
     self._version_text = ""
     self._prev_update_available = False
-    self._prev_alerts_present = False
+    self._prev_alerts: set[str] = set()
     self._notification_image: str | None = None
 
     self.header_rect = rl.Rectangle(0, 0, 0, 0)
@@ -193,19 +193,20 @@ class HomeLayout(Widget):
     update_available = self.update_alert.refresh()
     alert_count = self.offroad_alert.refresh()
     alerts_present = alert_count > 0
+    alerts = {alert.key for alert in self.offroad_alert.sorted_alerts if alert.visible}
 
-    # Show panels on transition from no alert/update to any alerts/update
+    # Show panels when an update or a new alert appears
     if not update_available and not alerts_present:
       self._set_state(HomeLayoutState.HOME)
     elif update_available and ((not self._prev_update_available) or (not alerts_present and self.current_state == HomeLayoutState.ALERTS)):
       self._set_state(HomeLayoutState.UPDATE)
-    elif alerts_present and ((not self._prev_alerts_present) or (not update_available and self.current_state == HomeLayoutState.UPDATE)):
+    elif alerts_present and ((alerts - self._prev_alerts) or (not update_available and self.current_state == HomeLayoutState.UPDATE)):
       self._set_state(HomeLayoutState.ALERTS)
 
     self.update_available = update_available
     self.alert_count = alert_count
     self._prev_update_available = update_available
-    self._prev_alerts_present = alerts_present
+    self._prev_alerts = alerts
 
     notifications = self.params.get("Notifications")
     self._notification_image = notifications[0]["image"] if notifications else None
