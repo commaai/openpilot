@@ -16,5 +16,5 @@ cd openpilot/tools/replay
 ./replay '0c7f0c7f0c7f0c7f|2021-10-13--13-00-00' --dcam --ecam
 
 # start the UI in another terminal
-openpilot/selfdrive/ui/ui
+openpilot/selfdrive/ui/ui.py
 ```
