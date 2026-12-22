@@ -2,6 +2,7 @@ import configparser
 import socket
 import struct
 import tempfile
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -63,11 +64,22 @@ class TestKeyfileDir(OpenpilotTestCase):
     for end in range(len(data)):  # cut off anywhere
       assert "" not in self.saved(data[:end]).values()
     assert self.saved(data) == {"home": "password"}
-    for bad in (data.replace(b"psk=password", b"psk="), data.replace(b"[wifi-security]", b"[802-11-wireless-security]")):
-      assert self.saved(bad) == {}
+    assert self.saved(data.replace(b"psk=password", b"psk=")) == {}
+
+  def test_long_names(self):  # NetworkManager reads them too
+    for hotspot in (False, True):
+      path = self.dir / "0.nmconnection"
+      networkd.write_keyfile(networkd.new_keyfile("home", "password", hotspot=hotspot), str(path))
+      data = path.read_bytes().replace(b"[wifi", b"[802-11-wireless").replace(b"type=wifi", b"type=802-11-wireless")
+      assert self.saved(data) == ({} if hotspot else {"home": "password"})
+    assert networkd.hotspot_password() == "password"
 
   def test_trailing_spaces(self):  # as NetworkManager writes them
     assert self.saved(b"[connection]\ntype=wifi\n[wifi]\nssid=home \n[wifi-security]\npsk=\\s password  \n") == {"home ": "  password  "}
+
+  def test_many_spaces(self):
+    start = time.monotonic()
+    assert self.saved(b"[wifi]\nssid=" + b" " * 20000 + b"x\n") == {} and time.monotonic() - start < 1
 
   def test_open(self):
     networkd.write_keyfile(networkd.new_keyfile("home", ""), str(self.dir / "0.nmconnection"))
@@ -93,8 +105,18 @@ class TestKeyfileDir(OpenpilotTestCase):
     for bad in [data[:end] for end in range(data.index(b"[ipv4]") + 1)] + \
                [bytes(len(data)), b"\xff" + data, b"what\n" + data, data.replace(b"[wifi]", b"[wi"), data.replace(b"mode=ap", b"mode"),
                 data.replace(b"psk=password", b"psk="), data.replace(b"ssid=", b"sid=")]:
+      for p in self.dir.iterdir():
+        p.unlink()
       path.write_bytes(bad)
-      assert networkd.hotspot_password() != default, bad
+      password = networkd.hotspot_password()
+      assert password != default and networkd.hotspot_password() == password, bad  # the same one after a restart
+    with mock.patch.object(networkd, "write_keyfile", side_effect=OSError):  # /data is full
+      for p in self.dir.iterdir():
+        p.unlink()
+      path.touch()
+      assert networkd.hotspot_password() != default
+    for p in self.dir.iterdir():
+      p.unlink()
     lte = b"[connection]\ntype=gsm\n[gsm]\napn=\n[ipv4]\nmethod=auto\n"
     eap = b"[connection]\ntype=wifi\n[wifi]\nmode=infrastructure\nssid=work\n[wifi-security]\nkey-mgmt=wpa-eap\n[ipv4]\nmethod=auto\n"
     for other in (lte, eap, eap[:-30]):
@@ -193,6 +215,29 @@ class TestDhcp(OpenpilotTestCase):
     self.reply(networkd.OFFER, xid=b"nope")
     self.reply(networkd.ACK, xid=b"nope")
     assert len(self.sent) == 1 and self.dhcp.bound == ""
+
+  def test_filter(self):  # only what's for us wakes us
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    self.addCleanup(a.close)
+    self.addCleanup(b.close)
+    networkd.attach_filter(b, self.dhcp.mac)
+    b.setblocking(False)
+    self.join()
+    self.reply(networkd.OFFER)
+    offer = bytearray(self.received[0])
+    offer[9], offer[22:24] = 17, struct.pack("!H", 68)
+    for at, options in ((None, b""), (None, bytes(8)), (9, b""), (23, b""), (20 + 8 + 28, b""), (20 + 8 + 33, b"")):
+      p = bytearray(offer)
+      if at is not None:
+        p[at] ^= 1
+      p[0] += len(options) // 4  # a longer IP header
+      p[20:20] = options
+      try:
+        a.send(p)
+        got = b.recv(2048)
+      except (PermissionError, BlockingIOError):
+        got = b""
+      assert got == (bytes(p) if at is None else b""), at
 
   def test_known_address_refused(self):
     self.join("10.0.0.9")
@@ -332,6 +377,12 @@ class TestDhcp(OpenpilotTestCase):
       self.dhcp.step()
       self.now += 1
     assert len(self.sent) > sent
+
+
+class TestFlush(OpenpilotTestCase):
+  def test_run_is_full(self):  # DHCP and the UI go on
+    with mock.patch.object(networkd, "run"), mock.patch.object(networkd, "set_dns", side_effect=OSError):
+      networkd.flush("wlan0")
 
 
 class TestHotspot(OpenpilotTestCase):

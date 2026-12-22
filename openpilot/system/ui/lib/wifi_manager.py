@@ -3,17 +3,14 @@ import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from openpilot.system import networkd
 
-if TYPE_CHECKING:
+try:
   from openpilot.common.params import Params
-else:
-  try:
-    from openpilot.common.params import Params
-  except (ImportError, OSError):
-    Params = None
+except (ImportError, OSError):
+  Params = None
 
 # what networkd sends
 NO_STATE = {"ssid": None, "connected": False, "ip": "", "metered": 0, "networks": [], "saved": [], "wrong_password": None,
@@ -65,7 +62,7 @@ def get_security_type(flags: str) -> SecurityType:
   return SecurityType.UNSUPPORTED if "WPA" in flags or "RSN" in flags or "WEP" in flags or "OWE" in flags else SecurityType.OPEN
 
 
-def parse_scan_results(results: list[list[str]], tethering_ssid: str) -> list[Network]:
+def parse_scan_results(results: list[list[str]], tethering_ssid: str | None) -> list[Network]:
   """The strongest access point of each network"""
   networks: dict[str, Network] = {}
   for _, dbm, flags, ssid in results:
@@ -192,7 +189,7 @@ class WifiManager:
     self._request("hotspot_password", self._tethering_ssid, password)
 
   def set_current_network_metered(self, metered: MeteredType):
-    self._request("metered", int(metered))
+    self._request("metered", self.wifi_state.ssid, int(metered))
 
   # *** networkd's state ***
 
@@ -231,13 +228,13 @@ class WifiManager:
       self._disconnect()
     if latest is not None:
       self._update(latest)
-    elif self._sock is None and self.wifi_state != WifiState():
+    elif self._sock is None and (self.wifi_state != WifiState() or self._forgetting):
       self._update({**self._state, "ssid": None, "connected": False, "ip": "", "hotspot": False})
 
   def _update(self, state: dict[str, Any]):
     prev, prev_wrong = self.wifi_state, self._state["wrong_password"]
     self._state = state
-    self._networks = parse_scan_results(state["networks"], self._tethering_ssid)
+    self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None)
     if state["wrong_password"] and prev_wrong == "":  # not from before we were started
       self._call(self._need_auth, state["wrong_password"])
     if self.wifi_state != prev and self.wifi_state.status != ConnectStatus.CONNECTING:
