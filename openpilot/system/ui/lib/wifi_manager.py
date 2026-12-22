@@ -12,7 +12,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system import wifid
+from openpilot.system import networkd
 
 if TYPE_CHECKING:
   from openpilot.common.params import Params
@@ -85,7 +85,7 @@ def parse_scan_results(results: list[tuple[str, ...]], tethering_ssid: str) -> l
   """The strongest access point of each network"""
   networks: dict[str, Network] = {}
   for _, dbm, flags, ssid in results:
-    ssid = wifid.decode_ssid(ssid)
+    ssid = networkd.decode_ssid(ssid)
     strength = round((max(-100, min(-40, int(dbm))) + 100) / 60 * 100)  # NetworkManager's scale
     if ssid.strip("\0") and (ssid not in networks or strength > networks[ssid].strength):
       networks[ssid] = Network(ssid, strength, get_security_type(flags), ssid == tethering_ssid)
@@ -93,7 +93,7 @@ def parse_scan_results(results: list[tuple[str, ...]], tethering_ssid: str) -> l
 
 
 class WifiManager:
-  """wifid runs Wi-Fi. This picks networks on wpa_supplicant's control socket, and saves the ones that work."""
+  """networkd runs Wi-Fi. This picks networks on wpa_supplicant's control socket, and saves the ones that work."""
   def __init__(self):
     self._networks: list[Network] = []  # an unsorted list of available Networks. a Network can be comprised of multiple APs
     self._active = True  # used to not run when not in settings
@@ -122,7 +122,7 @@ class WifiManager:
     self._disconnected: list[Callable[[], None]] = []
 
     # one thread talks to wpa_supplicant
-    self._ctrl: wifid.WpaCtrl
+    self._ctrl: networkd.WpaCtrl
     self._attempt: Attempt | None = None
     self._last_scan = 0.
     self._requests: queue.Queue[Callable[[], None]] = queue.Queue()
@@ -236,18 +236,18 @@ class WifiManager:
     error = ""
     while not self._exit:
       try:
-        self._ctrl = wifid.WpaCtrl(wifid.UI_SOCKET)
+        self._ctrl = networkd.WpaCtrl(networkd.UI_SOCKET)
         self._attempt = None
         status = self._ctrl.status()
         self._sync_with_keyfiles(status)
         if status.get("mode") != "AP":
           self._clean_up()
         self._load_saved()
-        self._tethering_password = wifid.get_password(self._hotspot()[1])
+        self._tethering_password = networkd.get_password(self._hotspot()[1])
         while not self._exit:
           self._step()
       except Exception as e:
-        # wifid hasn't started wpa_supplicant yet, or is starting it again
+        # networkd hasn't started wpa_supplicant yet, or is starting it again
         if repr(e) != error:
           error = repr(e)
           cloudlog.warning(f"no wpa_supplicant: {error}")
@@ -285,7 +285,7 @@ class WifiManager:
         self._ctrl.request("SCAN TYPE=ONLY" if status.get("wpa_state") == "COMPLETED" else "SCAN")
 
   def _follow(self, status: dict[str, str]):
-    joined = status.get("wpa_state") == "COMPLETED" and "ip_address" in status and status.get("ssid") == wifid.JOINED.read_text()
+    joined = status.get("wpa_state") == "COMPLETED" and "ip_address" in status and status.get("ssid") == networkd.JOINED.read_text()
     attempt = self._attempt
     if attempt is not None and joined and status.get("id") == str(attempt.nid):
       if attempt.ssid != self._tethering_ssid:
@@ -296,7 +296,7 @@ class WifiManager:
       self._clean_up()
       attempt = None
 
-    ssid = attempt.ssid if attempt is not None else wifid.decode_ssid(status.get("ssid", ""))
+    ssid = attempt.ssid if attempt is not None else networkd.decode_ssid(status.get("ssid", ""))
     if attempt is None and joined:
       metered = {"1": MeteredType.YES, "2": MeteredType.NO}.get(status.get("id_str", ""), MeteredType.UNKNOWN)
       self._publish(WifiState(ssid, ConnectStatus.CONNECTED), status["ip_address"], metered)
@@ -325,13 +325,13 @@ class WifiManager:
   def _sync_with_keyfiles(self, status: dict[str, str]):
     """The last UI may have died between changing a keyfile and wpa_supplicant's network"""
     joined = status.get("id") if status.get("wpa_state") == "COMPLETED" else None
-    saved = {wifid.keyfile_ssid(cp): wifid.keyfile_id_str(cp) for cp in wifid.read_keyfiles().values() if not wifid.is_hotspot(cp)}
+    saved = {networkd.keyfile_ssid(cp): networkd.keyfile_id_str(cp) for cp in networkd.read_keyfiles().values() if not networkd.is_hotspot(cp)}
     for nid, ssid in self._ctrl.networks().items():
       if self._id_str(nid) in ('"0"', '"1"', '"2"') or (str(nid) == joined and ssid in saved):
-        self._ctrl.ok(f"SET_NETWORK {nid} id_str {saved.get(ssid, wifid.UNSAVED)}")
+        self._ctrl.ok(f"SET_NETWORK {nid} id_str {saved.get(ssid, networkd.UNSAVED)}")
 
   def _load_saved(self):
-    self._saved = {ssid for nid, ssid in self._ctrl.networks().items() if self._id_str(nid) != wifid.UNSAVED}
+    self._saved = {ssid for nid, ssid in self._ctrl.networks().items() if self._id_str(nid) != networkd.UNSAVED}
 
   def _clean_up(self):
     self._attempt = None
@@ -345,8 +345,8 @@ class WifiManager:
 
   def _connect(self, ssid: str, password: str, hidden: bool):
     self._clean_up()
-    nid = self._ctrl.add_network({"id_str": wifid.UNSAVED, **wifid.client_settings(ssid, password, hidden)})
-    self._select(Attempt(ssid, nid, time.monotonic() + CONNECT_TIMEOUT_SECONDS, wifid.new_keyfile(ssid, password, hidden)))
+    nid = self._ctrl.add_network({"id_str": networkd.UNSAVED, **networkd.client_settings(ssid, password, hidden)})
+    self._select(Attempt(ssid, nid, time.monotonic() + CONNECT_TIMEOUT_SECONDS, networkd.new_keyfile(ssid, password, hidden)))
 
   def _activate(self, ssid: str):
     self._clean_up()
@@ -359,7 +359,7 @@ class WifiManager:
     """It works: save it, and prefer it from now on"""
     if attempt.keyfile is not None:
       try:
-        path = wifid.write_keyfile(attempt.keyfile)
+        path = networkd.write_keyfile(attempt.keyfile)
       except (OSError, subprocess.CalledProcessError):
         cloudlog.exception("couldn't save the network")  # /data is full. It works until the next one
         self._ctrl.ok("ENABLE_NETWORK all")
@@ -368,17 +368,17 @@ class WifiManager:
       self._remove(attempt.ssid, keep=(path, attempt.nid))
       self._load_saved()
     else:
-      path = [p for p, cp in wifid.read_keyfiles().items() if wifid.keyfile_ssid(cp) == attempt.ssid][-1]
+      path = [p for p, cp in networkd.read_keyfiles().items() if networkd.keyfile_ssid(cp) == attempt.ssid][-1]
     # the last used first, also when the clock is behind, as it is until we're online
-    priority = max([int(time.time()), *(int(os.path.getmtime(p)) + 1 for p in wifid.read_keyfiles() if p != path)])  # noqa: TID251
-    wifid.sudo("touch", "-d", f"@{priority}", path)
+    priority = max([int(time.time()), *(int(os.path.getmtime(p)) + 1 for p in networkd.read_keyfiles() if p != path)])  # noqa: TID251
+    networkd.sudo("touch", "-d", f"@{priority}", path)
     self._ctrl.ok(f"SET_NETWORK {attempt.nid} priority {priority}")
     self._ctrl.ok("ENABLE_NETWORK all")
 
   def _remove(self, ssid: str, keep: tuple[str, int] = ("", -1)):
-    for path, cp in wifid.read_keyfiles().items():
-      if wifid.keyfile_ssid(cp) == ssid and path != keep[0]:
-        wifid.sudo("rm", path)
+    for path, cp in networkd.read_keyfiles().items():
+      if networkd.keyfile_ssid(cp) == ssid and path != keep[0]:
+        networkd.sudo("rm", path)
     for nid, s in self._ctrl.networks().items():
       if s == ssid and nid != keep[1]:
         self._ctrl.ok(f"REMOVE_NETWORK {nid}")
@@ -394,23 +394,23 @@ class WifiManager:
 
   def _set_metered(self, metered: MeteredType):
     status = self._ctrl.status()
-    for path, cp in wifid.read_keyfiles().items():
-      if wifid.keyfile_ssid(cp) == wifid.decode_ssid(status.get("ssid", "")):
+    for path, cp in networkd.read_keyfiles().items():
+      if networkd.keyfile_ssid(cp) == networkd.decode_ssid(status.get("ssid", "")):
         cp["connection"]["metered"] = str(int(metered))
-        wifid.write_keyfile(cp, path)
+        networkd.write_keyfile(cp, path)
         self._ctrl.ok(f'SET_NETWORK {status["id"]} id_str "{int(metered)}"')
 
   def _hotspot(self) -> tuple[str, configparser.ConfigParser]:
-    for path, cp in wifid.read_keyfiles().items():
-      if wifid.is_hotspot(cp) and wifid.keyfile_ssid(cp) == self._tethering_ssid:
+    for path, cp in networkd.read_keyfiles().items():
+      if networkd.is_hotspot(cp) and networkd.keyfile_ssid(cp) == self._tethering_ssid:
         return path, cp
-    return "", wifid.new_keyfile(self._tethering_ssid, DEFAULT_TETHERING_PASSWORD, hotspot=True)
+    return "", networkd.new_keyfile(self._tethering_ssid, DEFAULT_TETHERING_PASSWORD, hotspot=True)
 
   def _start_tethering(self):
     self._clean_up()
     nid = self._ctrl.add_network({"ssid": self._tethering_ssid.encode().hex(), "mode": "2", "frequency": str(TETHERING_FREQUENCY),
                                   "key_mgmt": "WPA-PSK", "proto": "RSN", "pairwise": "CCMP",
-                                  "psk": wifid.wpa_psk(self._tethering_ssid, self._tethering_password),
+                                  "psk": networkd.wpa_psk(self._tethering_ssid, self._tethering_password),
                                   "id_str": '"share"' if self._ipv4_forward else '"local"'})
     self._select(Attempt(self._tethering_ssid, nid, time.monotonic() + CONNECT_TIMEOUT_SECONDS))
 
@@ -418,8 +418,8 @@ class WifiManager:
     if self.is_tethering_active():
       self._clean_up()  # or it could stay on with the old password
     path, cp = self._hotspot()
-    wifid.set_password(cp, password)
-    wifid.write_keyfile(cp, path)
+    networkd.set_password(cp, password)
+    networkd.write_keyfile(cp, path)
     self._tethering_password = password
     if self.is_tethering_active():
       self._start_tethering()

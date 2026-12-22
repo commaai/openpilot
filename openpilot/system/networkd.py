@@ -5,7 +5,7 @@ address, dnsmasq and NAT while it's the hotspot. Ethernet only needs DHCP. The U
 
 Only the standard library, since AGNOS also ships this file by itself, as a service: for its setup, reset and updater, and for when
 openpilot doesn't start. openpilot's copy takes over from that one, and that one again when openpilot's is gone. wpa_supplicant and
-dnsmasq outlive both: a new wifid picks up where the last one was, and the network stays up.
+dnsmasq outlive both: a new networkd picks up where the last one was, and the network stays up.
 """
 import configparser
 import ctypes
@@ -39,8 +39,8 @@ UNSAVED = '"new"'  # id_str of a network that hasn't worked yet. The saved ones 
 KEYFILE_DIR = "/data/etc/NetworkManager/system-connections"
 NETPLAN = Path("/data/etc/netplan")
 NETPLAN_KEYFILES = Path("/run/NetworkManager/system-connections")
-LAST_FREQ = Path("/data/etc/wifid_freq")
-RUN = Path("/run/wifid")
+LAST_FREQ = Path("/data/etc/wifi_freq")
+RUN = Path("/run/networkd")
 DNSMASQ_PID = RUN / "dnsmasq.pid"
 RESOLV_CONF = RUN / "resolv.conf"
 JOINED = RUN / "ssid"  # the network that wlan0's address belongs to
@@ -62,12 +62,12 @@ DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
 _ESCAPES = {"\\": "\\", "s": " ", "n": "\n", "t": "\t", "r": "\r"}
 _sock_ids = itertools.count()
 
-log = logging.getLogger("wifid")
+log = logging.getLogger("networkd")
 
 
 class WpaCtrl:
   """One connection to wpa_supplicant. Any OSError (a timeout too) means it's gone, along with its network ids."""
-  def __init__(self, name: str = "wifid"):
+  def __init__(self, name: str = "networkd"):
     self.unread: list[str] = []
     self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
@@ -437,7 +437,7 @@ def set_hotspot(on: bool, share: bool = False):
         f"--resolv-file={RESOLV_CONF}")  # it watches the directory for changes
 
 
-class Wifid:
+class Networkd:
   def __init__(self):
     self.ctrl: WpaCtrl | None = None
     self.leases: dict[str, Dhcp] = {}
@@ -557,7 +557,7 @@ def main():
     scope = ["systemd-run", "--scope", "--collect", "--quiet", "-p", "After=wifi.service"]
     os.execvp("sudo", ["sudo", *scope, sys.executable, "-IB", os.path.abspath(__file__), "openpilot"])
   signal.signal(signal.SIGTERM, lambda *_: os._exit(0))  # another one takes over, so the launch script shouldn't start this one again
-  logging.basicConfig(level=logging.INFO, format="wifid: %(message)s", handlers=[logging.handlers.SysLogHandler("/dev/log")])
+  logging.basicConfig(level=logging.INFO, format="networkd: %(message)s", handlers=[logging.handlers.SysLogHandler("/dev/log")])
 
   RUN.mkdir(exist_ok=True)
   lock = open(RUN / "lock", "a+")
@@ -574,9 +574,9 @@ def main():
 
   try:
     take_from_networkmanager()
-    wifid = Wifid()
+    networkd = Networkd()
     while True:
-      wifid.step()
+      networkd.step()
   except Exception:
     log.exception("exiting")
     raise

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.system import wifid
+from openpilot.system import networkd
 from openpilot.system.ui.lib import wifi_manager
 from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, SecurityType, WifiManager, get_security_type, parse_scan_results
 
@@ -81,10 +81,10 @@ class FakeSupplicant:
       nid = int(args[0])
       ssid = self.ssid(nid)
       self.current = None
-      if self.nets[nid].get("mode") == "2" or self.nets[nid].get("psk") == wifid.wpa_psk(ssid, self.psks.get(ssid, "")):
+      if self.nets[nid].get("mode") == "2" or self.nets[nid].get("psk") == networkd.wpa_psk(ssid, self.psks.get(ssid, "")):
         self.current = nid
         if not self.stale:
-          wifid.JOINED.write_text(ssid)
+          networkd.JOINED.write_text(ssid)
       elif ssid in self.psks:
         self.event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={nid} ssid="{ssid}" auth_failures=1 duration=10 reason=WRONG_KEY')
     elif name == "BSS":  # two to a page
@@ -107,8 +107,8 @@ class TestWifiManager(OpenpilotTestCase):
     os.chmod(f.name, 0o755)
     joined = Path(d.name, "joined")
     joined.touch()
-    for p in (mock.patch.object(wifid, "CTRL_PATH", self.path), mock.patch.object(wifid, "JOINED", joined),
-              mock.patch.object(wifid, "KEYFILE_DIR", self.keyfiles),
+    for p in (mock.patch.object(networkd, "CTRL_PATH", self.path), mock.patch.object(networkd, "JOINED", joined),
+              mock.patch.object(networkd, "KEYFILE_DIR", self.keyfiles),
               mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})):
       p.start()
       self.addCleanup(p.stop)
@@ -131,7 +131,7 @@ class TestWifiManager(OpenpilotTestCase):
       time.sleep(0.01)
 
   def saved_ssids(self) -> list[str]:
-    return sorted(wifid.keyfile_ssid(cp) for cp in wifid.read_keyfiles().values())
+    return sorted(networkd.keyfile_ssid(cp) for cp in networkd.read_keyfiles().values())
 
   def connect(self, ssid):
     self.wm.connect_to_network(ssid, f"password-{ssid}")
@@ -189,10 +189,10 @@ class TestWifiManager(OpenpilotTestCase):
   def test_failed_save_keeps_the_old_one(self):
     self.connect("home")
     for error in (subprocess.CalledProcessError(1, "install"), OSError(28, "No space left on device")):
-      with mock.patch.object(wifid, "install_keyfile", side_effect=error) as install:
+      with mock.patch.object(networkd, "install_keyfile", side_effect=error) as install:
         self.wm.connect_to_network("home", "password-home")
         self.wait(lambda: install.called and self.wm.connected_ssid == "home" and self.wpa.commands[-1] == "ENABLE_NETWORK all")
-        assert self.wpa.current is not None and self.wpa.nets[self.wpa.current]["id_str"] == wifid.UNSAVED
+        assert self.wpa.current is not None and self.wpa.nets[self.wpa.current]["id_str"] == networkd.UNSAVED
     assert self.saved_ssids() == ["home"]
 
   def test_address_of_the_last_network(self):
@@ -207,10 +207,10 @@ class TestWifiManager(OpenpilotTestCase):
     self.connect("home")
     self.connect("cafe")
     self.wm.stop()
-    for path, cp in wifid.read_keyfiles().items():  # one was set to metered, the other forgotten, but only on disk
-      if wifid.keyfile_ssid(cp) == "cafe":
+    for path, cp in networkd.read_keyfiles().items():  # one was set to metered, the other forgotten, but only on disk
+      if networkd.keyfile_ssid(cp) == "cafe":
         cp["connection"]["metered"] = "1"
-        wifid.write_keyfile(cp, path)
+        networkd.write_keyfile(cp, path)
       else:
         os.unlink(path)
     self.start()
@@ -219,7 +219,7 @@ class TestWifiManager(OpenpilotTestCase):
 
   def test_timeouts(self):
     self.connect("cafe")
-    real = wifid.WpaCtrl.ok
+    real = networkd.WpaCtrl.ok
     for request, cmd, done in ((lambda: self.wm.connect_to_network("home", "password-home"), 'id_str "0"', lambda: self.wm.connected_ssid == "home"),
                                (lambda: self.wm.forget_connection("home"), "REMOVE_NETWORK", lambda: ("forgotten", "home") in self.calls)):
       late: list[str] = []
@@ -230,7 +230,7 @@ class TestWifiManager(OpenpilotTestCase):
           time.sleep(0.1)  # the reply is there now, but nobody waited for it
           raise TimeoutError
         real(ctrl, c)
-      with mock.patch.object(wifid.WpaCtrl, "ok", ok):
+      with mock.patch.object(networkd.WpaCtrl, "ok", ok):
         request()
         self.wait(lambda late=late, done=done: late and done())
     assert self.saved_ssids() == ["cafe"]
@@ -255,10 +255,10 @@ class TestWifiManager(OpenpilotTestCase):
 
   def test_newest_first_with_the_clock_behind(self):
     self.connect("cafe")
-    os.utime(next(iter(wifid.read_keyfiles())), (2**31 - 10, 2**31 - 10))
+    os.utime(next(iter(networkd.read_keyfiles())), (2**31 - 10, 2**31 - 10))
     self.connect("home")
     self.wait(lambda: list(self.saved_ssids()) == ["cafe", "home"])
-    assert wifid.keyfile_ssid(list(wifid.read_keyfiles().values())[-1]) == "home"
+    assert networkd.keyfile_ssid(list(networkd.read_keyfiles().values())[-1]) == "home"
 
   def test_forget(self):
     self.connect("home")
@@ -270,7 +270,7 @@ class TestWifiManager(OpenpilotTestCase):
     self.connect("home")
     self.wm.set_current_network_metered(MeteredType.YES)
     self.wait(lambda: self.wm.current_network_metered == MeteredType.YES)
-    assert next(iter(wifid.read_keyfiles().values()))["connection"]["metered"] == "1"
+    assert next(iter(networkd.read_keyfiles().values()))["connection"]["metered"] == "1"
 
   def test_hotspot(self):
     self.connect("home")
@@ -281,7 +281,7 @@ class TestWifiManager(OpenpilotTestCase):
     self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
     assert self.wpa.current is not None
     ap = self.wpa.nets[self.wpa.current]
-    assert ap["psk"] == wifid.wpa_psk(self.wm._tethering_ssid, "new password") and ap["id_str"] == '"local"'
+    assert ap["psk"] == networkd.wpa_psk(self.wm._tethering_ssid, "new password") and ap["id_str"] == '"local"'
 
     self.wm.stop()  # a UI restart leaves it on
     self.start()
@@ -295,7 +295,7 @@ class TestWifiManager(OpenpilotTestCase):
     self.wpa.psks["slow"] = "password-slow"
     self.wm.connect_to_network("slow", "password-slow")
     self.wm.stop()
-    self.wpa.nets[99] = {"ssid": b"slow".hex(), "id_str": wifid.UNSAVED}
+    self.wpa.nets[99] = {"ssid": b"slow".hex(), "id_str": networkd.UNSAVED}
     self.start()
     self.wait(lambda: 99 not in self.wpa.nets)
 
@@ -308,11 +308,11 @@ class TestWifiManager(OpenpilotTestCase):
 
   def test_newest_of_two_files(self):
     for password, t in (("old password", 1000), ("password-home", 2000)):
-      os.utime(wifid.write_keyfile(wifid.new_keyfile("home", password)), (t, t))
-      wifid.WpaCtrl().add_network({"id_str": '"0"', **wifid.client_settings("home", password, False)})
+      os.utime(networkd.write_keyfile(networkd.new_keyfile("home", password)), (t, t))
+      networkd.WpaCtrl().add_network({"id_str": '"0"', **networkd.client_settings("home", password, False)})
     self.wm.activate_connection("home")
     self.wait(lambda: self.wm.connected_ssid == "home")
-    assert wifid.get_password(list(wifid.read_keyfiles().values())[-1]) == "password-home"
+    assert networkd.get_password(list(networkd.read_keyfiles().values())[-1]) == "password-home"
 
   def test_supplicant_restarts(self):
     self.connect("home")

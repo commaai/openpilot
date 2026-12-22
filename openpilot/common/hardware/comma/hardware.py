@@ -230,7 +230,7 @@ class HardwareComma(HardwareBase):
       return Params().get_bool("GsmMetered")
     try:
       if network_type == NetworkType.wifi:
-        metered = wpa_supplicant_cmd("STATUS").get("id_str")  # as in NetworkManager's keyfiles, see wifid
+        metered = wpa_supplicant_cmd("STATUS").get("id_str")  # as in NetworkManager's keyfiles, see networkd
         if metered in ("1", "2"):
           return metered == "1"
     except Exception:
