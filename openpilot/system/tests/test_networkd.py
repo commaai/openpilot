@@ -135,6 +135,17 @@ class TestNetworkd(OpenpilotTestCase):
       self.networkd.step()
     self.patches["run"].assert_called_once_with("ip", "link", "set", "wlan0", "up", check=False)
 
+  def test_lte_takes_over(self):
+    for wlan0, self.addr, why in ((False, "", "gone"), (True, "", "just gone"), (True, "10.0.0.5", "wpa_supplicant doesn't start")):
+      self.networkd.leases["wlan0"] = mock.Mock(next_send=200)
+      self.patches["flush"].reset_mock()
+      with self.subTest(why), mock.patch.object(self.networkd, "ethernet"), mock.patch.object(networkd.os.path, "exists", return_value=wlan0), \
+           mock.patch.object(self.networkd, "wifi", side_effect=OSError), mock.patch.object(networkd, "start_supplicant", return_value=False), \
+           mock.patch.dict(networkd._dns, {"wlan0": ["10.0.0.1"]}), mock.patch.object(networkd.select, "select", return_value=([], [], [])):
+        self.networkd.step()
+        self.patches["flush"].assert_called_once_with("wlan0")
+        self.assertEqual(self.networkd.leases, {})
+
   def test_no_address(self):
     self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}
     for flags, cleaned_up, moved in (("", False, True), ("[DISABLED][TEMP-DISABLED]", True, False)):  # a saved network, or one that a hung UI tries

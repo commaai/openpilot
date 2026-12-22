@@ -529,6 +529,12 @@ class Networkd:
         self.drop(IFACE)
         if start_supplicant():
           return
+        if address(IFACE) or _dns.get(IFACE):
+          flush(IFACE)  # so LTE takes over
+    elif IFACE in self.leases:
+      self.ctrl = None
+      self.drop(IFACE)
+      flush(IFACE)
 
     now = time.monotonic()
     socks = [d.sock for d in self.leases.values()] + ([self.ctrl.sock] if has_wifi and self.ctrl is not None else [])
