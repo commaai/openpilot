@@ -406,7 +406,7 @@ N0_ENCODER_PATH = Path(__file__).parent / 'parallax' / 'vision' / 'n0_encoder_ti
 # the own-vision steering switch (model settings, ParallaxOwnVisionSteer): the N0 head's package beside the V4 head's
 N0_WEIGHTS = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.npz'
 N0_MANIFEST = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.json'
-N0_NAME = "N0A own vision (experimental)"   # shown on the home screen and logged as modelV2.parallaxHead while the switch is on
+N0_NAME = "Own vision (fleet, quick)"   # shown on the home screen and logged as modelV2.parallaxHead while the switch is on
 # where gas and brake come from under N0: 'n0' (the N0 head drives both axes) or 'small' (the stock small model's own action)
 N0_LONG = 'n0'
 
