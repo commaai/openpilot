@@ -16,7 +16,7 @@ PLAN_VIEW_NAMES = {
 }
 NOT_AVAILABLE = "not in this model"
 # the driving models of the model selector, by the value of ParallaxOwnVisionSteer (False, True)
-OWN_VISION = "own vision"
+OWN_VISION = "Own vision (fleet, quick)"
 DRIVING_MODELS = (v4_head.NAME, OWN_VISION)
 
 
