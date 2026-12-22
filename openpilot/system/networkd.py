@@ -39,7 +39,6 @@ UNSAVED = '"new"'  # id_str of a network that hasn't worked yet. The saved ones 
 KEYFILE_DIR = "/data/etc/NetworkManager/system-connections"
 NETPLAN = Path("/data/etc/netplan")
 NETPLAN_KEYFILES = Path("/run/NetworkManager/system-connections")
-LAST_FREQ = Path("/data/etc/wifi_freq")
 RUN = Path("/run/networkd")
 DNSMASQ_PID = RUN / "dnsmasq.pid"
 RESOLV_CONF = RUN / "resolv.conf"
@@ -404,12 +403,9 @@ def start_supplicant() -> bool:
     # nothing unchecked: one bad line and wpa_supplicant doesn't start
     settings |= {"id_str": keyfile_id_str(cp), "priority": str(int(os.path.getmtime(path)))}
     networks.append("network={\n" + "\n".join(f"{k}={v}" for k, v in settings.items()) + "\n}\n")
-  # its first scan is of this channel only, which takes 0.1 s and not 2.5 s
-  freq = LAST_FREQ.read_bytes() if LAST_FREQ.exists() else b""
-  hint = f"initial_freq_list={int(freq)}\n" if re.fullmatch(rb"\d{4}", freq) else ""
   conf = RUN / "wpa_supplicant.conf"
   conf.touch(mode=0o600)
-  conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n{hint}" +
+  conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n" +
                   # when nothing is found, scan again after 2, 4, 8, 10 s. Join what the last scan of the UI found without another one
                   "autoscan=exponential:2:10\nscan_res_valid_for_connect=15\n" + "".join(networks))
   # -s: to the journal
@@ -475,8 +471,6 @@ class Networkd:
       dhcp.start(dhcp.bound)  # roamed: is it still ours?
     if any(e.startswith("CTRL-EVENT-SSID-TEMP-DISABLED") and e.endswith("WRONG_KEY") for e in events):
       self.trying_since = min(self.trying_since, time.monotonic() - 40)  # a UI that's alive gives up by itself
-    if any(e.startswith("CTRL-EVENT-SCAN-FAILED ret=-22 retry=1") for e in events):
-      ctrl.request("SCAN")  # the hint isn't a channel here, and it would try that forever. This one is of all
     status = ctrl.status()
     up = status.get("wpa_state") == "COMPLETED"
     ssid, mode = (status.get("ssid", ""), status.get("mode", "")) if up else ("", "")
@@ -489,10 +483,6 @@ class Networkd:
         flush(IFACE)
       if mode == "station":
         self.leases[IFACE] = Dhcp(IFACE, address(IFACE) or self.addresses.get(ssid, ""))
-        try:
-          LAST_FREQ.write_text(status.get("freq", ""))
-        except OSError as e:
-          log.warning("%r", e)  # /data is full
       self.ssid, self.mode = ssid, mode
       JOINED.write_text(ssid)
     share = status.get("id_str") == "share"

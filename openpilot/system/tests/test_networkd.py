@@ -42,7 +42,7 @@ class TestSupplicantConfig(OpenpilotTestCase):
     Path(d.name, "sudo").write_text('#!/bin/sh\nexec "$@"\n')
     Path(d.name, "sudo").chmod(0o755)
     for p in (mock.patch.object(networkd, "KEYFILE_DIR", d.name), mock.patch.object(networkd, "RUN", self.dir), mock.patch.object(networkd, "run"),
-              mock.patch.object(networkd, "LAST_FREQ", self.dir / "freq"), mock.patch.dict(os.environ, {"PATH": f"{d.name}:{os.environ['PATH']}"})):
+              mock.patch.dict(os.environ, {"PATH": f"{d.name}:{os.environ['PATH']}"})):
       p.start()
       self.addCleanup(p.stop)
 
@@ -77,11 +77,6 @@ class TestSupplicantConfig(OpenpilotTestCase):
     networkd.write_keyfile(networkd.new_keyfile("home", ""), str(self.dir / "0.nmconnection"))
     assert "key_mgmt=NONE" in self.config()
 
-  def test_channel_hint(self):
-    for data, hint in ((b"2437", True), (b"", False), (bytes(4), False), (b"24", False), (b"2437\nnetwork={", False)):
-      (self.dir / "freq").write_bytes(data)
-      assert ("initial_freq_list=2437\n" in self.config()) == hint and "network={" not in self.config()
-
 
 class TestNetworkd(OpenpilotTestCase):
   def setup_method(self):
@@ -89,7 +84,7 @@ class TestNetworkd(OpenpilotTestCase):
     self.ctrl = mock.Mock(events=list, status=lambda: self.state, request=lambda _: "network id\n0\thome\tany\t[DISABLED]")
     self.patches = {}
     self.unix = "@openpilot-wifi-ui-12-0"
-    for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None), ("LAST_FREQ", None),
+    for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None),
                         ("Dhcp", None), ("time", None), ("JOINED", None), ("FORWARDING", None), ("WpaCtrl", lambda: self.ctrl),
                         ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff"))):
       p = mock.patch.object(networkd, name, side_effect=value)
@@ -154,7 +149,7 @@ class TestNetworkd(OpenpilotTestCase):
 
   def test_adopts(self):
     self.addr = "10.0.0.5"
-    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}  # no freq
+    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}
     self.networkd.wifi()
     self.networkd.wifi()
     self.patches["flush"].assert_not_called()
