@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# builds AGNOS's setup, reset and updater for this machine, and adds the wifid they need, into
+# builds AGNOS's setup, reset and updater for this machine into
 #   OUTPUT_DIR/agnos-apps/: a standalone folder, for AGNOS
 #   OUTPUT_DIR/updater: a single file, for openpilot to update AGNOS with
 set -euo pipefail
@@ -44,7 +44,7 @@ for app in $APPS; do
   MAINS+=("--main=openpilot/system/ui/$app.py")
 done
 DATA=()
-for ext in png ttf otf fnt npz json capnp mo po; do
+for ext in png ttf otf fnt json capnp mo po; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
 done
 
@@ -64,7 +64,6 @@ rm -rf "$DIST"
 mv "$SRC/build/setup.dist" "$DIST"
 mv "$DIST/agnos-apps.bin" "$DIST/agnos-apps"
 cp "$SRC/build/agnos-apps" "$OUT_DIR/updater"
-cp "$ROOT/openpilot/system/wifid.py" "$DIST"
 # debug symbols are most of the libraries' size
 find "$DIST" -name '*.so*' -type f -exec strip --strip-unneeded {} +
 

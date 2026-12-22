@@ -43,6 +43,8 @@ LAST_FREQ = Path("/data/etc/wifid_freq")
 RUN = Path("/run/wifid")
 DNSMASQ_PID = RUN / "dnsmasq.pid"
 RESOLV_CONF = RUN / "resolv.conf"
+JOINED = RUN / "ssid"  # the network that wlan0's address belongs to
+FORWARDING = Path("/proc/sys/net/ipv4/ip_forward")
 
 HOTSPOT_IP = "192.168.43.1"
 HOTSPOT_RULES = {  # by table. Phones can connect out, and nobody in
@@ -160,6 +162,11 @@ def keyfile_ssid(cp: configparser.ConfigParser) -> str:
   return _unescape(value).replace("\\;", ";")
 
 
+def keyfile_id_str(cp: configparser.ConfigParser) -> str:
+  metered = cp.get("connection", "metered", fallback="")
+  return f'"{metered if metered in ("1", "2") else 0}"'
+
+
 def is_hotspot(cp: configparser.ConfigParser) -> bool:
   return cp.get("wifi", "mode", fallback="") == "ap"
 
@@ -268,7 +275,7 @@ class Dhcp:
     # the first packet after joining is often lost. Not many more: a slow server works them off one by one
     wait = (0.3, 8, 16)[min(self.tries, 2)]
     if kind == REQUEST and 54 not in options:  # about an address we had
-      wait = min(wait, 1) if self.tries < 4 else max(60, (self.expires - now) / 2)
+      wait = min(wait, 1) if self.tries < 4 else max(1, (self.expires - now) / 2)
     self.next_send = now + wait
     self.tries += 1
     self.sock.sendto(header[:10] + struct.pack("!H", checksum) + header[12:] + udp, (self.iface, 0x0800, 0, 0, b"\xff" * 6))
@@ -305,7 +312,7 @@ class Dhcp:
     asked, options, _ = self.message
     if kind == bytes([OFFER]) and asked == DISCOVER and 54 in opts:
       self.ask(REQUEST, {50: p[16:20], 54: opts[54]}, xid=self.xid)
-    elif kind == bytes([ACK]):
+    elif kind == bytes([ACK]) and options.get(50, p[16:20]) == p[16:20]:
       lease = max(10, struct.unpack("!I", opts.get(51, b"\0\0\x0e\x10"))[0])
       self.apply(ip, opts)
       self.expires = time.monotonic() + lease
@@ -388,10 +395,9 @@ def start_supplicant() -> bool:
   for path, cp in read_keyfiles().items():
     if is_hotspot(cp):
       continue
-    metered = cp.get("connection", "metered", fallback="")
     settings = client_settings(keyfile_ssid(cp), get_password(cp), cp.get("wifi", "hidden", fallback="") == "true")
     # nothing unchecked: one bad line and wpa_supplicant doesn't start
-    settings |= {"id_str": f'"{metered if metered in ("1", "2") else 0}"', "priority": str(int(os.path.getmtime(path)))}
+    settings |= {"id_str": keyfile_id_str(cp), "priority": str(int(os.path.getmtime(path)))}
     networks.append("network={\n" + "\n".join(f"{k}={v}" for k, v in settings.items()) + "\n}\n")
   # its first scan is of this channel only, which takes 0.1 s and not 2.5 s
   freq = LAST_FREQ.read_bytes() if LAST_FREQ.exists() else b""
@@ -416,9 +422,7 @@ def set_hotspot(on: bool, share: bool = False):
   for table, rule in HOTSPOT_RULES.items():
     run("iptables", "-t", table, "-D", *rule, check=False)
   flush(IFACE)
-  if on:
-    for table, rule in HOTSPOT_RULES.items():
-      run("iptables", "-t", table, "-A", *rule)
+  if on and all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES.items()):
     run("ip", "addr", "add", f"{HOTSPOT_IP}/24", "dev", IFACE)
     if share:
       run("sysctl", "net.ipv4.ip_forward=1")
@@ -433,7 +437,7 @@ class Wifid:
     self.ctrl: WpaCtrl | None = None
     self.leases: dict[str, Dhcp] = {}
     self.addresses: dict[str, str] = {}  # the last by network
-    self.ssid = self.mode = ""
+    self.ssid, self.mode = JOINED.read_text() if JOINED.exists() else "", ""
     self.trying: tuple[str, bool, list[list[str]]] = "", False, []  # while there's no address: joined this one, out of these
     self.trying_since = time.monotonic()
 
@@ -453,7 +457,7 @@ class Wifid:
       except OSError:
         carrier = False  # it's down, or unplugged
         run("ip", "link", "set", iface, "up", check=False)
-      if not carrier and iface in self.leases:
+      if not carrier and (iface in self.leases or address(iface)):
         self.drop(iface)
         flush(iface)
 
@@ -476,7 +480,7 @@ class Wifid:
       self.drop(IFACE)
       if mode != "AP" and (self.mode == "AP" or address(IFACE) == HOTSPOT_IP):
         set_hotspot(False)
-      elif mode != "AP" and not (adopted and up):
+      elif mode != "AP" and not (adopted and up and ssid == self.ssid):
         flush(IFACE)
       if mode == "station":
         self.leases[IFACE] = Dhcp(IFACE, address(IFACE) or self.addresses.get(ssid, ""))
@@ -485,14 +489,16 @@ class Wifid:
         except OSError as e:
           log.warning("%r", e)  # /data is full
       self.ssid, self.mode = ssid, mode
-    if mode == "AP" and not dnsmasq_running():
-      set_hotspot(True, status.get("id_str") == "share")
+      JOINED.write_text(ssid)
+    share = status.get("id_str") == "share"
+    if mode == "AP" and not (dnsmasq_running() and FORWARDING.read_text() == f"{int(share)}\n"):
+      set_hotspot(True, share)
 
     if mode == "AP" or address(IFACE):
       self.trying = "", False, []
       return
     networks = ctrl.request("LIST_NETWORKS").splitlines()[1:]
-    enabled = [n.split("\t")[:2] for n in networks if "[DISABLED]" not in n]
+    enabled = [n.split("\t")[:2] for n in networks if not n.endswith("[DISABLED]")]
     # the UI disables the saved networks while it tries one, for 30 s at most
     by_ui = len(enabled) < len(networks)
     trying = self.ssid, by_ui, enabled

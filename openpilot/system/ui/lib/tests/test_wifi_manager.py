@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
@@ -20,6 +21,7 @@ class FakeSupplicant:
     self.nets: dict[int, dict[str, str]] = {}
     self.current: int | None = None
     self.dhcp = True
+    self.stale = False  # wlan0 still has the address of the last network
     self.commands: list[str] = []
     self.clients: set[bytes] = set()
     self.next_id = 0
@@ -81,6 +83,8 @@ class FakeSupplicant:
       self.current = None
       if self.nets[nid].get("mode") == "2" or self.nets[nid].get("psk") == wifid.wpa_psk(ssid, self.psks.get(ssid, "")):
         self.current = nid
+        if not self.stale:
+          wifid.JOINED.write_text(ssid)
       elif ssid in self.psks:
         self.event(f'CTRL-EVENT-SSID-TEMP-DISABLED id={nid} ssid="{ssid}" auth_failures=1 duration=10 reason=WRONG_KEY')
     elif name == "BSS":  # two to a page
@@ -101,7 +105,10 @@ class TestWifiManager(OpenpilotTestCase):
     with open(os.path.join(bin_dir, "sudo"), "w") as f:
       f.write('#!/bin/sh\nexec "$@"\n')
     os.chmod(f.name, 0o755)
-    for p in (mock.patch.object(wifid, "CTRL_PATH", self.path), mock.patch.object(wifid, "KEYFILE_DIR", self.keyfiles),
+    joined = Path(d.name, "joined")
+    joined.touch()
+    for p in (mock.patch.object(wifid, "CTRL_PATH", self.path), mock.patch.object(wifid, "JOINED", joined),
+              mock.patch.object(wifid, "KEYFILE_DIR", self.keyfiles),
               mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"})):
       p.start()
       self.addCleanup(p.stop)
@@ -187,6 +194,59 @@ class TestWifiManager(OpenpilotTestCase):
         self.wait(lambda: install.called and self.wm.connected_ssid == "home" and self.wpa.commands[-1] == "ENABLE_NETWORK all")
         assert self.wpa.current is not None and self.wpa.nets[self.wpa.current]["id_str"] == wifid.UNSAVED
     assert self.saved_ssids() == ["home"]
+
+  def test_address_of_the_last_network(self):
+    self.connect("home")
+    self.wpa.stale = True
+    self.wm.connect_to_network("cafe", "password-cafe")
+    self.wait(lambda: self.wpa.commands[-1].startswith("SELECT_NETWORK"))
+    time.sleep(0.3)
+    assert self.saved_ssids() == ["home"] and self.wm.connecting_to_ssid == "cafe"
+
+  def test_killed_halfway(self):
+    self.connect("home")
+    self.connect("cafe")
+    self.wm.stop()
+    for path, cp in wifid.read_keyfiles().items():  # one was set to metered, the other forgotten, but only on disk
+      if wifid.keyfile_ssid(cp) == "cafe":
+        cp["connection"]["metered"] = "1"
+        wifid.write_keyfile(cp, path)
+      else:
+        os.unlink(path)
+    self.start()
+    self.wait(lambda: self.wm.current_network_metered == MeteredType.YES)
+    assert not self.wm.is_connection_saved("home") and self.wm.is_connection_saved("cafe")
+
+  def test_timeouts(self):
+    self.connect("cafe")
+    real = wifid.WpaCtrl.ok
+    for request, cmd, done in ((lambda: self.wm.connect_to_network("home", "password-home"), 'id_str "0"', lambda: self.wm.connected_ssid == "home"),
+                               (lambda: self.wm.forget_connection("home"), "REMOVE_NETWORK", lambda: ("forgotten", "home") in self.calls)):
+      late: list[str] = []
+      def ok(ctrl, c, late=late, cmd=cmd):
+        if cmd in c and not late:
+          late.append(c)
+          ctrl.sock.send(c.encode())
+          time.sleep(0.1)  # the reply is there now, but nobody waited for it
+          raise TimeoutError
+        real(ctrl, c)
+      with mock.patch.object(wifid.WpaCtrl, "ok", ok):
+        request()
+        self.wait(lambda late=late, done=done: late and done())
+    assert self.saved_ssids() == ["cafe"]
+
+  def test_killed_while_changing_the_hotspots_password(self):
+    self.wm.set_tethering_active(True)
+    self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+    with mock.patch.object(WifiManager, "_start_tethering", side_effect=SystemExit):
+      self.wm.set_tethering_password("new password")
+      self.wait(lambda: not self.wm._thread.is_alive())
+    assert self.wpa.current is None  # it doesn't stay on with the old one
+
+  def test_wrong_password_then_another(self):
+    self.wm.connect_to_network("home", "wrong-password")
+    self.connect("cafe")
+    assert ("need_auth", "home") not in self.calls
 
   def test_all_pages_of_a_scan(self):
     self.wpa.psks |= dict.fromkeys(("a", "b", "c"), "")

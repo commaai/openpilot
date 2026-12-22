@@ -90,12 +90,14 @@ class TestWifid(OpenpilotTestCase):
     self.patches = {}
     self.unix = "@openpilot-wifi-ui-12-0"
     for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None), ("LAST_FREQ", None),
-                        ("Dhcp", None), ("time", None), ("WpaCtrl", lambda: self.ctrl),
+                        ("Dhcp", None), ("time", None), ("JOINED", None), ("FORWARDING", None), ("WpaCtrl", lambda: self.ctrl),
                         ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff"))):
       p = mock.patch.object(wifid, name, side_effect=value)
       self.patches[name] = p.start()
       self.addCleanup(p.stop)
     self.patches["time"].monotonic.return_value = 100
+    self.patches["JOINED"].read_text.return_value = "home"
+    self.patches["FORWARDING"].read_text.return_value = "0\n"
     self.addr = ""
     self.wifid = wifid.Wifid()
 
@@ -118,7 +120,7 @@ class TestWifid(OpenpilotTestCase):
     self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}
     for flags, cleaned_up, moved in (("", False, True), ("[DISABLED]", True, False)):  # a saved network, or one that a hung UI tries
       self.ctrl.reset_mock()
-      self.ctrl.request = mock.Mock(return_value=f"network id\n0\thome\tany\t[CURRENT]\n1\tcafe\tany\t{flags}")
+      self.ctrl.request = mock.Mock(return_value=f"network id\n0\thome\tany\t[CURRENT]\n1\t[DISABLED]\tany\t{flags}")
       self.wifid.wifi()
       self.patches["time"].monotonic.return_value += 44
       self.wifid.wifi()
@@ -157,6 +159,13 @@ class TestWifid(OpenpilotTestCase):
     self.patches["flush"].assert_not_called()
     self.patches["Dhcp"].assert_called_once_with("wlan0", "10.0.0.5")
 
+  def test_does_not_adopt_the_last_networks_address(self):
+    self.addr = "10.0.0.5"
+    self.state = {"wpa_state": "COMPLETED", "ssid": "cafe", "mode": "station"}
+    self.wifid.wifi()
+    self.patches["flush"].assert_called_once_with("wlan0")
+    self.patches["JOINED"].write_text.assert_called_once_with("cafe")
+
   def test_hotspot_goes_away(self):
     self.wifid.wifi()
     self.state = {"wpa_state": "COMPLETED", "ssid": "hotspot", "mode": "AP", "id_str": "share"}
@@ -165,6 +174,22 @@ class TestWifid(OpenpilotTestCase):
     self.state = {"wpa_state": "SCANNING"}
     self.wifid.wifi()
     self.patches["set_hotspot"].assert_called_with(False)
+
+  def test_hotspot_stops_sharing(self):
+    self.patches["dnsmasq_running"].side_effect = lambda: True
+    self.state = {"wpa_state": "COMPLETED", "ssid": "hotspot", "mode": "AP", "id_str": "local"}
+    self.wifid.wifi()
+    self.patches["set_hotspot"].assert_not_called()
+    self.patches["FORWARDING"].read_text.return_value = "1\n"
+    self.wifid.wifi()
+    self.patches["set_hotspot"].assert_called_once_with(True, False)
+
+  def test_ethernet_unplugged_while_wifid_was_gone(self):
+    self.addr = "10.0.0.5"
+    self.patches["Path"].side_effect = lambda _: mock.Mock(read_text=lambda: "0\n")
+    with mock.patch.object(wifid.glob, "glob", return_value=["/sys/class/net/eth0"]):
+      self.wifid.ethernet()
+    self.patches["flush"].assert_called_once_with("eth0")
 
   def test_hotspot_left_by_a_dead_supplicant(self):
     self.addr = wifid.HOTSPOT_IP
@@ -247,6 +272,18 @@ class TestDhcp(OpenpilotTestCase):
     self.reply(wifid.ACK)  # it was only slow
     assert self.dhcp.bound == "10.0.0.5"
 
+  def test_late_ack_after_another_offer(self):
+    self.join("10.0.0.5")
+    self.now += 1.5
+    for _ in range(3):
+      self.dhcp.step()
+      self.now += 1
+    self.reply(wifid.OFFER, "10.0.0.99")
+    self.reply(wifid.ACK, "10.0.0.5")
+    assert self.dhcp.bound == ""
+    self.reply(wifid.ACK, "10.0.0.99")
+    assert self.dhcp.bound == "10.0.0.99"
+
   def test_offers_then_refuses(self):
     self.join()
     answered, end = 0, self.now + 10
@@ -304,3 +341,26 @@ class TestDhcp(OpenpilotTestCase):
     self.dhcp.step()
     self.flush.assert_called_once_with("wlan0")
     assert self.dhcp.bound == "" and self.options()[53] == bytes([wifid.DISCOVER])
+
+  def test_server_back_before_the_lease_ends(self):
+    self.join("10.0.0.5")
+    self.reply(wifid.ACK, lease=100)
+    self.now += 50
+    for _ in range(10):  # gone for the first 10 s of renewing
+      self.dhcp.step()
+      self.now += 1
+    sent = len(self.sent)
+    for _ in range(35):
+      self.dhcp.step()
+      self.now += 1
+    assert len(self.sent) > sent
+
+
+class TestHotspot(OpenpilotTestCase):
+  def test_not_without_the_firewall(self):
+    for broken in ("nat", "filter", None):
+      with mock.patch.object(wifid, "run", side_effect=lambda *cmd, broken=broken, **_: not (broken in cmd and "-A" in cmd)) as run, \
+           mock.patch.object(wifid, "flush"), mock.patch.object(wifid, "DNSMASQ_PID"):
+        wifid.set_hotspot(True, share=True)
+      started = {c.args[0] for c in run.mock_calls} | {c.args[1] for c in run.mock_calls}
+      assert ("dnsmasq" in started) == ("net.ipv4.ip_forward=1" in started) == (broken is None)
