@@ -1,6 +1,4 @@
 import configparser
-import fnmatch
-import os
 import socket
 import struct
 import tempfile
@@ -34,46 +32,84 @@ class TestKeyfiles(OpenpilotTestCase):
     assert networkd.wpa_psk("IEEE", "password") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
 
 
-class TestSupplicantConfig(OpenpilotTestCase):
-  """Whatever is on /data, wpa_supplicant has to start: one line it doesn't like and it doesn't"""
+class TestKeyfileDir(OpenpilotTestCase):
   def setup_method(self):
     d = tempfile.TemporaryDirectory()
     self.addCleanup(d.cleanup)
     self.dir = Path(d.name)
-    Path(d.name, "sudo").write_text('#!/bin/sh\nexec "$@"\n')
-    Path(d.name, "sudo").chmod(0o755)
-    for p in (mock.patch.object(networkd, "KEYFILE_DIR", d.name), mock.patch.object(networkd, "RUN", self.dir), mock.patch.object(networkd, "run"),
-              mock.patch.dict(os.environ, {"PATH": f"{d.name}:{os.environ['PATH']}"})):
-      p.start()
-      self.addCleanup(p.stop)
+    p = mock.patch.object(networkd, "KEYFILE_DIR", d.name)
+    p.start()
+    self.addCleanup(p.stop)
 
-  def config(self, *keyfiles: bytes) -> str:
+  def saved(self, *keyfiles: bytes) -> dict[str, str]:
+    """name: password of the client networks"""
     for i, data in enumerate(keyfiles):
       (self.dir / f"{i}.nmconnection").write_bytes(data)
-    networkd.start_supplicant()
-    conf = self.dir / "wpa_supplicant.conf"
-    assert conf.stat().st_mode & 0o777 == 0o600
-    return conf.read_text()
+    return {networkd.keyfile_ssid(cp): networkd.get_password(cp) for _, cp in networkd.read_keyfiles() if cp is not None and not networkd.is_hotspot(cp)}
 
-  def test_bad_keyfiles_are_skipped(self):
+  def test_bad_ones_are_skipped(self):
     good = b"[connection]\ntype=wifi\n[wifi]\nssid=home\n[wifi-security]\npsk=password\n"
-    conf = self.config(good, good.replace(b"home", b"x" * 33), good.replace(b"psk=password", b"key-mgmt=wpa-eap"), b"not a keyfile", b"", bytes(100), b"\xff")
-    assert conf.count("network={") == 1 and "ssid=" + b"home".hex() in conf
-    conf = self.config(good.replace(b"type=wifi", b'type=wifi\nmetered="').replace(b"home", b"home\nhidden=maybe"))
-    assert 'id_str="0"' in conf and "scan_ssid=0" in conf
+    assert self.saved(good, good.replace(b"home", b"x" * 33), good.replace(b"psk=password", b"key-mgmt=wpa-eap"), b"not a keyfile", b"", bytes(100),
+                      b"\xff") == {"home": "password"}
+    (self.dir / "dead.nmconnection").symlink_to("/nowhere")
+    (self.dir / "1.nmconnection").chmod(0)
+    assert self.saved() == {"home": "password"}
 
   def test_wpa_never_becomes_open(self):
-    p = networkd.write_keyfile(networkd.new_keyfile("home", "password"), str(self.dir / "0.nmconnection"))
-    data = Path(p).read_bytes()
+    path = self.dir / "0.nmconnection"
+    networkd.write_keyfile(networkd.new_keyfile("home", "password"), str(path))
+    assert path.stat().st_mode & 0o777 == 0o600 and list(self.dir.iterdir()) == [path]
+    data = path.read_bytes()
     for end in range(len(data)):  # cut off anywhere
-      assert "key_mgmt=NONE" not in self.config(data[:end])
-    assert "psk=" in self.config(data)
+      assert "" not in self.saved(data[:end]).values()
+    assert self.saved(data) == {"home": "password"}
     for bad in (data.replace(b"psk=password", b"psk="), data.replace(b"[wifi-security]", b"[802-11-wireless-security]")):
-      assert "network={" not in self.config(bad)
+      assert self.saved(bad) == {}
 
-  def test_odd_files(self):
-    (self.dir / "dead.nmconnection").symlink_to("/nowhere")
-    assert "network={" in self.config(b"[connection]\ntype=wifi\n[wifi]\nssid=home\n[wifi-security]\npsk=password\n")
+  def test_trailing_spaces(self):  # as NetworkManager writes them
+    assert self.saved(b"[connection]\ntype=wifi\n[wifi]\nssid=home \n[wifi-security]\npsk=\\s password  \n") == {"home ": "  password  "}
+
+  def test_open(self):
+    networkd.write_keyfile(networkd.new_keyfile("home", ""), str(self.dir / "0.nmconnection"))
+    assert self.saved() == {"home": ""} and networkd.client_settings("home", "", False)["key_mgmt"] == "NONE"
+
+  def hotspot(self, name: str, password: str, used: int):
+    networkd.write_keyfile(networkd.new_keyfile(name, password, hotspot=True), str(self.dir / f"{name}.nmconnection"), used)
+
+  def test_hotspot_password(self):  # the default only if there was never another
+    default = networkd.DEFAULT_HOTSPOT_PASSWORD
+    assert networkd.hotspot_password() == default
+    self.hotspot("weedle-0123", default, 1)
+    assert networkd.hotspot_password() == default
+    self.hotspot("weedle-4567", "password", 2)
+    self.hotspot("weedle-89ab", "new password", 3)  # the name has the DongleId
+    self.hotspot("weedle", default, 4)
+    assert networkd.hotspot_password() == "new password"
+
+  def test_damaged_hotspot_file(self):  # not the default, which everyone knows
+    path, default = self.dir / "a.nmconnection", networkd.DEFAULT_HOTSPOT_PASSWORD
+    networkd.write_keyfile(networkd.new_keyfile("weedle", "password", hotspot=True), str(path))
+    data = path.read_bytes()
+    for bad in [data[:end] for end in range(data.index(b"[ipv4]") + 1)] + \
+               [bytes(len(data)), b"\xff" + data, b"what\n" + data, data.replace(b"[wifi]", b"[wi"), data.replace(b"mode=ap", b"mode"),
+                data.replace(b"psk=password", b"psk="), data.replace(b"ssid=", b"sid=")]:
+      path.write_bytes(bad)
+      assert networkd.hotspot_password() != default, bad
+    lte = b"[connection]\ntype=gsm\n[gsm]\napn=\n[ipv4]\nmethod=auto\n"
+    eap = b"[connection]\ntype=wifi\n[wifi]\nmode=infrastructure\nssid=work\n[wifi-security]\nkey-mgmt=wpa-eap\n[ipv4]\nmethod=auto\n"
+    for other in (lte, eap, eap[:-30]):
+      path.write_bytes(other)
+      assert networkd.hotspot_password() == default, other
+
+  def test_import_from_netplan(self):  # it writes [ipv4] first. We need it last
+    (self.dir / "netplan").mkdir()
+    netplan = self.dir / "netplan" / "netplan-NM-0b0e8f7e-0000-0000-0000-000000000000-home.nmconnection"
+    netplan.write_text("[connection]\ntype=wifi\n[ipv4]\nmethod=auto\n[wifi]\nssid=home \nmode=infrastructure\n[wifi-security]\npsk=password\n")
+    with mock.patch.object(networkd, "NETPLAN", self.dir / "none"), mock.patch.object(networkd, "NETPLAN_KEYFILES", netplan.parent), \
+         mock.patch.object(networkd, "run"):
+      networkd.take_from_networkmanager()
+    data = (self.dir / netplan.name).read_text()
+    assert not netplan.exists() and self.saved() == {"home ": "password"} and data.index("[ipv4]") > data.index("[wifi-security]")
 
   def test_networkmanager_stops_first(self):  # or it writes a file again that we've just taken
     with mock.patch.object(networkd.os.path, "exists", return_value=True), mock.patch.object(networkd, "NETPLAN", self.dir), \
@@ -81,188 +117,6 @@ class TestSupplicantConfig(OpenpilotTestCase):
       (self.dir / "a.yaml").touch()
       networkd.take_from_networkmanager()
       assert [c.args[0] for c in run.call_args_list] == ["systemctl", "netplan"]
-
-  def test_trailing_spaces(self):  # as NetworkManager writes them
-    conf = self.config(b"[connection]\ntype=wifi\n[wifi]\nssid=home \n[wifi-security]\npsk=\\s password  \n")
-    assert b"home ".hex() in conf and networkd.wpa_psk("home ", "  password  ") in conf
-
-  def test_open(self):
-    networkd.write_keyfile(networkd.new_keyfile("home", ""), str(self.dir / "0.nmconnection"))
-    assert "key_mgmt=NONE" in self.config()
-
-
-class TestNetworkd(OpenpilotTestCase):
-  def setup_method(self):
-    self.state = {"wpa_state": "DISCONNECTED"}
-    self.ctrl = mock.Mock(events=list, status=lambda: self.state)
-    self.ctrl.list_networks.return_value = [["0", "home", "any", "[DISABLED]"]]
-    self.patches = {}
-    self.unix = "@openpilot-wifi-ui-12-0"
-    self.flags = "0x1003\n"  # up
-    for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None),
-                        ("Dhcp", None), ("time", None), ("JOINED", None), ("FORWARDING", None), ("WpaCtrl", lambda: self.ctrl),
-                        ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff",
-                                                                                         read_text=lambda: self.flags))):
-      p = mock.patch.object(networkd, name, side_effect=value)
-      self.patches[name] = p.start()
-      self.addCleanup(p.stop)
-    self.patches["time"].monotonic.return_value = 100
-    self.patches["JOINED"].read_text.return_value = "0 home"
-    self.patches["FORWARDING"].read_text.return_value = "0\n"
-    self.addr = ""
-    self.networkd = networkd.Networkd()
-
-  def test_ui_dies_while_connecting(self):
-    self.networkd.wifi()
-    self.ctrl.clean_up.assert_not_called()  # it's trying a network
-    self.unix = ""
-    self.networkd.wifi()
-    self.ctrl.clean_up.assert_called_once()
-
-  def test_event_with_a_reply(self):
-    self.networkd.ctrl = self.ctrl
-    with mock.patch.object(self.networkd, "ethernet"), mock.patch.object(self.networkd, "wifi"), \
-         mock.patch.object(networkd.os.path, "exists", return_value=True), mock.patch.object(networkd.select, "select", return_value=([], [], [])) as select:
-      for self.ctrl.unread, timeout in ([], 1), (["CTRL-EVENT-CONNECTED"], 0):
-        self.networkd.step()
-        self.assertEqual(select.call_args.args[3], timeout)
-
-  def test_wlan0_is_down(self):
-    with mock.patch.object(self.networkd, "ethernet"), mock.patch.object(networkd.os.path, "exists", return_value=True), \
-         mock.patch.object(self.networkd, "wifi"), mock.patch.object(networkd.select, "select", return_value=([], [], [])):
-      self.networkd.step()
-      self.patches["run"].assert_not_called()
-      self.flags = "0x1002\n"
-      self.networkd.step()
-    self.patches["run"].assert_called_once_with("ip", "link", "set", "wlan0", "up", check=False)
-
-  def test_lte_takes_over(self):
-    for wlan0, self.addr, why in ((False, "", "gone"), (True, "", "just gone"), (True, "10.0.0.5", "wpa_supplicant doesn't start")):
-      self.networkd.leases["wlan0"] = mock.Mock(next_send=200)
-      self.patches["flush"].reset_mock()
-      with self.subTest(why), mock.patch.object(self.networkd, "ethernet"), mock.patch.object(networkd.os.path, "exists", return_value=wlan0), \
-           mock.patch.object(self.networkd, "wifi", side_effect=OSError), mock.patch.object(networkd, "start_supplicant", return_value=False), \
-           mock.patch.dict(networkd._dns, {"wlan0": ["10.0.0.1"]}), mock.patch.object(networkd.select, "select", return_value=([], [], [])):
-        self.networkd.step()
-        self.patches["flush"].assert_called_once_with("wlan0")
-        self.assertEqual(self.networkd.leases, {})
-
-  def test_supplicant_dies_at_once(self):  # broken hardware: not as fast as it can
-    with mock.patch.object(self.networkd, "ethernet"), mock.patch.object(networkd.os.path, "exists", return_value=True), \
-         mock.patch.object(self.networkd, "wifi", side_effect=OSError), mock.patch.object(networkd, "start_supplicant", return_value=True), \
-         mock.patch.object(networkd.select, "select", return_value=([], [], [])) as select:
-      for pauses in (0, 1, 2):  # the first time it's just not running yet
-        self.networkd.step()
-        assert select.call_count == pauses
-      self.patches["time"].monotonic.return_value += 60
-      self.networkd.step()
-      assert select.call_count == 2
-
-  def test_no_address(self):
-    self.state = {"wpa_state": "COMPLETED", "id": "0", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}
-    for flags, cleaned_up, moved in (("", False, True), ("[DISABLED][TEMP-DISABLED]", True, False)):  # a saved network, or one that a hung UI tries
-      self.ctrl.reset_mock()
-      self.ctrl.list_networks.return_value = [["0", "home", "any", "[CURRENT]"], ["1", "[DISABLED]", "any", flags]]
-      self.networkd.wifi()
-      self.patches["time"].monotonic.return_value += 44
-      self.networkd.wifi()
-      assert not self.ctrl.clean_up.called and not self.ctrl.ok.called
-      self.patches["time"].monotonic.return_value += 2
-      self.networkd.wifi()
-      assert self.ctrl.clean_up.called == cleaned_up
-      assert (mock.call("BSSID_IGNORE 02:00:00:00:00:01") in self.ctrl.request.mock_calls) == self.ctrl.ok.called == moved
-
-  def test_roamed(self):  # maybe to an access point whose router is gone
-    self.state = {"wpa_state": "COMPLETED", "id": "0", "ssid": "home", "mode": "station"}
-    self.networkd.wifi()
-    dhcp = self.networkd.leases["wlan0"] = mock.Mock(bound="10.0.0.5", expires=86400)
-    self.ctrl.events = lambda: ["CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:02 completed"]
-    self.networkd.wifi()
-    dhcp.start.assert_called_once_with("10.0.0.5")
-    assert dhcp.expires == 145
-
-  def test_not_late_yet(self):
-    self.state = {"wpa_state": "COMPLETED", "id": "0", "ssid": "home", "mode": "station"}
-    self.ctrl.list_networks.return_value = [["0", "home", "any", "[CURRENT]"]]
-    self.networkd.wifi()
-    self.addr = "10.0.0.5"
-    self.networkd.wifi()
-    self.patches["time"].monotonic.return_value += 3600
-    self.addr = ""  # refused
-    self.networkd.wifi()
-    self.ctrl.ok.assert_not_called()
-    self.state = {"wpa_state": "SCANNING"}
-    for _ in range(2):  # the UI tries the same one again
-      for flags in ("[DISABLED]", ""):
-        self.ctrl.list_networks.return_value = [["0", "home", "any", flags], ["1", "cafe", "any", ""]]
-        self.networkd.wifi()
-        self.patches["time"].monotonic.return_value += 40
-    self.patches["time"].monotonic.return_value += 60  # out of range, then the UI adds a network, disabled at first
-    self.ctrl.list_networks.return_value.append(["2", "new", "any", "[DISABLED]"])
-    self.networkd.wifi()
-    self.ctrl.clean_up.assert_not_called()
-
-  def test_adopts(self):
-    self.addr = "10.0.0.5"
-    self.state = {"wpa_state": "COMPLETED", "id": "0", "ssid": "home", "mode": "station"}
-    self.networkd.wifi()
-    self.networkd.wifi()
-    self.patches["flush"].assert_not_called()
-    self.patches["Dhcp"].assert_called_once_with("wlan0", "10.0.0.5")
-    dhcp = self.networkd.leases["wlan0"]
-    assert (dhcp.bound, dhcp.expires) == ("10.0.0.5", 145)  # if the server is gone
-
-  def test_does_not_adopt_the_last_networks_address(self):
-    self.addr = "10.0.0.5"
-    self.state = {"wpa_state": "COMPLETED", "id": "1", "ssid": "cafe", "mode": "station"}
-    self.networkd.wifi()
-    self.patches["flush"].assert_called_once_with("wlan0")
-    self.patches["JOINED"].write_text.assert_called_once_with("1 cafe")
-
-  def test_another_network_of_that_name(self):
-    self.addr = "10.0.0.5"
-    self.state = {"wpa_state": "COMPLETED", "id": "0", "ssid": "home", "mode": "station"}
-    self.networkd.wifi()
-    self.state["id"] = "1"
-    self.networkd.wifi()
-    self.patches["flush"].assert_called_once_with("wlan0")
-    self.patches["JOINED"].write_text.assert_called_with("1 home")
-
-  def test_hotspot_goes_away(self):
-    self.networkd.wifi()
-    self.state = {"wpa_state": "COMPLETED", "id": "2", "ssid": "hotspot", "mode": "AP", "id_str": "share"}
-    self.networkd.wifi()
-    self.patches["set_hotspot"].assert_called_once_with(True, True)
-    self.state = {"wpa_state": "SCANNING"}
-    self.networkd.wifi()
-    self.patches["set_hotspot"].assert_called_with(False)
-
-  def test_hotspot_stops_sharing(self):
-    self.patches["dnsmasq_running"].side_effect = lambda: True
-    self.state = {"wpa_state": "COMPLETED", "id": "2", "ssid": "hotspot", "mode": "AP", "id_str": "local"}
-    self.networkd.wifi()
-    self.patches["set_hotspot"].assert_not_called()
-    self.patches["FORWARDING"].read_text.return_value = "1\n"
-    self.networkd.wifi()
-    self.patches["set_hotspot"].assert_called_once_with(True, False)
-
-  def test_ethernet_unplugged_while_networkd_was_gone(self):
-    self.addr = "10.0.0.5"
-    self.patches["Path"].side_effect = lambda _: mock.Mock(read_text=lambda: "0\n")
-    with mock.patch.object(networkd.glob, "glob", return_value=["/sys/class/net/eth0"]):
-      self.networkd.ethernet()
-    self.patches["flush"].assert_called_once_with("eth0")
-
-  def test_vlan(self):  # somebody made eth0.100
-    with mock.patch.object(networkd.glob, "glob", lambda p: fnmatch.filter(["/sys/class/net/eth0", "/sys/class/net/eth0.100"], p)), \
-         mock.patch.object(networkd, "Path", return_value=mock.Mock(read_text=lambda: "1\n")):
-      self.networkd.ethernet()
-    assert list(self.networkd.leases) == ["eth0"]
-
-  def test_hotspot_left_by_a_dead_supplicant(self):
-    self.addr = networkd.HOTSPOT_IP
-    self.networkd.wifi()
-    self.patches["set_hotspot"].assert_called_once_with(False)
 
 
 class TestDhcp(OpenpilotTestCase):
@@ -278,7 +132,6 @@ class TestDhcp(OpenpilotTestCase):
     self.cmd = self.patch("run")
     self.flush = self.patch("flush")
     self.set_dns = self.patch("set_dns")
-    self.patch("address").return_value = ""
     self.patch("time").monotonic = lambda: self.now
 
   def patch(self, name):
@@ -319,6 +172,11 @@ class TestDhcp(OpenpilotTestCase):
     for router, servers in ((b"", []), (bytes([10, 0, 0, 1]), ["10.0.0.1"])):
       self.dhcp.apply("10.0.0.5", {1: b"\xff\xff\xff\0", 3: router, 6: bytes([10, 0, 0, 1])})
       self.set_dns.assert_called_with("wlan0", servers)
+
+  def test_router_goes_away(self):  # a renewal without one: other interfaces have the default route then
+    for router, gone in ((bytes([10, 0, 0, 1]), False), (b"", True)):
+      self.dhcp.apply("10.0.0.5", {1: b"\xff\xff\xff\0", 3: router})
+      assert (mock.call("ip", "route", "del", "default", "dev", "wlan0", "metric", "600", check=False) in self.cmd.mock_calls) == gone
 
   def test_packet_is_valid(self):
     self.join()
@@ -480,7 +338,6 @@ class TestHotspot(OpenpilotTestCase):
   def test_not_without_the_firewall(self):
     for broken in ("nat", "filter", None):
       with mock.patch.object(networkd, "run", side_effect=lambda *cmd, broken=broken, **_: not (broken in cmd and "-A" in cmd)) as run, \
-           mock.patch.object(networkd, "flush"), mock.patch.object(networkd, "DNSMASQ_PID"):
-        networkd.set_hotspot(True, share=True)
-      started = {c.args[0] for c in run.mock_calls} | {c.args[1] for c in run.mock_calls}
-      assert ("dnsmasq" in started) == ("net.ipv4.ip_forward=1" in started) == (broken is None)
+           mock.patch.object(networkd.subprocess, "Popen") as dnsmasq:
+        assert (networkd.start_hotspot(share=True) is None) == (broken is not None) == (not dnsmasq.called)
+      assert (mock.call("sysctl", "net.ipv4.ip_forward=1") in run.mock_calls) == (broken is None)

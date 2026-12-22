@@ -1,50 +1,55 @@
 #!/usr/bin/env python3
 """
-Runs Wi-Fi and Ethernet: starts wpa_supplicant with the saved networks and follows its state, with DHCP while it's a client, and an
-address, dnsmasq and NAT while it's the hotspot. Ethernet only needs DHCP. The UI talks to wpa_supplicant, not to this.
+Owns Wi-Fi and Ethernet: runs wpa_supplicant with the saved networks, DHCP, and the hotspot. The UI sends it requests on a socket and
+gets the whole state back. Nobody else talks to wpa_supplicant or touches the keyfiles, and every start is from scratch.
 
 Only the standard library, since AGNOS also ships this file by itself, as a service: for its setup, reset and updater, and for when
-openpilot doesn't start. openpilot's copy takes over from that one, and that one again when openpilot's is gone. wpa_supplicant and
-dnsmasq outlive both: a new networkd picks up where the last one was, and the network stays up.
+openpilot doesn't start. openpilot's copy takes over from that one if it's another version, and that one again when openpilot's is gone.
 """
 import configparser
+import contextlib
 import ctypes
 import fcntl
 import glob
 import hashlib
 import ipaddress
 import itertools
+import json
 import logging
 import logging.handlers
 import os
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
 IFACE = "wlan0"
 METRICS = {"eth": 100, "wlan": 600}  # cellular is 1000
 CTRL_PATH = f"/run/wpa_supplicant/{IFACE}"
-UI_SOCKET = "openpilot-wifi-ui"
-UNSAVED = '"new"'  # id_str of a network that hasn't worked yet. The saved ones have their metered setting there
 KEYFILE_DIR = "/data/etc/NetworkManager/system-connections"
 NETPLAN = Path("/data/etc/netplan")
 NETPLAN_KEYFILES = Path("/run/NetworkManager/system-connections")
 RUN = Path("/run/networkd")
 DNSMASQ_PID = RUN / "dnsmasq.pid"
 RESOLV_CONF = RUN / "resolv.conf"
-JOINED = RUN / "ssid"  # the network that wlan0's address belongs to
-FORWARDING = Path("/proc/sys/net/ipv4/ip_forward")
+SOCKET = RUN / "socket"
 
+CONNECT_TIMEOUT = 30
+ADDRESS_TIMEOUT = 45
+SCAN_PERIOD = 5  # while the UI shows the networks
+
+DEFAULT_HOTSPOT_PASSWORD = "swagswagcomma"
+HOTSPOT_FREQUENCY = "2437"
 HOTSPOT_IP = "192.168.43.1"
 HOTSPOT_RULES = {  # by table. Phones can connect out, and nobody in
   "nat": ["POSTROUTING", "-s", f"{HOTSPOT_IP}/24", "!", "-d", f"{HOTSPOT_IP}/24", "-j", "MASQUERADE"],
@@ -66,11 +71,11 @@ log = logging.getLogger("networkd")
 
 class WpaCtrl:
   """One connection to wpa_supplicant. Any OSError (a timeout too) means it's gone, along with its network ids."""
-  def __init__(self, name: str = "networkd"):
+  def __init__(self):
     self.unread: list[str] = []
     self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-      self.sock.bind(f"\0{name}-{os.getpid()}-{next(_sock_ids)}")
+      self.sock.bind(f"\0networkd-{os.getpid()}-{next(_sock_ids)}")
       self.sock.connect(CTRL_PATH)
       self.sock.settimeout(5)
       self.ok("ATTACH")
@@ -79,9 +84,13 @@ class WpaCtrl:
       raise
 
   def request(self, cmd: str) -> str:
-    self.sock.send(cmd.encode())
-    while (reply := self.sock.recv(65536).decode("utf-8", "replace")).startswith("<"):
-      self.unread.append(reply[3:])
+    try:
+      self.sock.send(cmd.encode())
+      while (reply := self.sock.recv(65536).decode("utf-8", "replace")).startswith("<"):
+        self.unread.append(reply[3:])
+    except OSError:
+      self.sock.close()  # a late reply would be taken for the next one's
+      raise
     return reply.strip("\n")
 
   def events(self) -> list[str]:
@@ -96,35 +105,22 @@ class WpaCtrl:
   def status(self) -> dict[str, str]:
     return dict(line.split("=", 1) for line in self.request("STATUS").splitlines() if "=" in line)
 
-  def list_networks(self) -> list[list[str]]:
-    """(id, ssid, bssid, flags) each. A reply holds 4 KB, so ask for more until there are none."""
-    nets: list[list[str]] = []
-    while page := self.request(f"LIST_NETWORKS LAST_ID={nets[-1][0] if nets else -1}").splitlines()[1:]:
-      nets += [line.split("\t") for line in page]
-    return nets
-
-  def networks(self) -> dict[int, str]:
-    return {int(n[0]): decode_ssid(n[1]) for n in self.list_networks()}
-
-  def clean_up(self) -> None:
-    """Back to the saved networks, all enabled: turns the hotspot off, and forgets what was only being tried"""
-    for nid in self.networks():
-      if self.request(f"GET_NETWORK {nid} id_str") == UNSAVED or self.request(f"GET_NETWORK {nid} mode") == "2":
-        self.request(f"REMOVE_NETWORK {nid}")  # the UI may be at it too
-    self.ok("ENABLE_NETWORK all")
-
   def scan_results(self) -> list[tuple[str, ...]]:
     """(id, signal level, flags, ssid) of all access points in range. Also paged: SCAN_RESULTS stops at 4 KB"""
     found: list[tuple[str, ...]] = []
     while page := re.findall(r"^id=(\d+)\nlevel=(.*)\nflags=(.*)\nssid=(.*)$",
                              self.request(f"BSS RANGE={int(found[-1][0]) + 1 if found else 0}- MASK=0x1881"), flags=re.M):
       found += page
-    return found
+    return [(*ap, decode_ssid(ssid)) for *ap, ssid in found]
 
   def add_network(self, settings: dict[str, str]) -> int:
     nid = int(self.request("ADD_NETWORK"))
-    for key, value in settings.items():
-      self.ok(f"SET_NETWORK {nid} {key} {value}")
+    try:
+      for key, value in settings.items():
+        self.ok(f"SET_NETWORK {nid} {key} {value}")
+    except ValueError:
+      self.request(f"REMOVE_NETWORK {nid}")
+      raise
     return nid
 
 
@@ -137,36 +133,35 @@ def decode_ssid(text: str) -> str:
 
 # *** keyfiles ***
 
-def sudo(*cmd: str) -> str:
-  """For the UI, which isn't root. NetworkManager only takes keyfiles that belong to root"""
-  return subprocess.run(["sudo", *cmd], capture_output=True, check=True).stdout.decode()
+def parse_keyfile(cp: configparser.ConfigParser, path: str) -> None:
+  cp.read_string(re.sub(r" +$", lambda m: r"\s" * len(m[0]), Path(path).read_text(), flags=re.M))  # NetworkManager only escapes leading spaces
 
 
-def read_keyfiles(strict: bool = False) -> dict[str, configparser.ConfigParser]:
-  """The saved Wi-Fi networks by path, the last used last. Strict: raises CalledProcessError if one can't be read.
-  A damaged file that may have been the hotspot's is a hotspot without a name"""
-  keyfiles = {}
+def read_keyfiles() -> list[tuple[str, configparser.ConfigParser | None]]:
+  """The saved Wi-Fi networks and hotspots, the last used last. None: it's damaged, and may have been the hotspot's"""
+  keyfiles: list[tuple[str, configparser.ConfigParser | None]] = []
   for path in sorted(filter(os.path.isfile, glob.glob(f"{KEYFILE_DIR}/*.nmconnection")), key=os.path.getmtime):
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     damaged = True
     try:
-      text = sudo("cat", path)
-      cp.read_string(re.sub(r" +$", lambda m: r"\s" * len(m[0]), text, flags=re.M))  # NetworkManager only escapes leading spaces
+      parse_keyfile(cp, path)
       damaged = is_hotspot(cp) or "ipv4" not in cp  # that comes last
       if cp.get("connection", "type", fallback="") == "wifi" and 0 < len(keyfile_ssid(cp).encode()) <= 32:
         get_password(cp)
-        keyfiles[path] = cp
+        keyfiles.append((path, cp))
         continue
-    except subprocess.CalledProcessError:
-      if strict:
-        raise
-      continue
-    except (configparser.Error, KeyError, ValueError):
+    except (OSError, configparser.Error, KeyError, ValueError):
       pass  # damaged, or for something else, like WPA-Enterprise
     if damaged and cp.get("wifi", "mode", fallback="") != "infrastructure":
-      keyfiles[path] = configparser.ConfigParser()
-      keyfiles[path]["wifi"] = {"mode": "ap"}
+      keyfiles.append((path, None))
   return keyfiles
+
+
+def hotspot_password() -> str:
+  # everyone knows the default, so it's only for when there was no other
+  hotspots = [cp for _, cp in read_keyfiles() if cp is None or is_hotspot(cp)]
+  own = [p for cp in hotspots if cp is not None and (p := get_password(cp)) != DEFAULT_HOTSPOT_PASSWORD]
+  return own[-1] if own else secrets.token_hex(8) if None in hotspots else DEFAULT_HOTSPOT_PASSWORD
 
 
 def _unescape(value: str) -> str:
@@ -180,11 +175,6 @@ def keyfile_ssid(cp: configparser.ConfigParser) -> str:
   return _unescape(value).replace("\\;", ";")
 
 
-def keyfile_id_str(cp: configparser.ConfigParser) -> str:
-  metered = cp.get("connection", "metered", fallback="")
-  return f'"{metered if metered in ("1", "2") else 0}"'
-
-
 def is_hotspot(cp: configparser.ConfigParser) -> bool:
   return cp.get("wifi", "mode", fallback="") == "ap"
 
@@ -195,8 +185,7 @@ def new_keyfile(ssid: str, password: str, hidden: bool = False, hotspot: bool = 
                       "autoconnect": str(not hotspot).lower(), "autoconnect-retries": "0"}
   cp["wifi"] = {"ssid": "".join(f"{b};" for b in ssid.encode()), "mode": "ap" if hotspot else "infrastructure", "hidden": str(hidden).lower()}
   if password:
-    cp["wifi-security"] = {"key-mgmt": "wpa-psk"}
-    set_password(cp, password)
+    cp["wifi-security"] = {"key-mgmt": "wpa-psk", "psk": password.replace("\\", "\\\\").replace(" ", "\\s")}
   if hotspot:
     cp["wifi"]["band"] = "bg"
     cp["wifi-security"].update({"group": "ccmp;", "pairwise": "ccmp;", "proto": "rsn;"})
@@ -216,24 +205,19 @@ def get_password(cp: configparser.ConfigParser) -> str:
   return password
 
 
-def set_password(cp: configparser.ConfigParser, password: str) -> None:
-  cp["wifi-security"]["psk"] = password.replace("\\", "\\\\").replace(" ", "\\s")
-
-
-def write_keyfile(cp: configparser.ConfigParser, path: str = "") -> str:
-  with tempfile.NamedTemporaryFile("w") as f:
-    cp.write(f, space_around_delimiters=False)
-    f.flush()
-    path = path or f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection"
-    install_keyfile(f.name, path)
-  return path
-
-
-def install_keyfile(src: str, path: str) -> None:
+def write_keyfile(cp: configparser.ConfigParser, path: str, used: int | None = None) -> None:
   # a rename, so a power cut leaves the old one or the new one. NetworkManager ignores hidden files
   dirname, name = os.path.split(path)
-  cmd = 'install -m 600 "$0" "$1/.$2" && sync "$1/.$2" && mv "$1/.$2" "$1/$2" && sync "$1"'
-  sudo("sh", "-c", cmd, src, dirname, name)
+  tmp = f"{dirname}/.{name}"
+  with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    cp.write(f, space_around_delimiters=False)
+    f.flush()
+    os.utime(f.fileno(), (used, used) if used is not None else None)
+    os.fsync(f.fileno())
+  os.rename(tmp, path)
+  fd = os.open(dirname, os.O_RDONLY)
+  os.fsync(fd)
+  os.close(fd)
 
 
 def client_settings(ssid: str, password: str, hidden: bool) -> dict[str, str]:
@@ -260,7 +244,7 @@ def run(*cmd: str, check: bool = True) -> bool:
 
 class Dhcp:
   """A DHCP client (RFC 2131) for one association. On packet sockets, since the kernel has no address to send from yet."""
-  def __init__(self, iface: str, ip: str = ""):
+  def __init__(self, iface: str, ip: str):
     self.iface, self.metric = iface, str(METRICS[iface.rstrip("0123456789")])
     self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
     prog = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *op) for op in UDP_68))
@@ -270,7 +254,7 @@ class Dhcp:
     self.bound = ""
     self.start(ip)
 
-  def start(self, ip: str = ""):
+  def start(self, ip: str):
     """Ask for the address we had here, or for any"""
     self.ask(REQUEST if ip else DISCOVER, {50: socket.inet_aton(ip)} if ip else {})
 
@@ -312,7 +296,7 @@ class Dhcp:
   def lose(self, why: str):
     log.warning("%s: lease %s", self.iface, why)
     self.bound = ""
-    self.start()
+    self.start("")
     flush(self.iface)
 
   def receive(self):
@@ -347,13 +331,15 @@ class Dhcp:
   def apply(self, ip: str, opts: dict[int, bytes]):
     masks, routers, dns = ([socket.inet_ntoa(a) for a in re.findall(b"(?s)....", opts.get(k, b"")) if any(a)] for k in (1, 3, 6))
     net = ipaddress.ip_interface(f"{ip}/{masks[0] if masks else 24}")
-    if address(self.iface) not in ("", ip):
+    if self.bound not in ("", ip):
       flush(self.iface)
     # the kernel's own route for the subnet would be at metric 0, ahead of all others
     run("ip", "addr", "replace", str(net), "broadcast", "+", "dev", self.iface, "noprefixroute")
     run("ip", "route", "replace", str(net.network), "dev", self.iface, "src", ip, "metric", self.metric)
     if routers:
       run("ip", "route", "replace", "default", "via", routers[0], "dev", self.iface, "src", ip, "metric", self.metric, "onlink")
+    else:
+      run("ip", "route", "del", "default", "dev", self.iface, "metric", self.metric, check=False)  # a renewal may take it away
     set_dns(self.iface, dns if routers else [])  # a car's or lab's Ethernet doesn't know the internet's names
     if ip != self.bound:
       log.info("%s has %s", self.iface, ip)
@@ -380,14 +366,6 @@ def set_dns(iface: str, servers: list[str]):
     run("mount", "--bind", str(RESOLV_CONF), str(target))  # / is read-only
 
 
-def address(iface: str) -> str:
-  with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-    try:
-      return socket.inet_ntoa(fcntl.ioctl(s, 0x8915, struct.pack("256s", iface.encode()))[20:24])  # SIOCGIFADDR
-    except OSError:
-      return ""
-
-
 def flush(iface: str):
   run("ip", "-4", "addr", "flush", "dev", iface)
   set_dns(iface, [])
@@ -401,9 +379,15 @@ def take_from_networkmanager():
     run("netplan", "generate")
   for netplan in NETPLAN_KEYFILES.glob("netplan-NM-*.nmconnection"):
     # AGNOS's NetworkManager keeps networks as netplan YAML, which only becomes keyfiles in /run
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-      install_keyfile(str(netplan), f"{KEYFILE_DIR}/{netplan.name}")
-    except subprocess.CalledProcessError as e:
+      parse_keyfile(cp, str(netplan))
+      if "ipv4" in cp:  # last, so we see if a file was cut off
+        ipv4 = dict(cp["ipv4"])
+        del cp["ipv4"]
+        cp["ipv4"] = ipv4
+      write_keyfile(cp, f"{KEYFILE_DIR}/{netplan.name}")
+    except (OSError, ValueError, configparser.Error) as e:
       log.warning("%s stays with netplan: %r", netplan, e)
       continue
     netplan.unlink()
@@ -411,164 +395,356 @@ def take_from_networkmanager():
       (NETPLAN / f"90-NM-{m[1]}.yaml").unlink(missing_ok=True)
 
 
-def start_supplicant() -> bool:
-  run("pkill", "-9", "-x", "wpa_supplicant", check=False)  # it may be stuck
-  networks = []
-  for path, cp in read_keyfiles().items():
-    if is_hotspot(cp):
-      continue
-    settings = client_settings(keyfile_ssid(cp), get_password(cp), cp.get("wifi", "hidden", fallback="") == "true")
-    # nothing unchecked: one bad line and wpa_supplicant doesn't start
-    settings |= {"id_str": keyfile_id_str(cp), "priority": str(int(os.path.getmtime(path)))}
-    networks.append("network={\n" + "\n".join(f"{k}={v}" for k, v in settings.items()) + "\n}\n")
-  conf = RUN / "wpa_supplicant.conf"
-  conf.touch(mode=0o600)
-  conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n" +
-                  # when nothing is found, scan again after 2, 4, 8, 10 s. Join what the last scan of the UI found without another one
-                  "autoscan=exponential:2:10\nscan_res_valid_for_connect=15\n" + "".join(networks))
-  # -s: to the journal
-  return run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))
-
-
-def dnsmasq_running() -> bool:
-  return run("pkill", "-0", "-F", str(DNSMASQ_PID), "-x", "dnsmasq", check=False)
-
-
-def set_hotspot(on: bool, share: bool = False):
+def stop_hotspot():
   run("sysctl", "net.ipv4.ip_forward=0")  # first: never without the rules
   run("pkill", "-F", str(DNSMASQ_PID), "-x", "dnsmasq", check=False)
-  DNSMASQ_PID.unlink(missing_ok=True)
   for table, rule in HOTSPOT_RULES.items():
     run("iptables", "-t", table, "-D", *rule, check=False)
-  flush(IFACE)
-  if on and all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES.items()):
-    run("ip", "addr", "add", f"{HOTSPOT_IP}/24", "dev", IFACE)
-    if share:
-      run("sysctl", "net.ipv4.ip_forward=1")
-    # last: if it runs, the rest is there too
-    run("dnsmasq", "--conf-file=/dev/null", "--bind-interfaces", f"--interface={IFACE}", "--except-interface=lo", "--no-ping",
-        "--dhcp-range=192.168.43.2,192.168.43.254,1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases", f"--pid-file={DNSMASQ_PID}",
-        f"--resolv-file={RESOLV_CONF}")  # it watches the directory for changes
+
+
+def start_hotspot(share: bool) -> subprocess.Popen | None:
+  stop_hotspot()
+  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES.items()):
+    return None
+  run("ip", "addr", "replace", f"{HOTSPOT_IP}/24", "dev", IFACE)
+  if share:
+    run("sysctl", "net.ipv4.ip_forward=1")
+  return subprocess.Popen(["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--bind-interfaces", f"--interface={IFACE}", "--except-interface=lo",
+                           "--no-ping", "--dhcp-range=192.168.43.2,192.168.43.254,1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases",
+                           f"--pid-file={DNSMASQ_PID}", f"--resolv-file={RESOLV_CONF}"])  # it watches the directory for changes
+
+
+@dataclass
+class Client:
+  """A UI"""
+  seen: int = 0  # its requests. It ignores states from before its last one
+  active: bool = False
+  sent: bytes = b""
+
+
+@dataclass
+class Saved:
+  nid: int
+  path: str
+  cp: configparser.ConfigParser
+
+
+@dataclass
+class Attempt:
+  """What the user picked last, until it's joined or fails. The other networks are disabled"""
+  ssid: str
+  nid: int
+  deadline: float
+  cp: configparser.ConfigParser | None = None  # to save it with, if it's new
 
 
 class Networkd:
   def __init__(self):
-    self.ctrl: WpaCtrl | None = None
+    self.ifindex = {IFACE: -1}
     self.leases: dict[str, Dhcp] = {}
-    self.addresses: dict[str, str] = {}  # the last by network
-    self.network, self.mode = JOINED.read_text() if JOINED.exists() else "", ""
-    self.trying: tuple[str, bool, list[list[str]]] = "", False, []  # while there's no address: joined this one, out of these
-    self.trying_since = time.monotonic()
-    self.started = float("-inf")  # wpa_supplicant
+    self.dnsmasq: subprocess.Popen | None = None
+    self.hotspot_password = hotspot_password()
+    self.used = 0  # when the last used network was
+    self.networks: list[tuple[str, ...]] = []
+    self.next_start = 0.
+    self.last_scan = 0.
+
+    SOCKET.unlink(missing_ok=True)
+    self.server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    os.umask(0o177)
+    self.server.bind(str(SOCKET))
+    os.umask(0o022)
+    shutil.chown(SOCKET, "comma")
+    self.server.listen()
+    self.clients: dict[socket.socket, Client] = {}
+
+  # *** interfaces ***
 
   def drop(self, iface: str):
     if (dhcp := self.leases.pop(iface, None)) is not None:
       dhcp.sock.close()
       if iface == IFACE:
         self.addresses[self.network] = dhcp.bound
+    if iface == IFACE and self.dnsmasq is not None:
+      stop_hotspot()
+      self.dnsmasq = None
+    flush(iface)
 
-  def ethernet(self):
-    ifaces = {os.path.basename(p) for p in glob.glob("/sys/class/net/eth[0-9]")}
-    for iface in ifaces | {i for i in self.leases if i != IFACE}:
+  def reset(self, iface: str):
+    """It's new or gone, or we've just started, or wpa_supplicant died"""
+    if iface == IFACE:
+      self.ctrl: WpaCtrl
+      self.running = False
+      self.saved: dict[str, Saved] = {}
+      self.attempt: Attempt | None = None
+      self.hotspot: tuple[str, bool] | None = None
+      self.temporary: int | None = None  # the network of a new attempt or the hotspot
+      self.network = ""  # the id of the one we're on
+      self.ssid: str | None = None
+      self.connected = False
+      self.metered = 0
+      self.wrong_password = ""
+      self.addresses: dict[str, str] = {}  # the last by network
+      self.only_looked = False
+      self.enable_at = float("inf")
+      stop_hotspot()
+      self.dnsmasq = None
+    self.drop(iface)
+
+  def ethernet(self, iface: str):
+    try:
+      carrier = Path(f"/sys/class/net/{iface}/carrier").read_text() == "1\n"
+    except OSError:
+      carrier = False  # it's down
+      run("ip", "link", "set", iface, "up", check=False)
+    if carrier and iface not in self.leases:
+      self.leases[iface] = Dhcp(iface, "")
+    elif not carrier and iface in self.leases:
+      self.drop(iface)
+
+  def start_supplicant(self):
+    run("pkill", "-9", "-x", "wpa_supplicant", check=False)  # it may be stuck
+    conf = RUN / "wpa_supplicant.conf"
+    # when nothing is found, scan again after 2, 4, 8, 10 s. Join what the last scan of the UI found without another one
+    conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n" +
+                    "autoscan=exponential:2:10\nscan_res_valid_for_connect=15\n")
+    run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))  # -s: to the journal
+    self.ctrl = WpaCtrl()
+    self.running = True
+    for ssid, (path, cp) in {keyfile_ssid(cp): (path, cp) for path, cp in read_keyfiles() if cp is not None and not is_hotspot(cp)}.items():
+      self.used = max(self.used, int(os.path.getmtime(path)))
+      settings = client_settings(ssid, get_password(cp), cp.get("wifi", "hidden", fallback="") == "true")
+      metered = cp.get("connection", "metered", fallback="")
+      settings |= {"priority": str(int(os.path.getmtime(path))), "id_str": f'"{metered if metered in ("1", "2") else 0}"'}
       try:
-        carrier = Path(f"/sys/class/net/{iface}/carrier").read_text() == "1\n"
-        if carrier and iface not in self.leases:
-          self.leases[iface] = Dhcp(iface, address(iface))
-      except OSError:
-        carrier = False  # it's down, or unplugged
-        run("ip", "link", "set", iface, "up", check=False)
-      if not carrier and (iface in self.leases or address(iface)):
-        self.drop(iface)
-        flush(iface)
+        self.saved[ssid] = Saved(self.ctrl.add_network(settings), path, cp)
+      except ValueError as e:
+        log.warning("skipping %s: %r", path, e)
+    self.ctrl.ok("ENABLE_NETWORK all")
 
   def wifi(self):
-    adopted = self.ctrl is None
-    ctrl = self.ctrl = self.ctrl or WpaCtrl()
-    dhcp = self.leases.get(IFACE)
-    events = ctrl.events()
-    if any(e.startswith("CTRL-EVENT-CONNECTED") for e in events) and dhcp is not None and dhcp.bound:
-      dhcp.start(dhcp.bound)  # roamed: is it still ours? If nobody says so, it isn't: this access point may have no router
-      dhcp.expires = min(dhcp.expires, time.monotonic() + 45)
-    if any(e.startswith("CTRL-EVENT-SSID-TEMP-DISABLED") and e.endswith("WRONG_KEY") for e in events):
-      self.trying_since = min(self.trying_since, time.monotonic() - 40)  # a UI that's alive gives up by itself
-    status = ctrl.status()
-    up = status.get("wpa_state") == "COMPLETED"
-    network, mode = (f"{status.get('id')} {status.get('ssid')}", status.get("mode", "")) if up else ("", "")
-    if adopted or (network, mode) != (self.network, self.mode):
-      log.info("%s %s", status.get("wpa_state"), network)
+    ctrl = self.ctrl
+    events, status = ctrl.events(), ctrl.status()
+    now = time.monotonic()
+    up, ap = status.get("wpa_state") == "COMPLETED", status.get("mode") == "AP"
+    network = status["id"] if up else ""
+    if network != self.network:
+      log.info("%s %s %s", status.get("wpa_state"), network, status.get("ssid"))
       self.drop(IFACE)
-      if mode != "AP" and (self.mode == "AP" or address(IFACE) == HOTSPOT_IP):
-        set_hotspot(False)
-      elif not (adopted and up and network == self.network):
-        flush(IFACE)
-      if mode == "station":
-        ip = address(IFACE)
-        dhcp = self.leases[IFACE] = Dhcp(IFACE, ip or self.addresses.get(network, ""))
-        dhcp.bound, dhcp.expires = ip, time.monotonic() + 45  # an adopted one has to be confirmed too
-      self.network, self.mode = network, mode
-      JOINED.write_text(network)
-    share = status.get("id_str") == "share"
-    if mode == "AP" and not (dnsmasq_running() and FORWARDING.read_text() == f"{int(share)}\n"):
-      set_hotspot(True, share)
+      self.network, self.since = network, now
+      self.last_scan = now  # it would lose DHCP's packets
+      if up and not ap:
+        self.leases[IFACE] = Dhcp(IFACE, self.addresses.get(network, ""))
+    dhcp = self.leases.get(IFACE)
+    if dhcp is not None and dhcp.bound and any(e.startswith("CTRL-EVENT-CONNECTED") for e in events):
+      dhcp.start(dhcp.bound)  # roamed: is it still ours? If nobody says so, it isn't: this access point may have no router
+      dhcp.expires = min(dhcp.expires, now + ADDRESS_TIMEOUT)
+    if up and ap and self.hotspot is not None and (self.dnsmasq is None or self.dnsmasq.poll() is not None):
+      self.dnsmasq = start_hotspot(self.hotspot[1])
 
-    if mode == "AP" or address(IFACE):
-      self.trying = "", False, []
-      return
-    networks = ctrl.list_networks()
-    enabled = [n[:2] for n in networks if "[DISABLED]" not in n[-1]]
-    # the UI disables the saved networks while it tries one, for 30 s at most
-    by_ui = len(enabled) < len(networks)
-    trying = self.network, by_ui, enabled
-    if (by_ui and trying != self.trying) or self.network != self.trying[0]:
-      self.trying_since = time.monotonic()
-    self.trying = trying
-    late = time.monotonic() > self.trying_since + 45
-    if by_ui and (late or UI_SOCKET.encode() not in Path("/proc/net/unix").read_bytes()):
-      log.warning("the UI is gone, back to the saved networks")  # it died or hangs. Nobody else would enable them
-      ctrl.clean_up()
-    elif late and self.network:
-      log.warning("%s gives no address, trying others", self.network)
-      ctrl.request(f"BSSID_IGNORE {status.get('bssid')}")
+    self.connected = self.dnsmasq is not None if ap else dhcp is not None and dhcp.bound != ""
+    self.ssid = decode_ssid(status["ssid"]) if "ssid" in status else None
+    self.metered = int(status.get("id_str") or 0)
+    if self.connected:
+      self.since = now
+    attempt = self.attempt
+    if attempt is not None:
+      wrong = any(re.match(rf"CTRL-EVENT-SSID-TEMP-DISABLED id={attempt.nid} .*reason=WRONG_KEY", e) for e in events)
+      if self.connected and network == str(attempt.nid):
+        self.joined(attempt)
+      elif wrong or now > attempt.deadline:
+        log.warning("%s: %s", attempt.ssid, "wrong password" if wrong else "timeout")
+        self.cancel()
+        self.wrong_password = attempt.ssid if wrong else ""
+        self.ssid = None
+      else:
+        self.ssid, self.connected = attempt.ssid, False
+    elif network and now > self.since + ADDRESS_TIMEOUT:
+      log.warning("%s gives no address, trying others", self.ssid)
+      ctrl.ok(f"DISABLE_NETWORK {network}")
       ctrl.ok("REASSOCIATE")
-      self.trying_since = time.monotonic()
+      self.enable_at = now + 15
+    elif now > self.enable_at:
+      ctrl.ok("ENABLE_NETWORK all")
+      self.enable_at = float("inf")
+
+    active = any(c.active for c in self.clients.values())
+    if active and any(e.startswith("CTRL-EVENT-SCAN-RESULTS") for e in events):
+      self.networks = ctrl.scan_results()
+    if any(e.startswith("CTRL-EVENT-SCAN-FAILED") for e in events):  # at a start: the last wpa_supplicant's still runs
+      self.only_looked, self.last_scan = True, now - SCAN_PERIOD + 1
+    if now > self.last_scan + SCAN_PERIOD and not ap and (active or (self.only_looked and not up)):  # it takes the hotspot off its channel
+      self.last_scan = now
+      # once connected, only look: a plain SCAN may also switch to another access point. If the connection drops during that,
+      # wpa_supplicant doesn't scan by itself anymore
+      reply = ctrl.request("SCAN TYPE=ONLY" if up else "SCAN")
+      self.only_looked = up or (self.only_looked and reply != "OK")
+
+  # *** networks ***
+
+  def cancel(self):
+    """Back to the saved networks, all enabled. Turns the hotspot off"""
+    if self.temporary is not None:
+      self.ctrl.request(f"REMOVE_NETWORK {self.temporary}")
+      if self.network == str(self.temporary):  # the next one may get the same id
+        self.drop(IFACE)
+        self.network = ""
+    self.attempt = self.hotspot = self.temporary = None
+    self.wrong_password = ""
+    self.enable_at = float("inf")
+    self.ctrl.ok("ENABLE_NETWORK all")
+
+  def select(self, ssid: str, nid: int, cp: configparser.ConfigParser | None = None):
+    self.ctrl.events()  # those of a network that had this id before
+    self.attempt = Attempt(ssid, nid, time.monotonic() + CONNECT_TIMEOUT, cp)
+    self.ctrl.ok(f"SELECT_NETWORK {nid}")
+
+  def joined(self, attempt: Attempt):
+    self.attempt = None
+    if self.hotspot is not None:
+      return
+    self.temporary = None
+    self.ctrl.ok("ENABLE_NETWORK all")
+    # the last used first, also when the clock is behind, as it is until we're online
+    self.used = max(int(time.time()), self.used + 1)  # noqa: TID251
+    self.ctrl.ok(f"SET_NETWORK {attempt.nid} priority {self.used}")
+    old = self.saved.get(attempt.ssid)
+    try:
+      if attempt.cp is not None:
+        path = old.path if old is not None else f"{KEYFILE_DIR}/{attempt.cp['connection']['uuid']}.nmconnection"
+        write_keyfile(attempt.cp, path, self.used)
+        self.saved[attempt.ssid] = Saved(attempt.nid, path, attempt.cp)
+        if old is not None:
+          self.ctrl.ok(f"REMOVE_NETWORK {old.nid}")
+      elif old is not None:
+        os.utime(old.path, (self.used, self.used))
+    except OSError as e:
+      log.warning("couldn't save %s: %r", attempt.ssid, e)  # /data is full. It works until the next start
+
+  # *** the UI ***
+
+  def do_connect(self, ssid: str, password: str, hidden: bool):
+    self.cancel()
+    self.temporary = self.ctrl.add_network({"id_str": '"0"', **client_settings(ssid, password, hidden)})
+    self.select(ssid, self.temporary, new_keyfile(ssid, password, hidden))
+
+  def do_activate(self, ssid: str):
+    self.cancel()
+    self.select(ssid, self.saved[ssid].nid)
+
+  def do_forget(self, ssid: str):
+    if self.attempt is not None and self.attempt.ssid == ssid:
+      self.cancel()
+    for path, cp in read_keyfiles():
+      if cp is not None and not is_hotspot(cp) and keyfile_ssid(cp) == ssid:
+        os.unlink(path)
+    if not self.running:
+      return
+    if ssid in self.saved:
+      self.ctrl.ok(f"REMOVE_NETWORK {self.saved.pop(ssid).nid}")
+    if self.attempt is None and self.ctrl.status().get("wpa_state") != "COMPLETED":
+      self.ctrl.ok("REASSOCIATE")  # with the last scan's results. By itself it scans again first
+
+  def do_metered(self, metered: int):
+    if self.ssid in self.saved and self.hotspot is None:
+      saved = self.saved[self.ssid]
+      saved.cp["connection"]["metered"] = f"{metered:d}"
+      write_keyfile(saved.cp, saved.path, int(os.path.getmtime(saved.path)))
+      self.ctrl.ok(f'SET_NETWORK {saved.nid} id_str "{metered}"')
+
+  def do_hotspot(self, on: bool, ssid: str, share: bool):
+    self.cancel()
+    if on:
+      self.temporary = self.ctrl.add_network({"ssid": ssid.encode().hex(), "mode": "2", "frequency": HOTSPOT_FREQUENCY, "key_mgmt": "WPA-PSK",
+                                              "proto": "RSN", "pairwise": "CCMP", "psk": wpa_psk(ssid, self.hotspot_password)})
+      self.hotspot = ssid, share
+      self.select(ssid, self.temporary)
+
+  def do_hotspot_password(self, ssid: str, password: str):
+    if not 8 <= len(password.encode()) <= 63:
+      raise ValueError("bad hotspot password")
+    old = [path for path, cp in read_keyfiles() if cp is not None and is_hotspot(cp)]
+    cp = new_keyfile(ssid, password, hotspot=True)
+    write_keyfile(cp, f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection")
+    self.hotspot_password = password
+    for path in old:
+      os.unlink(path)
+    if self.hotspot is not None:
+      self.do_hotspot(True, *self.hotspot)
+
+  def receive(self, sock: socket.socket):
+    client = self.clients[sock]
+    try:
+      data = sock.recv(65536)
+    except OSError:
+      data = b""
+    if not data:
+      sock.close()
+      del self.clients[sock]
+      return
+    client.seen += 1
+    name, *args = json.loads(data)
+    if name == "active":
+      client.active = args[0]
+      if client.active and self.running:
+        self.networks = self.ctrl.scan_results()
+    elif self.running or name in ("forget", "hotspot_password"):
+      getattr(self, f"do_{name}")(*args)
+
+  def publish(self):
+    ip = HOTSPOT_IP if self.hotspot is not None else self.leases[IFACE].bound if IFACE in self.leases else ""
+    state = {"ssid": self.ssid, "connected": self.connected, "ip": ip if self.connected else "", "metered": self.metered,
+             "networks": self.networks, "saved": list(self.saved), "wrong_password": self.wrong_password,
+             "hotspot": self.hotspot is not None, "hotspot_password": self.hotspot_password}
+    for sock, client in list(self.clients.items()):
+      data = json.dumps({**state, "seen": client.seen}).encode()
+      if data != client.sent:
+        client.sent = data
+        try:
+          sock.send(data)
+        except OSError:  # it hangs, or is gone. It connects again and gets everything
+          sock.close()
+          del self.clients[sock]
 
   def step(self):
-    self.ethernet()
-    has_wifi = os.path.exists(f"/sys/class/net/{IFACE}")
-    if has_wifi:
+    ifindex = {name: i for i, name in socket.if_nameindex() if re.fullmatch(f"{IFACE}|eth[0-9]", name)}
+    for iface in ifindex | self.ifindex:
+      if ifindex.get(iface) != self.ifindex.get(iface):
+        self.reset(iface)
+    self.ifindex = ifindex
+    for iface in ifindex.keys() - {IFACE}:
+      self.ethernet(iface)
+    if IFACE in ifindex:
       try:
         if not int(Path(f"/sys/class/net/{IFACE}/flags").read_text(), 16) & 1:
           run("ip", "link", "set", IFACE, "up", check=False)  # the driver took it down, or it was away
-        self.wifi()
+        if not self.running and time.monotonic() > self.next_start:
+          self.next_start = time.monotonic() + 1
+          self.start_supplicant()
+        if self.running:
+          self.wifi()
       except (OSError, ValueError) as e:
-        log.warning("starting wpa_supplicant: %r", e)
-        self.ctrl = None
-        self.drop(IFACE)
-        if start_supplicant() and time.monotonic() > self.started + 5:  # or it dies each time, then take a break
-          self.started = time.monotonic()
-          return
-        if address(IFACE) or _dns.get(IFACE):
-          flush(IFACE)  # so LTE takes over
-    elif IFACE in self.leases:
-      self.ctrl = None
-      self.drop(IFACE)
-      flush(IFACE)
+        log.warning("wpa_supplicant: %r", e)
+        self.reset(IFACE)
+    self.publish()
 
-    now = time.monotonic()
-    socks = [d.sock for d in self.leases.values()] + ([self.ctrl.sock] if has_wifi and self.ctrl is not None else [])
-    timeout = max(0., min([1. if has_wifi else 0.1] + [d.next_send - now for d in self.leases.values()]))
-    if has_wifi and self.ctrl is not None and self.ctrl.unread:
-      timeout = 0  # they came with a reply, so the socket doesn't have them anymore
-    ready = select.select(socks, [], [], timeout)[0]
-    for iface, dhcp in list(self.leases.items()):
-      try:
-        if dhcp.sock in ready:
-          dhcp.receive()
-        dhcp.step()
-      except (IndexError, ValueError, struct.error) as e:
-        log.warning("bad DHCP reply: %r", e)
-      except OSError as e:
-        log.warning("%s: %r", iface, e)  # it's going away
+    socks = [self.server, *self.clients, *(d.sock for d in self.leases.values())]
+    timeout = min([1. if IFACE in ifindex else 0.1] + [d.next_send - time.monotonic() for d in self.leases.values()])
+    if self.running:
+      socks.append(self.ctrl.sock)
+      if self.ctrl.unread:
+        timeout = 0  # they came with a reply, so the socket doesn't have them anymore
+    ready = select.select(socks, [], [], max(0., timeout))[0]
+    if self.server in ready:
+      sock = self.server.accept()[0]
+      sock.setblocking(False)
+      self.clients[sock] = Client()
+    for sock in self.clients.keys() & set(ready):
+      self.receive(sock)
+    for dhcp in list(self.leases.values()):
+      if dhcp.sock in ready:
+        dhcp.receive()
+      dhcp.step()
 
 
 def main():
@@ -581,26 +757,37 @@ def main():
   logging.basicConfig(level=logging.INFO, format="networkd: %(message)s", handlers=[logging.handlers.SysLogHandler("/dev/log")])
 
   RUN.mkdir(exist_ok=True)
+  version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
   lock = open(RUN / "lock", "a+")
-  if len(sys.argv) > 1:
+  if len(sys.argv) == 1:
+    fcntl.flock(lock, fcntl.LOCK_EX)  # AGNOS's waits until openpilot's is gone
+  while len(sys.argv) > 1:
     try:
       fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      break
     except BlockingIOError:
       lock.seek(0)
-      os.kill(int(lock.read()), signal.SIGTERM)  # AGNOS starts its own again, which waits here
-  fcntl.flock(lock, fcntl.LOCK_EX)
+      pid, *running = lock.read().split() or ["", version]
+      if running == [version]:  # it's as good as this one, and the network stays up
+        time.sleep(1)
+        continue
+      with contextlib.suppress(ProcessLookupError):
+        os.kill(int(pid), signal.SIGTERM)
+      time.sleep(0.05)  # AGNOS's may get the lock first, then that one has to go too
+  if len(sys.argv) > 1 and (child := os.fork()):  # sudo passes on the SIGTERM it gets when openpilot stops. That ends here
+    os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
   lock.truncate(0)
-  lock.write(str(os.getpid()))
+  lock.write(f"{os.getpid()} {version}")
   lock.flush()
 
-  try:
-    take_from_networkmanager()
-    networkd = Networkd()
-    while True:
+  take_from_networkmanager()
+  networkd = Networkd()
+  while True:
+    try:
       networkd.step()
-  except Exception:
-    log.exception("exiting")
-    raise
+    except Exception:  # a bad request, packet or file. A start would drop the network
+      log.exception("going on")
+      time.sleep(1)
 
 
 if __name__ == "__main__":
