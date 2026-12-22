@@ -1,4 +1,5 @@
 import configparser
+import fnmatch
 import os
 import socket
 import struct
@@ -67,7 +68,19 @@ class TestSupplicantConfig(OpenpilotTestCase):
     for end in range(len(data)):  # cut off anywhere
       assert "key_mgmt=NONE" not in self.config(data[:end])
     assert "psk=" in self.config(data)
-    assert "network={" not in self.config(data.replace(b"psk=password", b"psk="))
+    for bad in (data.replace(b"psk=password", b"psk="), data.replace(b"[wifi-security]", b"[802-11-wireless-security]")):
+      assert "network={" not in self.config(bad)
+
+  def test_odd_files(self):
+    (self.dir / "dead.nmconnection").symlink_to("/nowhere")
+    assert "network={" in self.config(b"[connection]\ntype=wifi\n[wifi]\nssid=home\n[wifi-security]\npsk=password\n")
+
+  def test_networkmanager_stops_first(self):  # or it writes a file again that we've just taken
+    with mock.patch.object(networkd.os.path, "exists", return_value=True), mock.patch.object(networkd, "NETPLAN", self.dir), \
+         mock.patch.object(networkd, "NETPLAN_KEYFILES", self.dir), mock.patch.object(networkd, "run") as run:
+      (self.dir / "a.yaml").touch()
+      networkd.take_from_networkmanager()
+      assert [c.args[0] for c in run.call_args_list] == ["systemctl", "netplan"]
 
   def test_trailing_spaces(self):  # as NetworkManager writes them
     conf = self.config(b"[connection]\ntype=wifi\n[wifi]\nssid=home \n[wifi-security]\npsk=\\s password  \n")
@@ -106,15 +119,14 @@ class TestNetworkd(OpenpilotTestCase):
   def test_event_with_a_reply(self):
     self.networkd.ctrl = self.ctrl
     with mock.patch.object(self.networkd, "ethernet"), mock.patch.object(self.networkd, "wifi"), \
-         mock.patch.object(networkd.os.path, "exists", return_value=True), \
-         mock.patch.object(networkd.select, "select", return_value=([], [], [])) as select:
+         mock.patch.object(networkd.os.path, "exists", return_value=True), mock.patch.object(networkd.select, "select", return_value=([], [], [])) as select:
       for self.ctrl.unread, timeout in ([], 1), (["CTRL-EVENT-CONNECTED"], 0):
         self.networkd.step()
         self.assertEqual(select.call_args.args[3], timeout)
 
   def test_no_address(self):
     self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}
-    for flags, cleaned_up, moved in (("", False, True), ("[DISABLED]", True, False)):  # a saved network, or one that a hung UI tries
+    for flags, cleaned_up, moved in (("", False, True), ("[DISABLED][TEMP-DISABLED]", True, False)):  # a saved network, or one that a hung UI tries
       self.ctrl.reset_mock()
       self.ctrl.request = mock.Mock(return_value=f"network id\n0\thome\tany\t[CURRENT]\n1\t[DISABLED]\tany\t{flags}")
       self.networkd.wifi()
@@ -125,6 +137,15 @@ class TestNetworkd(OpenpilotTestCase):
       self.networkd.wifi()
       assert self.ctrl.clean_up.called == cleaned_up
       assert (mock.call("BSSID_IGNORE 02:00:00:00:00:01") in self.ctrl.request.mock_calls) == self.ctrl.ok.called == moved
+
+  def test_roamed(self):  # maybe to an access point whose router is gone
+    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}
+    self.networkd.wifi()
+    dhcp = self.networkd.leases["wlan0"] = mock.Mock(bound="10.0.0.5", expires=86400)
+    self.ctrl.events = lambda: ["CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:02 completed"]
+    self.networkd.wifi()
+    dhcp.start.assert_called_once_with("10.0.0.5")
+    assert dhcp.expires == 145
 
   def test_not_late_yet(self):
     self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}
@@ -187,6 +208,12 @@ class TestNetworkd(OpenpilotTestCase):
       self.networkd.ethernet()
     self.patches["flush"].assert_called_once_with("eth0")
 
+  def test_vlan(self):  # somebody made eth0.100
+    with mock.patch.object(networkd.glob, "glob", lambda p: fnmatch.filter(["/sys/class/net/eth0", "/sys/class/net/eth0.100"], p)), \
+         mock.patch.object(networkd, "Path", return_value=mock.Mock(read_text=lambda: "1\n")):
+      self.networkd.ethernet()
+    assert list(self.networkd.leases) == ["eth0"]
+
   def test_hotspot_left_by_a_dead_supplicant(self):
     self.addr = networkd.HOTSPOT_IP
     self.networkd.wifi()
@@ -199,11 +226,13 @@ class TestDhcp(OpenpilotTestCase):
     self.now = 100.
     self.dhcp = networkd.Dhcp.__new__(networkd.Dhcp)
     self.dhcp.iface, self.dhcp.metric = "wlan0", "600"
-    self.dhcp.sock, self.dhcp.mac = mock.Mock(sendto=lambda p, _: self.sent.append(p), recv=lambda _: self.packet), bytes([2, 0, 0, 0, 0, 0])
+    self.to: list[bytes] = []
+    self.dhcp.sock = mock.Mock(sendto=lambda p, to: (self.sent.append(p), self.to.append(to[4])), recvfrom=lambda _: self.received)
+    self.dhcp.mac = bytes([2, 0, 0, 0, 0, 0])
     self.dhcp.expires, self.dhcp.bound = float("inf"), ""
     self.cmd = self.patch("run")
     self.flush = self.patch("flush")
-    self.patch("set_dns")
+    self.set_dns = self.patch("set_dns")
     self.patch("address").return_value = ""
     self.patch("time").monotonic = lambda: self.now
 
@@ -219,11 +248,12 @@ class TestDhcp(OpenpilotTestCase):
       i += 2 + p[i + 1]
     return opts
 
-  def reply(self, kind: int, ip: str = "10.0.0.5", xid: bytes | None = None, lease: int = 3600):
+  def reply(self, kind: int, ip: str = "10.0.0.5", xid: bytes | None = None, lease: int = 3600, server: int = 1):
     options = {53: bytes([kind]),
-               54: bytes([10, 0, 0, 1]), 51: struct.pack("!I", lease), 1: b"\xff\xff\xff\0", 3: bytes([10, 0, 0, 1]), 6: bytes([10, 0, 0, 1])}
+               54: bytes([10, 0, 0, server]), 51: struct.pack("!I", lease), 1: b"\xff\xff\xff\0", 3: bytes([10, 0, 0, 1]), 6: bytes([10, 0, 0, 1])}
     bootp = bytes([2, 1, 6, 0]) + (xid or self.dhcp.xid) + bytes(8) + socket.inet_aton(ip) + bytes(8) + self.dhcp.mac + bytes(202) + b"\x63\x82\x53\x63"
-    self.packet = bytes([0x45]) + bytes(19) + bytes(8) + bootp + b"\0" + b"".join(bytes([k, len(v)]) + v for k, v in options.items()) + b"\xff"
+    packet = bytes([0x45]) + bytes(19) + bytes(8) + bootp + b"\0" + b"".join(bytes([k, len(v)]) + v for k, v in options.items()) + b"\xff"
+    self.received = packet, ("wlan0", 0x0800, 0, 1, bytes([2, 0, 0, 0, 0, server]))
     self.dhcp.receive()
     self.dhcp.step()
 
@@ -240,11 +270,20 @@ class TestDhcp(OpenpilotTestCase):
     assert self.dhcp.bound == "10.0.0.5"
     self.cmd.assert_any_call("ip", "addr", "replace", "10.0.0.5/24", "broadcast", "+", "dev", "wlan0", "noprefixroute")
 
+  def test_dns_without_a_router(self):  # a car or a lab on Ethernet: names are asked on Wi-Fi
+    for router, servers in ((b"", []), (bytes([10, 0, 0, 1]), ["10.0.0.1"])):
+      self.dhcp.apply("10.0.0.5", {1: b"\xff\xff\xff\0", 3: router, 6: bytes([10, 0, 0, 1])})
+      self.set_dns.assert_called_with("wlan0", servers)
+
   def test_packet_is_valid(self):
     self.join()
     ip = self.sent[-1][:20]
     assert sum(struct.unpack("!10H", ip)) % 0xffff == 0
     assert struct.unpack("!H", ip[2:4])[0] == len(self.sent[-1])
+
+  def test_identity(self):  # as NetworkManager's: its address and reservations stay ours. Some servers ignore 0 seconds
+    self.join()
+    assert self.options()[61] == b"\x01" + self.dhcp.mac and self.sent[-1][36:38] == b"\0\x01"
 
   def test_ignores_other_clients(self):
     self.join()
@@ -301,14 +340,15 @@ class TestDhcp(OpenpilotTestCase):
     self.flush.assert_not_called()
 
   def test_slow_server(self):
-    # takes 8 s for each packet, one at a time, like dnsmasq --dhcp-reply-delay=8
+    # takes 6 s for each packet, one at a time, like dnsmasq --dhcp-reply-delay=6. With 8 s it's 32 s, as
+    # NetworkManager: two lost packets are more common than such a server
     self.join()
     queue, seen, busy = [], 0, self.now
     end = self.now + 28  # the UI gives up at 30
     while self.dhcp.bound == "":
       assert self.now < end
       for p in self.sent[seen:]:
-        busy = max(busy, self.now) + 8
+        busy = max(busy, self.now) + 6
         queue.append((busy, p[20 + 248 + 2], self.dhcp.xid))
       seen = len(self.sent)
       if queue and queue[0][0] <= self.now:
@@ -316,6 +356,45 @@ class TestDhcp(OpenpilotTestCase):
         self.reply(networkd.OFFER if kind == networkd.DISCOVER else networkd.ACK, xid=xid)
       self.now += 0.5
       self.dhcp.step()
+
+  def test_two_routers(self):  # both with DHCP on one network, and the other one refuses whatever it didn't give
+    ours, any_server = (bytes([10, 0, 0, 1]), bytes([2, 0, 0, 0, 0, 1])), (b"\xff" * 4, b"\xff" * 6)
+    self.join()
+    self.reply(networkd.OFFER)
+    self.reply(networkd.NAK, server=2)
+    assert self.options()[53] == bytes([networkd.REQUEST])
+    self.reply(networkd.ACK)
+    sent = len(self.sent)
+    self.now += 1800
+    while len(self.sent) < sent + 6:
+      self.now += 0.1
+      self.dhcp.step()
+    assert [(p[16:20], to) for p, to in zip(self.sent, self.to, strict=True)][sent:] == [ours] * 5 + [any_server]
+    self.reply(networkd.NAK, server=2)  # ours is gone
+    assert self.dhcp.bound == ""
+
+  def test_two_packets_lost(self):
+    self.join()
+    self.now += 0.3
+    self.dhcp.step()
+    self.now += 2
+    self.dhcp.step()
+    assert len(self.sent) == 3
+
+  def test_renewal_without_an_address(self):
+    self.join("10.0.0.5")
+    self.reply(networkd.ACK)
+    self.reply(networkd.ACK, ip="0.0.0.0")
+    assert self.dhcp.bound == "10.0.0.5"
+
+  def test_flush_fails(self):  # /run is full
+    self.join("10.0.0.5")
+    self.reply(networkd.ACK)
+    self.flush.side_effect = OSError
+    self.now += 3601
+    self.assertRaises(OSError, self.dhcp.step)
+    self.dhcp.step()
+    assert self.dhcp.bound == "" and self.options()[53] == bytes([networkd.DISCOVER])
 
   def test_lease_length(self):
     for lease, expected in ((0, 10), (30, 30), (3600, 3600)):

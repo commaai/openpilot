@@ -142,7 +142,7 @@ def sudo(*cmd: str) -> str:
 def read_keyfiles() -> dict[str, configparser.ConfigParser]:
   """The saved Wi-Fi networks by path, the last used last."""
   keyfiles = {}
-  for path in sorted(glob.glob(f"{KEYFILE_DIR}/*.nmconnection"), key=os.path.getmtime):
+  for path in sorted(filter(os.path.isfile, glob.glob(f"{KEYFILE_DIR}/*.nmconnection")), key=os.path.getmtime):
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     try:
       text = sudo("cat", path)
@@ -194,7 +194,7 @@ def new_keyfile(ssid: str, password: str, hidden: bool = False, hotspot: bool = 
 
 def get_password(cp: configparser.ConfigParser) -> str:
   """"" if it's open. Never for a WPA network whose file is damaged, or we'd join anyone's open network of that name"""
-  if "wifi-security" not in cp and "ipv4" in cp:
+  if "ipv4" in cp and not any(s.endswith("security") for s in cp.sections()):  # it also has a long name
     return ""
   password = _unescape(cp["wifi-security"]["psk"])
   if not 8 <= len(password.encode()) <= 64:
@@ -268,21 +268,23 @@ class Dhcp:
 
   def send(self):
     kind, options, ip = self.message
-    options = {53: bytes([kind]), **options, 12: socket.gethostname().encode(), 55: bytes([1, 3, 6, 51])}
+    options = {53: bytes([kind]), **options, 12: socket.gethostname().encode(), 61: b"\x01" + self.mac, 55: bytes([1, 3, 6, 51])}
     opts = b"".join(bytes([k, len(v)]) + v for k, v in options.items())
-    bootp = struct.pack("!4B4s4x4s12x16s192x4s", 1, 1, 6, 0, self.xid, socket.inet_aton(ip), self.mac, b"\x63\x82\x53\x63") + opts + b"\xff"
+    bootp = struct.pack("!4B4sH2x4s12x16s192x4s", 1, 1, 6, 0, self.xid, 1, socket.inet_aton(ip), self.mac, b"\x63\x82\x53\x63") + opts + b"\xff"
     bootp = bootp.ljust(300, b"\0")  # some relays drop shorter ones
     udp = struct.pack("!4H", 68, 67, 8 + len(bootp), 0) + bootp
-    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, socket.inet_aton(ip), b"\xff" * 4)
+    # renewals go to the server that gave the address: another router on the network may refuse it. Then to any, if ours is gone
+    server, mac = self.server if ip != "0.0.0.0" and self.tries < 5 else (b"\xff" * 4, b"\xff" * 6)
+    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, socket.inet_aton(ip), server)
     checksum = 0xffff - sum(struct.unpack("!10H", header)) % 0xffff
     now = time.monotonic()
     # the first packet after joining is often lost. Not many more: a slow server works them off one by one
-    wait = (0.3, 8, 16)[min(self.tries, 2)]
+    wait = (0.3, 2, 8, 16)[min(self.tries, 3)]
     if kind == REQUEST and 54 not in options:  # about an address we had
       wait = min(wait, 1) if self.tries < 4 else max(1, (self.expires - now) / 2)
     self.next_send = now + wait
     self.tries += 1
-    self.sock.sendto(header[:10] + struct.pack("!H", checksum) + header[12:] + udp, (self.iface, 0x0800, 0, 0, b"\xff" * 6))
+    self.sock.sendto(header[:10] + struct.pack("!H", checksum) + header[12:] + udp, (self.iface, 0x0800, 0, 0, mac))
 
   def step(self):
     if self.bound and time.monotonic() > self.expires:
@@ -295,12 +297,12 @@ class Dhcp:
 
   def lose(self, why: str):
     log.warning("%s: lease %s", self.iface, why)
-    flush(self.iface)
     self.bound = ""
     self.start()
+    flush(self.iface)
 
   def receive(self):
-    p = self.sock.recv(2048)
+    p, sender = self.sock.recvfrom(2048)
     p = p[(p[0] & 0xf) * 4 + 8:]
     if p[4:8] != self.xid or p[28:34] != self.mac:
       return
@@ -316,13 +318,15 @@ class Dhcp:
     asked, options, _ = self.message
     if kind == bytes([OFFER]) and asked == DISCOVER and 54 in opts:
       self.ask(REQUEST, {50: p[16:20], 54: opts[54]}, xid=self.xid)
-    elif kind == bytes([ACK]) and options.get(50, p[16:20]) == p[16:20]:
+    elif kind == bytes([ACK]) and any(p[16:20]) and options.get(50, p[16:20]) == p[16:20]:
       lease = max(10, struct.unpack("!I", opts.get(51, b"\0\0\x0e\x10"))[0])
       self.apply(ip, opts)
       self.expires = time.monotonic() + lease
-      self.ask(REQUEST, {}, ip, delay=lease / 2)  # renews it, with any server
+      self.server = opts.get(54, b"\xff" * 4), sender[4]
+      self.ask(REQUEST, {}, ip, delay=lease / 2)  # renews it
     elif kind == bytes([NAK]) and 54 in options:
-      self.ask(DISCOVER, {}, delay=1)  # it offered that. It may go on like this
+      if opts.get(54) == options[54]:  # and not another router
+        self.ask(DISCOVER, {}, delay=1)  # it offered that. It may go on like this
     elif kind == bytes([NAK]) and asked == REQUEST:
       self.lose("refused")
 
@@ -336,7 +340,7 @@ class Dhcp:
     run("ip", "route", "replace", str(net.network), "dev", self.iface, "src", ip, "metric", self.metric)
     if routers:
       run("ip", "route", "replace", "default", "via", routers[0], "dev", self.iface, "src", ip, "metric", self.metric, "onlink")
-    set_dns(self.iface, dns)
+    set_dns(self.iface, dns if routers else [])  # a car's or lab's Ethernet doesn't know the internet's names
     if ip != self.bound:
       log.info("%s has %s", self.iface, ip)
     self.bound = ip
@@ -376,6 +380,9 @@ def flush(iface: str):
 
 
 def take_from_networkmanager():
+  if os.path.exists("/usr/lib/systemd/system/NetworkManager.service"):
+    # until the next boot, so an older openpilot has it back then, with the same keyfiles
+    run("systemctl", "mask", "--runtime", "--now", "NetworkManager", "wpa_supplicant")
   if any(NETPLAN.glob("*.yaml")):
     run("netplan", "generate")
   for netplan in NETPLAN_KEYFILES.glob("netplan-NM-*.nmconnection"):
@@ -388,9 +395,6 @@ def take_from_networkmanager():
     netplan.unlink()
     if (m := re.match(r"netplan-NM-([0-9a-f-]{36})", netplan.name)):
       (NETPLAN / f"90-NM-{m[1]}.yaml").unlink(missing_ok=True)
-  if os.path.exists("/usr/lib/systemd/system/NetworkManager.service"):
-    # until the next boot, so an older openpilot has it back then, with the same keyfiles
-    run("systemctl", "mask", "--runtime", "--now", "NetworkManager", "wpa_supplicant")
 
 
 def start_supplicant() -> bool:
@@ -449,7 +453,7 @@ class Networkd:
         self.addresses[self.ssid] = dhcp.bound
 
   def ethernet(self):
-    ifaces = {os.path.basename(p) for p in glob.glob("/sys/class/net/eth*")}
+    ifaces = {os.path.basename(p) for p in glob.glob("/sys/class/net/eth[0-9]")}
     for iface in ifaces | {i for i in self.leases if i != IFACE}:
       try:
         carrier = Path(f"/sys/class/net/{iface}/carrier").read_text() == "1\n"
@@ -468,7 +472,8 @@ class Networkd:
     dhcp = self.leases.get(IFACE)
     events = ctrl.events()
     if any(e.startswith("CTRL-EVENT-CONNECTED") for e in events) and dhcp is not None and dhcp.bound:
-      dhcp.start(dhcp.bound)  # roamed: is it still ours?
+      dhcp.start(dhcp.bound)  # roamed: is it still ours? If nobody says so, it isn't: this access point may have no router
+      dhcp.expires = min(dhcp.expires, time.monotonic() + 45)
     if any(e.startswith("CTRL-EVENT-SSID-TEMP-DISABLED") and e.endswith("WRONG_KEY") for e in events):
       self.trying_since = min(self.trying_since, time.monotonic() - 40)  # a UI that's alive gives up by itself
     status = ctrl.status()
@@ -479,7 +484,7 @@ class Networkd:
       self.drop(IFACE)
       if mode != "AP" and (self.mode == "AP" or address(IFACE) == HOTSPOT_IP):
         set_hotspot(False)
-      elif mode != "AP" and not (adopted and up and ssid == self.ssid):
+      elif not (adopted and up and ssid == self.ssid):
         flush(IFACE)
       if mode == "station":
         self.leases[IFACE] = Dhcp(IFACE, address(IFACE) or self.addresses.get(ssid, ""))
@@ -493,7 +498,7 @@ class Networkd:
       self.trying = "", False, []
       return
     networks = ctrl.request("LIST_NETWORKS").splitlines()[1:]
-    enabled = [n.split("\t")[:2] for n in networks if not n.endswith("[DISABLED]")]
+    enabled = [n.split("\t")[:2] for n in networks if "[DISABLED]" not in n.split("\t")[-1]]
     # the UI disables the saved networks while it tries one, for 30 s at most
     by_ui = len(enabled) < len(networks)
     trying = self.ssid, by_ui, enabled

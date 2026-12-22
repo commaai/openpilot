@@ -11,7 +11,7 @@ from unittest import mock
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.system import networkd
 from openpilot.system.ui.lib import wifi_manager
-from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, SecurityType, WifiManager, get_security_type, parse_scan_results
+from openpilot.system.ui.lib.wifi_manager import ConnectStatus, MeteredType, SecurityType, WifiManager, WifiState, get_security_type, parse_scan_results
 
 
 class FakeSupplicant:
@@ -203,6 +203,22 @@ class TestWifiManager(OpenpilotTestCase):
     time.sleep(0.3)
     assert self.saved_ssids() == ["home"] and self.wm.connecting_to_ssid == "cafe"
 
+  def test_status_from_before_the_flush(self):  # and networkd is done with the switch before we look at its file
+    self.connect("home")
+    self.wpa.stale = True
+    real = networkd.WpaCtrl.status
+    def status(ctrl):
+      s = real(ctrl)
+      if s.get("ssid") == "cafe" and self.wpa.dhcp:
+        self.wpa.dhcp = False
+        networkd.JOINED.write_text("cafe")
+      return s
+    with mock.patch.object(networkd.WpaCtrl, "status", status):
+      self.wm.connect_to_network("cafe", "password-cafe")
+      self.wait(lambda: not self.wpa.dhcp)
+      time.sleep(0.3)
+    assert self.saved_ssids() == ["home"]
+
   def test_killed_halfway(self):
     self.connect("home")
     self.connect("cafe")
@@ -234,6 +250,25 @@ class TestWifiManager(OpenpilotTestCase):
         request()
         self.wait(lambda late=late, done=done: late and done())
     assert self.saved_ssids() == ["cafe"]
+
+  def test_forget_while_joining_without_an_answer(self):
+    self.wpa.dhcp = False
+    self.wm.connect_to_network("cafe", "password-cafe")
+    self.wait(lambda: self.wm._attempt is not None and self.wpa.current is not None)
+    with mock.patch.object(networkd.WpaCtrl, "networks", side_effect=TimeoutError):
+      self.wm.forget_connection("cafe")
+      self.wait(lambda: ("forgotten", "cafe") in self.calls)
+
+  def test_killed_with_a_new_password(self):
+    self.connect("home")
+    self.wpa.psks["home"] = "changed"
+    for written in (False, True):  # the file, when it dies
+      with mock.patch.object(WifiManager, *(("_remove",) if written else ("_joined",)), side_effect=SystemExit):
+        self.wm.connect_to_network("home", "changed")
+        self.wait(lambda: not self.wm._thread.is_alive())
+      self.start()
+      self.wait(lambda: self.wm.is_connection_saved("home"))
+      assert (self.wpa.current is not None) == written
 
   def test_killed_while_changing_the_hotspots_password(self):
     self.wm.set_tethering_active(True)
@@ -291,6 +326,20 @@ class TestWifiManager(OpenpilotTestCase):
     self.wait(lambda: len(self.wpa.nets) == 1)
     assert not self.wm.is_tethering_active()
 
+  def test_hotspot_password_while_reconnecting(self):
+    self.wm.set_tethering_active(True)
+    self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
+    real = networkd.WpaCtrl.events
+    def events(ctrl):  # a late reply: wifi_state is empty until the next status
+      with mock.patch.object(networkd.WpaCtrl, "events", real):
+        self.wm._publish(WifiState())
+        self.wm._save_tethering_password("new password")
+      raise TimeoutError
+    with mock.patch.object(networkd.WpaCtrl, "events", side_effect=events, autospec=True):
+      self.wait(lambda: self.wm.tethering_password == "new password")
+    self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid or self.wpa.current is None)
+    assert self.wpa.current is None or self.wpa.nets[self.wpa.current]["psk"] == networkd.wpa_psk(self.wm._tethering_ssid, "new password")
+
   def test_leftover_attempt(self):
     self.wpa.psks["slow"] = "password-slow"
     self.wm.connect_to_network("slow", "password-slow")
@@ -327,5 +376,8 @@ class TestWifiManager(OpenpilotTestCase):
     nets = {n.ssid: (n.strength, n.security_type) for n in parse_scan_results(results, "hotspot")}
     assert nets == {"x": (100, SecurityType.WPA), "open": (0, SecurityType.OPEN)}
     for flags, expected in (("[WPA2-EAP-CCMP][ESS]", SecurityType.UNSUPPORTED), ("[RSN-SAE-CCMP][ESS]", SecurityType.UNSUPPORTED),
-                            ("[RSN-PSK+SAE-CCMP][ESS]", SecurityType.WPA), ("[WEP][ESS]", SecurityType.UNSUPPORTED), ("[WPS][ESS]", SecurityType.OPEN)):
+                            ("[RSN-PSK+SAE-CCMP][ESS]", SecurityType.WPA),
+                            ("[RSN-SAE+PSK-SHA256-CCMP][ESS]", SecurityType.WPA), ("[OWE-TRANS-OPEN][ESS]", SecurityType.OPEN),
+                            ("[RSN-OWE-CCMP][OWE-TRANS][ESS]", SecurityType.UNSUPPORTED), ("[WEP][ESS]", SecurityType.UNSUPPORTED),
+                            ("[WPS][ESS]", SecurityType.OPEN)):
       assert get_security_type(flags) == expected, re.escape(flags)
