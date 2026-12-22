@@ -38,10 +38,11 @@ In order to use a joystick over the network, we need to run joystick_control loc
    # on your comma device
    openpilot/system/webrtc/webrtcd.py --host 0.0.0.0
    ```
+   Use `--host 0.0.0.0` only on a trusted network. webrtcd requires the token from `/tmp/.comma/webrtcd_token`; pass it to bridge.py with `--token` or `WEBRTCD_TOKEN`.
 4. Start joystick_control and the bridge on your laptop. The bridge sends the `testJoystick` packets to the device so that openpilot can receive them:
    ```shell
    # on your laptop
-   openpilot/system/webrtc/bridge.py {DEVICE_IP} --send testJoystick &
+   openpilot/system/webrtc/bridge.py {DEVICE_IP} --send testJoystick --token {TOKEN} &
    openpilot/tools/joystick/joystick_control.py
    ```
 

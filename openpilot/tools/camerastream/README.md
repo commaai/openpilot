@@ -9,6 +9,8 @@ SSH into the device and run following in separate terminals:
 
 `cd /data/openpilot && ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0`
 
+Use `--host 0.0.0.0` only on a trusted network. webrtcd requires the token from `/tmp/.comma/webrtcd_token`; pass it to bridge.py with `--token` or `WEBRTCD_TOKEN`.
+
 `cd /data/openpilot/system/loggerd && ./encoderd`
 
 `cd /data/openpilot/system/camerad && ./camerad`
