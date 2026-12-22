@@ -505,9 +505,10 @@ class Networkd:
     run("pkill", "-9", "-x", "wpa_supplicant", may_fail=True)  # it may be stuck
     run("ip", "link", "set", IFACE, "down", may_fail=True)  # after a killed hotspot, the driver starts no other one before this
     conf = RUN / "wpa_supplicant.conf"
-    # when nothing is found, scan again after 2, 4, 8, 10 s. Join what the last scan of the UI found without another one
+    # when nothing is found, scan again after 2, 4, 8, 10 s. Don't leave that to the firmware: if it crashes, nobody scans anymore.
+    # Join what the last scan of the UI found without another one
     conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n" +
-                    "autoscan=exponential:2:10\nscan_res_valid_for_connect=15\n")
+                    "autoscan=exponential:2:10\ndisable_scan_offload=1\nscan_res_valid_for_connect=15\n")
     run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))  # -s: to the journal
     self.ctrl = WpaCtrl()
     self.running = True
