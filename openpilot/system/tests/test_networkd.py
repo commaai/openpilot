@@ -479,5 +479,5 @@ class TestHotspot(OpenpilotTestCase):
       networkd.stop_hotspot()
     forward, kill, *rules = (c.args for c in run.call_args_list)
     assert forward == ("sysctl", "net.ipv4.ip_forward=0") and kill[0] == "pkill" and re.search(kill[-1], " ".join(dnsmasq.call_args.args[0]))
-    assert {(*rule[:2], *rule[4:]) for rule in rules} == {("iptables", "-t", *rule) for rule in networkd.HOTSPOT_RULES.values()}
+    assert {(*rule[:2], *rule[4:]) for rule in rules} == {("iptables", "-t", *rule) for _, rule in networkd.HOTSPOT_RULES}
     assert networkd.run("true") and not networkd.run("false")  # it's what says if the firewall is there

@@ -49,10 +49,11 @@ SCAN_PERIOD = 5  # while the UI shows the networks
 DEFAULT_HOTSPOT_PASSWORD = "swagswagcomma"
 HOTSPOT_FREQUENCY = "2437"
 HOTSPOT_IP = "192.168.43.1"
-HOTSPOT_RULES = {  # by table. Phones can connect out, and nobody in
-  "nat": ["POSTROUTING", "-s", f"{HOTSPOT_IP}/24", "!", "-d", f"{HOTSPOT_IP}/24", "-j", "MASQUERADE"],
-  "filter": ["FORWARD", "-o", IFACE, "-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"],
-}
+HOTSPOT_RULES = [  # (table, rule). Phones can connect out with their own addresses, and nobody in
+  ("nat", ["POSTROUTING", "-s", f"{HOTSPOT_IP}/24", "!", "-d", f"{HOTSPOT_IP}/24", "-j", "MASQUERADE"]),
+  ("filter", ["FORWARD", "-o", IFACE, "-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"]),
+  ("filter", ["FORWARD", "-i", IFACE, "!", "-s", f"{HOTSPOT_IP}/24", "-j", "DROP"]),
+]
 
 SO_ATTACH_FILTER = 26
 DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
@@ -400,13 +401,13 @@ def take_from_networkmanager():
 def stop_hotspot():
   run("sysctl", "net.ipv4.ip_forward=0")  # first: never without the rules
   run("pkill", "-f", f"^dnsmasq .*--interface={IFACE} ", may_fail=True)
-  for table, rule in HOTSPOT_RULES.items():
+  for table, rule in HOTSPOT_RULES:
     run("iptables", "-t", table, "-D", *rule, may_fail=True)
 
 
 def start_hotspot(share: bool) -> subprocess.Popen | None:
   stop_hotspot()
-  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES.items()):
+  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES):
     return None
   run("ip", "addr", "replace", f"{HOTSPOT_IP}/24", "dev", IFACE)
   if share:
