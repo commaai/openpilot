@@ -80,6 +80,8 @@ function launch {
   # hardware specific init
   if [ -f /AGNOS ]; then
     agnos_init
+    # after agnos_init, the AGNOS updater needs NetworkManager. This can go once AGNOS starts it
+    until setsid -w python3 "$DIR/openpilot/system/wifid.py" < /dev/null &> /dev/null; do sleep 1; done &
   fi
 
   # write tmux scrollback to a file
