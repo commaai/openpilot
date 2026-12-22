@@ -212,10 +212,10 @@ class AdvancedNetworkSettings(Widget):
         if result != DialogResult.CONFIRM:
           return
 
-        password = self._keyboard.text
-        if password == "":
-          # connect without password
-          self._wifi_manager.connect_to_network(ssid, "", hidden=True)
+        password = self._keyboard.text  # none for an open network
+        if 0 < len(password.encode()) < MIN_PASSWORD_LENGTH:
+          self._keyboard.set_title(tr("Enter password"), tr("Too short"))
+          gui_app.push_widget(self._keyboard)
           return
 
         self._wifi_manager.connect_to_network(ssid, password, hidden=True)
@@ -232,10 +232,14 @@ class AdvancedNetworkSettings(Widget):
 
   def _edit_tethering_password(self):
     def update_password(result: DialogResult):
+      password = self._keyboard.text
       if result != DialogResult.CONFIRM:
         return
+      if len(password.encode()) > 63:
+        self._keyboard.set_title(tr("Enter new tethering password"), tr("Too long"))
+        gui_app.push_widget(self._keyboard)
+        return
 
-      password = self._keyboard.text
       self._wifi_manager.set_tethering_password(password)
       self._tethering_password_action.set_enabled(False)
 
@@ -389,11 +393,11 @@ class WifiManagerUI(Widget):
     self._draw_signal_strength_icon(signal_icon_rect, network)
 
   def _networks_buttons_callback(self, network):
-    if not self._wifi_manager.is_connection_saved(network.ssid) and network.security_type != SecurityType.OPEN:
+    if not (self._wifi_manager.is_connection_saved(network.ssid) or network.is_tethering or network.security_type == SecurityType.OPEN):
       self.state = UIState.NEEDS_AUTH
       self._state_network = network
       self._password_retry = False
-    elif self._wifi_manager.wifi_state.ssid != network.ssid:
+    elif not network.is_tethering and self._wifi_manager.wifi_state.ssid != network.ssid:
       self.connect_to_network(network)
 
   def _forget_networks_buttons_callback(self, network):
