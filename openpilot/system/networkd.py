@@ -520,6 +520,8 @@ class Networkd:
     has_wifi = os.path.exists(f"/sys/class/net/{IFACE}")
     if has_wifi:
       try:
+        if not int(Path(f"/sys/class/net/{IFACE}/flags").read_text(), 16) & 1:
+          run("ip", "link", "set", IFACE, "up", check=False)  # the driver took it down, or it was away
         self.wifi()
       except (OSError, ValueError) as e:
         log.warning("starting wpa_supplicant: %r", e)

@@ -97,9 +97,11 @@ class TestNetworkd(OpenpilotTestCase):
     self.ctrl = mock.Mock(events=list, status=lambda: self.state, request=lambda _: "network id\n0\thome\tany\t[DISABLED]")
     self.patches = {}
     self.unix = "@openpilot-wifi-ui-12-0"
+    self.flags = "0x1003\n"  # up
     for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None),
                         ("Dhcp", None), ("time", None), ("JOINED", None), ("FORWARDING", None), ("WpaCtrl", lambda: self.ctrl),
-                        ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff"))):
+                        ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff",
+                                                                                         read_text=lambda: self.flags))):
       p = mock.patch.object(networkd, name, side_effect=value)
       self.patches[name] = p.start()
       self.addCleanup(p.stop)
@@ -123,6 +125,15 @@ class TestNetworkd(OpenpilotTestCase):
       for self.ctrl.unread, timeout in ([], 1), (["CTRL-EVENT-CONNECTED"], 0):
         self.networkd.step()
         self.assertEqual(select.call_args.args[3], timeout)
+
+  def test_wlan0_is_down(self):
+    with mock.patch.object(self.networkd, "ethernet"), mock.patch.object(networkd.os.path, "exists", return_value=True), \
+         mock.patch.object(self.networkd, "wifi"), mock.patch.object(networkd.select, "select", return_value=([], [], [])):
+      self.networkd.step()
+      self.patches["run"].assert_not_called()
+      self.flags = "0x1002\n"
+      self.networkd.step()
+    self.patches["run"].assert_called_once_with("ip", "link", "set", "wlan0", "up", check=False)
 
   def test_no_address(self):
     self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}

@@ -288,8 +288,9 @@ class WifiManager:
 
   def _follow(self, status: dict[str, str], network: str):
     joined = status.get("wpa_state") == "COMPLETED" and "ip_address" in status and status.get("ssid") == network
-    attempt = self._attempt
-    if attempt is not None and joined and status.get("id") == str(attempt.nid):
+    attempt, prev = self._attempt, self._wifi_state
+    done = attempt is not None and joined and status.get("id") == str(attempt.nid)
+    if attempt is not None and done:
       if attempt.ssid != self._tethering_ssid:
         self._joined(attempt)
         self._ctrl.ok("ENABLE_NETWORK all")
@@ -303,6 +304,8 @@ class WifiManager:
     if attempt is None and joined:
       metered = {"1": MeteredType.YES, "2": MeteredType.NO}.get(status.get("id_str", ""), MeteredType.UNKNOWN)
       self._publish(WifiState(ssid, ConnectStatus.CONNECTED), status["ip_address"], metered)
+      if done or self._wifi_state != prev:
+        self._update_networks()  # the UI waits for it with the hotspot's toggle and the forget button. The next scan is up to 10 s away
     else:
       self._publish(WifiState(ssid, ConnectStatus.CONNECTING) if ssid else WifiState())
 
@@ -393,6 +396,8 @@ class WifiManager:
         self._clean_up()
       self._remove(ssid)
       self._load_saved()
+      if self._attempt is None and self._ctrl.status().get("wpa_state") != "COMPLETED":
+        self._ctrl.ok("REASSOCIATE")  # with the last scan's results. By itself it scans again first
     finally:
       self._enqueue_callbacks(self._forgotten, ssid)
 

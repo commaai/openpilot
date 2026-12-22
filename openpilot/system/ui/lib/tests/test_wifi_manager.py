@@ -50,7 +50,7 @@ class FakeSupplicant:
     return bytes.fromhex(self.nets[nid]["ssid"]).decode()
 
   def handle(self, cmd: str) -> str:
-    if cmd not in ("PING", "STATUS"):
+    if cmd not in ("PING", "STATUS") and not cmd.startswith("BSS "):
       self.commands.append(cmd)
     name, *args = cmd.split(" ", 3)
     if name == "PING":
@@ -77,6 +77,9 @@ class FakeSupplicant:
       del self.nets[int(args[0])]
       if self.current == int(args[0]):
         self.current = None
+    elif name == "REASSOCIATE" and self.nets:  # only this joins at once, otherwise the next scan does
+      self.current = next(iter(self.nets))
+      networkd.JOINED.write_text(self.ssid(self.current))
     elif name == "SELECT_NETWORK":
       nid = int(args[0])
       ssid = self.ssid(nid)
@@ -301,6 +304,30 @@ class TestWifiManager(OpenpilotTestCase):
     self.wait(lambda: ("forgotten", "home") in self.calls and self.wm.wifi_state.ssid is None)
     assert self.saved_ssids() == [] and self.wpa.nets == {} and not self.wm.is_connection_saved("home")
 
+  def test_forget_joins_the_next_one(self):
+    self.connect("cafe")
+    self.connect("home")
+    self.wm.forget_connection("home")
+    self.wait(lambda: self.wm.connected_ssid == "cafe")
+
+  def test_list_comes_when_connected(self):
+    # it makes the hotspot's toggle and password usable again. This fake never finishes a scan
+    updates: list[int] = []
+    self.wm.add_callbacks(networks_updated=lambda n: updates.append(len(n)))
+    with mock.patch.object(wifi_manager, "SCAN_PERIOD_SECONDS", 1000):
+      self.connect("home")
+      self.wait(lambda: updates)
+      for change in (lambda: self.wm.set_tethering_active(True), lambda: self.wm.set_tethering_password("another password")):
+        updates.clear()
+        change()
+        self.wait(lambda: updates)
+      self.wm.set_tethering_active(False)
+      self.wait(lambda: self.wm.wifi_state.ssid is None)
+      updates.clear()
+      networkd.JOINED.write_text("home")
+      self.wpa.current = 0  # by itself
+      self.wait(lambda: updates)
+
   def test_metered(self):
     self.connect("home")
     self.wm.set_current_network_metered(MeteredType.YES)
@@ -329,11 +356,13 @@ class TestWifiManager(OpenpilotTestCase):
   def test_hotspot_password_while_reconnecting(self):
     self.wm.set_tethering_active(True)
     self.wait(lambda: self.wm.connected_ssid == self.wm._tethering_ssid)
-    real = networkd.WpaCtrl.events
-    def events(ctrl):  # a late reply: wifi_state is empty until the next status
-      with mock.patch.object(networkd.WpaCtrl, "events", real):
-        self.wm._publish(WifiState())
-        self.wm._save_tethering_password("new password")
+    real, late = networkd.WpaCtrl.events, []
+    def events(ctrl):  # a late reply, once: wifi_state is empty until the next status
+      if late:
+        return real(ctrl)
+      late.append(True)
+      self.wm._publish(WifiState())
+      self.wm._save_tethering_password("new password")
       raise TimeoutError
     with mock.patch.object(networkd.WpaCtrl, "events", side_effect=events, autospec=True):
       self.wait(lambda: self.wm.tethering_password == "new password")
