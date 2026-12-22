@@ -46,6 +46,13 @@ REQUEST_ICONS = {
   'modelRequestRightBlinker': IconSide.right,
   'modelRequestReverse': IconSide.left,
 }
+# the alerts while a Parallax head drives and the blinker is on (selfdrived/blinker_alert.py): the same blinker icon as a lane change
+BLINKER_ICONS = {
+  'parallaxBlinkerLeft': IconSide.left,
+  'parallaxBlinkerRight': IconSide.right,
+  'parallaxTurnLeft': IconSide.left,
+  'parallaxTurnRight': IconSide.right,
+}
 REQUEST_ARROW = 'icons_mici/onroad/turn_signal_request_left.png'
 REQUEST_REVERSE = 'icons_mici/onroad/reverse_request.png'
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
@@ -149,6 +156,12 @@ class AlertRenderer(Widget):
     elif event_name == 'preLaneChangeRight':
       icon_side = IconSide.right
       txt_icon = self._txt_turn_signal_right
+      icon_margin_x = 2
+      icon_margin_y = 5
+
+    elif event_name in BLINKER_ICONS:
+      icon_side = BLINKER_ICONS[event_name]
+      txt_icon = self._txt_turn_signal_left if icon_side == IconSide.left else self._txt_turn_signal_right
       icon_margin_x = 2
       icon_margin_y = 5
 
@@ -258,7 +271,7 @@ class AlertRenderer(Widget):
       bg_height = small_alert_height
     elif event_name == 'preLaneChangeRight':
       bg_height = small_alert_height
-    elif event_name == 'laneChange':
+    elif event_name == 'laneChange' or event_name in BLINKER_ICONS:
       bg_height = small_alert_height
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height

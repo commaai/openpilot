@@ -135,6 +135,10 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     modelRequestRightBlinker @108;
     modelRequestReverse @109;
     ownVisionUnavailable @110;
+    parallaxBlinkerLeft @111;
+    parallaxBlinkerRight @112;
+    parallaxTurnLeft @113;
+    parallaxTurnRight @114;
 
     lowBatteryDEPRECATED @40;
     soundsUnavailableDEPRECATED @47;
