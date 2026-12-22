@@ -1,8 +1,8 @@
 {
-  "name": "V4.2.8",
-  "id": "9c1e92c95abb",
+  "name": "V4.2.9",
+  "id": "c32f37ca468e",
   "date": "2026-12-21",
-  "summary": "V4.2.6 plus 75 of your new highway takeovers (steer, brake, gas presses)",
+  "summary": "V4.2.7's data with a fixed one-third takeover share per batch",
   "sections": [
     {
       "title": "watch for",
