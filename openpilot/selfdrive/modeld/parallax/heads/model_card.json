@@ -1,8 +1,8 @@
 {
-  "name": "V4.2.5",
-  "id": "c5948989a75a",
+  "name": "V4.2.6",
+  "id": "86e19be05b04",
   "date": "2026-12-21",
-  "summary": "V4.2.2 retrained with 82 more minutes of your own driving from the trip",
+  "summary": "V4.2.5 retrained with 116 more of your takeovers, most of them highway",
   "sections": [
     {
       "title": "watch for",
