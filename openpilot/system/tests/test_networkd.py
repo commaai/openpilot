@@ -1,5 +1,6 @@
 import contextlib
 import os
+import select
 import signal
 import socket
 import struct
@@ -213,11 +214,11 @@ class TestWifi(NetworkdTestCase):
     (self.dir / "flags").write_text("0x1003\n")
     (self.dir / "carrier").write_text("1\n")
     self.stop_hotspot, self.start_hotspot = mock.Mock(), mock.Mock(return_value=mock.Mock(poll=lambda: None))
-    select = networkd.select.select
+    real_select = select.select
     for name, value in (("RUN", self.dir), ("SOCKET", self.dir / "socket"), ("WpaCtrl", lambda: FakeWpa(self.psks)), ("Dhcp", self.dhcp),
                         ("flush", mock.Mock()), ("stop_hotspot", self.stop_hotspot), ("start_hotspot", self.start_hotspot), ("shutil.chown", mock.Mock()),
                         ("Path", lambda p: self.dir / Path(p).name if str(p).startswith("/sys/") else Path(p)),
-                        ("socket.if_nameindex", lambda: self.ifaces), ("select.select", lambda r, w, x, _: select(r, w, x, 0))):
+                        ("socket.if_nameindex", lambda: self.ifaces), ("select.select", lambda r, w, x, _: real_select(r, w, x, 0))):
       self.patch(name, value)
     self.start_networkd()
     self.start_ui()
@@ -428,18 +429,28 @@ class TestSystem(NetworkdTestCase):
       os.killpg(p.pid, signal.SIGKILL)
     p.communicate()
 
-  def test_only_other_code_replaces_it(self):
-    code = Path(networkd.__file__).read_text().replace("os.getuid() != 0", "False").replace('[logging.handlers.SysLogHandler("/dev/log")]', "[]") \
-      .replace('Path("/run/networkd")', f'Path("{self.dir}")').replace("  take_from_networkmanager()", "  print(flush=True); time.sleep(60)")
-    procs = []
-    for i, version in enumerate(("", "", "# another")):
-      script = self.dir / f"{i}.py"
-      script.write_text(code + version)
-      procs.append(subprocess.Popen([sys.executable, script, "openpilot"], stdout=subprocess.PIPE, start_new_session=True))
-      self.addCleanup(self.kill, procs[-1])
-      if i != 1:
-        assert (out := procs[i].stdout) is not None and out.readline() == b"\n"  # it runs
-      else:
-        time.sleep(0.5)
-        assert procs[0].poll() is None and procs[1].poll() is None
-    assert procs[0].wait(5) == 0  # so the launch script doesn't start it again
+  def test_one_at_a_time(self):  # also when what sudo started is gone
+    code = Path(networkd.__file__).read_text()
+    for old, new in (("os.getuid() != 0", "False"), ('[logging.handlers.SysLogHandler("/dev/log")]', "[]"), ('Path("/run/networkd")', f'Path("{self.dir}")'),
+                     ("  take_from_networkmanager()", "  (RUN / str(os.getpid())).touch(); time.sleep(60)")):
+      assert old in code
+      code = code.replace(old, new)
+    (self.dir / "networkd.py").write_text(code)
+
+    def running(n: int) -> list[int]:
+      end = time.monotonic() + 5
+      while len(pids := [int(p.name) for p in self.dir.iterdir() if p.name.isdigit()]) < n and time.monotonic() < end:
+        time.sleep(0.02)
+      return pids
+
+    for n in (1, 2):
+      p = subprocess.Popen([sys.executable, self.dir / "networkd.py"], start_new_session=True)
+      self.addCleanup(self.kill, p)
+      if n == 1:
+        pid, = running(1)
+        p.terminate()
+        p.wait(5)
+    time.sleep(0.5)
+    assert running(1) == [pid]
+    os.kill(pid, signal.SIGKILL)
+    assert len(running(2)) == 2

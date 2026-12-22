@@ -4,7 +4,7 @@ Owns Wi-Fi and Ethernet: runs wpa_supplicant with the saved networks, DHCP, and 
 gets the whole state back. Nobody else changes wpa_supplicant's networks or the keyfiles (hardware.py reads its STATUS), and every start is from scratch.
 
 Only the standard library, since AGNOS also ships this file by itself, as a service: for its setup, reset and updater, and for when
-openpilot doesn't start. If openpilot's copy is another version, it replaces AGNOS's for as long as it runs.
+openpilot doesn't start.
 """
 import configparser
 import contextlib
@@ -21,7 +21,6 @@ import re
 import secrets
 import select
 import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -753,43 +752,19 @@ class Networkd:
       dhcp.step()
 
 
-def version() -> str:
-  return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-
-
 def main():
   if os.getuid() != 0:  # openpilot's
     # systemd would stop wpa_supplicant and dnsmasq along with openpilot. At shutdown it has to be before the modem turns off, so access
     # points hear that we left. They refuse us at first after the reboot otherwise
     scope = ["systemd-run", "--scope", "--collect", "--quiet", "-p", "After=wifi.service"]
-    os.execvp("sudo", ["sudo", *scope, sys.executable, "-IB", os.path.abspath(__file__), "openpilot"])
-  # another one takes over, so the launch script shouldn't start this one again. That one repeats the signal, which would interrupt the exit
-  signal.signal(signal.SIGTERM, lambda *_: (signal.signal(signal.SIGTERM, signal.SIG_IGN), sys.exit(0)))
+    os.execvp("sudo", ["sudo", *scope, sys.executable, "-IB", os.path.abspath(__file__)])
   logging.basicConfig(level=logging.INFO, format="networkd: %(message)s", handlers=[logging.handlers.SysLogHandler("/dev/log")])
 
   RUN.mkdir(exist_ok=True)
-  own = version()
-  lock = open(RUN / "lock", "a+")
-  if len(sys.argv) == 1:
-    fcntl.flock(lock, fcntl.LOCK_EX)  # AGNOS's waits until openpilot's is gone
-  while len(sys.argv) > 1:
-    try:
-      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-      break
-    except BlockingIOError:
-      lock.seek(0)
-      pid, *running = lock.read().split() or ["", own]
-      if running == [own] or own != version():  # it's as good as this one, or this one is old by now. The network stays up
-        time.sleep(1)
-        continue
-      with contextlib.suppress(ProcessLookupError):
-        os.kill(int(pid), signal.SIGTERM)
-      time.sleep(0.05)  # AGNOS's may get the lock first, then that one has to go too
-  if len(sys.argv) > 1 and (child := os.fork()):  # sudo passes on the SIGTERM it gets when openpilot stops. That ends here
-    os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
-  lock.truncate(0)
-  lock.write(f"{os.getpid()} {own}")
-  lock.flush()
+  lock = open(RUN / "lock", "w")
+  fcntl.flock(lock, fcntl.LOCK_EX)  # it stays on when openpilot restarts, then this one waits
+  if child := os.fork():  # sudo passes on the SIGTERM it gets when openpilot stops. That ends here
+    os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) & 0xff)
 
   take_from_networkmanager()
   networkd = Networkd()
