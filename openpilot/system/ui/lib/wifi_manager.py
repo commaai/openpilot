@@ -370,16 +370,15 @@ class WifiManager:
     else:
       path = [p for p, cp in wifid.read_keyfiles().items() if wifid.keyfile_ssid(cp) == attempt.ssid][-1]
     # the last used first, also when the clock is behind, as it is until we're online
-    subprocess.run(["sudo", "touch", path], check=True)
-    priority = max(int(os.path.getmtime(p)) + (p != path) for p in wifid.read_keyfiles())
-    subprocess.run(["sudo", "touch", "-d", f"@{priority}", path], check=True)
+    priority = max([int(time.time()), *(int(os.path.getmtime(p)) + 1 for p in wifid.read_keyfiles() if p != path)])  # noqa: TID251
+    wifid.sudo("touch", "-d", f"@{priority}", path)
     self._ctrl.ok(f"SET_NETWORK {attempt.nid} priority {priority}")
     self._ctrl.ok("ENABLE_NETWORK all")
 
   def _remove(self, ssid: str, keep: tuple[str, int] = ("", -1)):
     for path, cp in wifid.read_keyfiles().items():
       if wifid.keyfile_ssid(cp) == ssid and path != keep[0]:
-        subprocess.run(["sudo", "rm", path], check=True)
+        wifid.sudo("rm", path)
     for nid, s in self._ctrl.networks().items():
       if s == ssid and nid != keep[1]:
         self._ctrl.ok(f"REMOVE_NETWORK {nid}")

@@ -135,13 +135,18 @@ def decode_ssid(text: str) -> str:
 
 # *** keyfiles ***
 
+def sudo(*cmd: str) -> str:
+  """For the UI, which isn't root. NetworkManager only takes keyfiles that belong to root"""
+  return subprocess.run(["sudo", *cmd], capture_output=True, check=True).stdout.decode()
+
+
 def read_keyfiles() -> dict[str, configparser.ConfigParser]:
   """The saved Wi-Fi networks by path, the last used last."""
   keyfiles = {}
   for path in sorted(glob.glob(f"{KEYFILE_DIR}/*.nmconnection"), key=os.path.getmtime):
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-      text = subprocess.run(["sudo", "cat", path], capture_output=True, check=True).stdout.decode()
+      text = sudo("cat", path)
       cp.read_string(re.sub(r" +$", lambda m: r"\s" * len(m[0]), text, flags=re.M))  # NetworkManager only escapes leading spaces
       if cp.get("connection", "type", fallback="") == "wifi" and 0 < len(keyfile_ssid(cp).encode()) <= 32:
         get_password(cp)
@@ -215,7 +220,7 @@ def install_keyfile(src: str, path: str) -> None:
   # a rename, so a power cut leaves the old one or the new one. NetworkManager ignores hidden files
   dirname, name = os.path.split(path)
   cmd = 'install -m 600 "$0" "$1/.$2" && sync "$1/.$2" && mv "$1/.$2" "$1/$2" && sync "$1"'
-  subprocess.run(["sudo", "sh", "-c", cmd, src, dirname, name], check=True)
+  sudo("sh", "-c", cmd, src, dirname, name)
 
 
 def client_settings(ssid: str, password: str, hidden: bool) -> dict[str, str]:
