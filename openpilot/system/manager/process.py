@@ -209,7 +209,7 @@ class DaemonProcess(ManagerProcess):
                                stdin=open('/dev/null'),
                                stdout=open('/dev/null', 'w'),
                                stderr=open('/dev/null', 'w'),
-                               process_group=0)
+                               start_new_session=True)  # sudo would keep our terminal open, and the manager waits for that
 
     self.params.put(self.param_name, proc.pid, block=True)
 

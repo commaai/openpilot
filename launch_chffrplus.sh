@@ -19,6 +19,8 @@ function agnos_init {
     if "$AGNOS_PY" --verify "$MANIFEST"; then
       sudo reboot
     fi
+    # the manager isn't there yet to start it, and the updater needs Wi-Fi
+    python3 "$DIR/openpilot/system/wifid.py" &
     while true; do
       "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
     done

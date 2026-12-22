@@ -1,0 +1,306 @@
+import configparser
+import os
+import socket
+import struct
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.system import wifid
+
+
+class TestKeyfiles(OpenpilotTestCase):
+  def test_round_trip(self):
+    for ssid, password in (("home", "hunter2hunter2"), ("someone’s iPhone", " a b\\s;#\"' "), ("123;", "0" * 64), ("open", "")):
+      with tempfile.NamedTemporaryFile("w+") as f:
+        wifid.new_keyfile(ssid, password).write(f, space_around_delimiters=False)
+        f.seek(0)
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.read_file(f)
+      assert (wifid.keyfile_ssid(cp), wifid.get_password(cp)) == (ssid, password)
+
+  def test_reads_networkmanagers(self):
+    cp = configparser.ConfigParser(interpolation=None)
+    for value, ssid in (("home", "home"), ("226;128;153;", "’"), (r"\sa\\;b", " a;b")):
+      cp.read_string(f"[wifi]\nssid={value}\n")
+      assert wifid.keyfile_ssid(cp) == ssid
+
+  def test_decode_ssid(self):
+    assert wifid.decode_ssid(r"a\xe2\x80\x99\\x41\"") == "a’\\x41\""
+
+  def test_psk(self):  # IEEE 802.11i, annex H.4
+    assert wifid.wpa_psk("IEEE", "password") == "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"
+
+
+class TestSupplicantConfig(OpenpilotTestCase):
+  """Whatever is on /data, wpa_supplicant has to start: one line it doesn't like and it doesn't"""
+  def setup_method(self):
+    d = tempfile.TemporaryDirectory()
+    self.addCleanup(d.cleanup)
+    self.dir = Path(d.name)
+    Path(d.name, "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    Path(d.name, "sudo").chmod(0o755)
+    for p in (mock.patch.object(wifid, "KEYFILE_DIR", d.name), mock.patch.object(wifid, "RUN", self.dir), mock.patch.object(wifid, "run"),
+              mock.patch.object(wifid, "LAST_FREQ", self.dir / "freq"), mock.patch.dict(os.environ, {"PATH": f"{d.name}:{os.environ['PATH']}"})):
+      p.start()
+      self.addCleanup(p.stop)
+
+  def config(self, *keyfiles: bytes) -> str:
+    for i, data in enumerate(keyfiles):
+      (self.dir / f"{i}.nmconnection").write_bytes(data)
+    wifid.start_supplicant()
+    conf = self.dir / "wpa_supplicant.conf"
+    assert conf.stat().st_mode & 0o777 == 0o600
+    return conf.read_text()
+
+  def test_bad_keyfiles_are_skipped(self):
+    good = b"[connection]\ntype=wifi\n[wifi]\nssid=home\n[wifi-security]\npsk=password\n"
+    conf = self.config(good, good.replace(b"home", b"x" * 33), good.replace(b"psk=password", b"key-mgmt=wpa-eap"), b"not a keyfile", b"", bytes(100), b"\xff")
+    assert conf.count("network={") == 1 and "ssid=" + b"home".hex() in conf
+    conf = self.config(good.replace(b"type=wifi", b'type=wifi\nmetered="').replace(b"home", b"home\nhidden=maybe"))
+    assert 'id_str="0"' in conf and "scan_ssid=0" in conf
+
+  def test_wpa_never_becomes_open(self):
+    p = wifid.write_keyfile(wifid.new_keyfile("home", "password"), str(self.dir / "0.nmconnection"))
+    data = Path(p).read_bytes()
+    for end in range(len(data)):  # cut off anywhere
+      assert "key_mgmt=NONE" not in self.config(data[:end])
+    assert "psk=" in self.config(data)
+    assert "network={" not in self.config(data.replace(b"psk=password", b"psk="))
+
+  def test_trailing_spaces(self):  # as NetworkManager writes them
+    conf = self.config(b"[connection]\ntype=wifi\n[wifi]\nssid=home \n[wifi-security]\npsk=\\s password  \n")
+    assert b"home ".hex() in conf and wifid.wpa_psk("home ", "  password  ") in conf
+
+  def test_open(self):
+    wifid.write_keyfile(wifid.new_keyfile("home", ""), str(self.dir / "0.nmconnection"))
+    assert "key_mgmt=NONE" in self.config()
+
+  def test_channel_hint(self):
+    for data, hint in ((b"2437", True), (b"", False), (bytes(4), False), (b"24", False), (b"2437\nnetwork={", False)):
+      (self.dir / "freq").write_bytes(data)
+      assert ("initial_freq_list=2437\n" in self.config()) == hint and "network={" not in self.config()
+
+
+class TestWifid(OpenpilotTestCase):
+  def setup_method(self):
+    self.state = {"wpa_state": "DISCONNECTED"}
+    self.ctrl = mock.Mock(events=list, status=lambda: self.state, request=lambda _: "network id\n0\thome\tany\t[DISABLED]")
+    self.patches = {}
+    self.unix = "@openpilot-wifi-ui-12-0"
+    for name, value in (("run", None), ("set_hotspot", None), ("dnsmasq_running", lambda: False), ("flush", None), ("LAST_FREQ", None),
+                        ("Dhcp", None), ("time", None), ("WpaCtrl", lambda: self.ctrl),
+                        ("address", lambda _: self.addr), ("Path", lambda _: mock.Mock(read_bytes=lambda: self.unix.encode() + b"\xff"))):
+      p = mock.patch.object(wifid, name, side_effect=value)
+      self.patches[name] = p.start()
+      self.addCleanup(p.stop)
+    self.patches["time"].monotonic.return_value = 100
+    self.addr = ""
+    self.wifid = wifid.Wifid()
+
+  def test_ui_dies_while_connecting(self):
+    self.wifid.wifi()
+    self.ctrl.clean_up.assert_not_called()  # it's trying a network
+    self.unix = ""
+    self.wifid.wifi()
+    self.ctrl.clean_up.assert_called_once()
+
+  def test_event_with_a_reply(self):
+    self.wifid.ctrl = self.ctrl
+    with mock.patch.object(self.wifid, "ethernet"), mock.patch.object(self.wifid, "wifi"), mock.patch.object(wifid.os.path, "exists", return_value=True), \
+         mock.patch.object(wifid.select, "select", return_value=([], [], [])) as select:
+      for self.ctrl.unread, timeout in ([], 1), (["CTRL-EVENT-CONNECTED"], 0):
+        self.wifid.step()
+        self.assertEqual(select.call_args.args[3], timeout)
+
+  def test_no_address(self):
+    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station", "bssid": "02:00:00:00:00:01"}
+    for flags, cleaned_up, moved in (("", False, True), ("[DISABLED]", True, False)):  # a saved network, or one that a hung UI tries
+      self.ctrl.reset_mock()
+      self.ctrl.request = mock.Mock(return_value=f"network id\n0\thome\tany\t[CURRENT]\n1\tcafe\tany\t{flags}")
+      self.wifid.wifi()
+      self.patches["time"].monotonic.return_value += 44
+      self.wifid.wifi()
+      assert not self.ctrl.clean_up.called and not self.ctrl.ok.called
+      self.patches["time"].monotonic.return_value += 2
+      self.wifid.wifi()
+      assert self.ctrl.clean_up.called == cleaned_up
+      assert (mock.call("BSSID_IGNORE 02:00:00:00:00:01") in self.ctrl.request.mock_calls) == self.ctrl.ok.called == moved
+
+  def test_not_late_yet(self):
+    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}
+    self.ctrl.request = mock.Mock(return_value="network id\n0\thome\tany\t[CURRENT]")
+    self.wifid.wifi()
+    self.addr = "10.0.0.5"
+    self.wifid.wifi()
+    self.patches["time"].monotonic.return_value += 3600
+    self.addr = ""  # refused
+    self.wifid.wifi()
+    self.ctrl.ok.assert_not_called()
+    self.state = {"wpa_state": "SCANNING"}
+    for _ in range(2):  # the UI tries the same one again
+      for flags in ("[DISABLED]", ""):
+        self.ctrl.request.return_value = f"network id\n0\thome\tany\t{flags}\n1\tcafe\tany\t"
+        self.wifid.wifi()
+        self.patches["time"].monotonic.return_value += 40
+    self.patches["time"].monotonic.return_value += 60  # out of range, then the UI adds a network, disabled at first
+    self.ctrl.request.return_value += "\n2\tnew\tany\t[DISABLED]"
+    self.wifid.wifi()
+    self.ctrl.clean_up.assert_not_called()
+
+  def test_adopts(self):
+    self.addr = "10.0.0.5"
+    self.state = {"wpa_state": "COMPLETED", "ssid": "home", "mode": "station"}  # no freq
+    self.wifid.wifi()
+    self.wifid.wifi()
+    self.patches["flush"].assert_not_called()
+    self.patches["Dhcp"].assert_called_once_with("wlan0", "10.0.0.5")
+
+  def test_hotspot_goes_away(self):
+    self.wifid.wifi()
+    self.state = {"wpa_state": "COMPLETED", "ssid": "hotspot", "mode": "AP", "id_str": "share"}
+    self.wifid.wifi()
+    self.patches["set_hotspot"].assert_called_once_with(True, True)
+    self.state = {"wpa_state": "SCANNING"}
+    self.wifid.wifi()
+    self.patches["set_hotspot"].assert_called_with(False)
+
+  def test_hotspot_left_by_a_dead_supplicant(self):
+    self.addr = wifid.HOTSPOT_IP
+    self.wifid.wifi()
+    self.patches["set_hotspot"].assert_called_once_with(False)
+
+
+class TestDhcp(OpenpilotTestCase):
+  def setup_method(self):
+    self.sent: list[bytes] = []
+    self.now = 100.
+    self.dhcp = wifid.Dhcp.__new__(wifid.Dhcp)
+    self.dhcp.iface, self.dhcp.metric = "wlan0", "600"
+    self.dhcp.sock, self.dhcp.mac = mock.Mock(sendto=lambda p, _: self.sent.append(p), recv=lambda _: self.packet), bytes([2, 0, 0, 0, 0, 0])
+    self.dhcp.expires, self.dhcp.bound = float("inf"), ""
+    self.cmd = self.patch("run")
+    self.flush = self.patch("flush")
+    self.patch("set_dns")
+    self.patch("address").return_value = ""
+    self.patch("time").monotonic = lambda: self.now
+
+  def patch(self, name):
+    p = mock.patch.object(wifid, name)
+    self.addCleanup(p.stop)
+    return p.start()
+
+  def options(self) -> dict[int, bytes]:
+    p, i, opts = self.sent[-1], 20 + 248, {}
+    while p[i] != 255:
+      opts[p[i]] = p[i + 2:i + 2 + p[i + 1]]
+      i += 2 + p[i + 1]
+    return opts
+
+  def reply(self, kind: int, ip: str = "10.0.0.5", xid: bytes | None = None, lease: int = 3600):
+    options = {53: bytes([kind]),
+               54: bytes([10, 0, 0, 1]), 51: struct.pack("!I", lease), 1: b"\xff\xff\xff\0", 3: bytes([10, 0, 0, 1]), 6: bytes([10, 0, 0, 1])}
+    bootp = bytes([2, 1, 6, 0]) + (xid or self.dhcp.xid) + bytes(8) + socket.inet_aton(ip) + bytes(8) + self.dhcp.mac + bytes(202) + b"\x63\x82\x53\x63"
+    self.packet = bytes([0x45]) + bytes(19) + bytes(8) + bootp + b"\0" + b"".join(bytes([k, len(v)]) + v for k, v in options.items()) + b"\xff"
+    self.dhcp.receive()
+    self.dhcp.step()
+
+  def join(self, ip=""):
+    self.dhcp.start(ip)
+    self.dhcp.step()
+
+  def test_lease(self):
+    self.join()
+    assert self.options()[53] == bytes([wifid.DISCOVER])
+    self.reply(wifid.OFFER)
+    assert self.options()[53] == bytes([wifid.REQUEST]) and self.options()[50] == bytes([10, 0, 0, 5]) and 54 in self.options()
+    self.reply(wifid.ACK)
+    assert self.dhcp.bound == "10.0.0.5"
+    self.cmd.assert_any_call("ip", "addr", "replace", "10.0.0.5/24", "broadcast", "+", "dev", "wlan0", "noprefixroute")
+
+  def test_packet_is_valid(self):
+    self.join()
+    ip = self.sent[-1][:20]
+    assert sum(struct.unpack("!10H", ip)) % 0xffff == 0
+    assert struct.unpack("!H", ip[2:4])[0] == len(self.sent[-1])
+
+  def test_ignores_other_clients(self):
+    self.join()
+    self.reply(wifid.OFFER, xid=b"nope")
+    self.reply(wifid.ACK, xid=b"nope")
+    assert len(self.sent) == 1 and self.dhcp.bound == ""
+
+  def test_known_address_refused(self):
+    self.join("10.0.0.9")
+    assert self.options()[53] == bytes([wifid.REQUEST])
+    self.reply(wifid.NAK)
+    self.dhcp.step()
+    assert self.options()[53] == bytes([wifid.DISCOVER])
+
+  def test_known_address_unanswered(self):
+    self.join("10.0.0.5")
+    for _ in range(15):
+      self.now += 0.1
+      self.dhcp.step()
+    assert self.options()[53] == bytes([wifid.DISCOVER]) and len(self.sent) == 3
+    self.reply(wifid.ACK)  # it was only slow
+    assert self.dhcp.bound == "10.0.0.5"
+
+  def test_offers_then_refuses(self):
+    self.join()
+    answered, end = 0, self.now + 10
+    while self.now < end:
+      while answered < len(self.sent):
+        answered = len(self.sent)
+        self.reply(wifid.OFFER if self.options()[53] == bytes([wifid.DISCOVER]) else wifid.NAK)
+      self.now += 0.05
+      self.dhcp.step()
+    assert len(self.sent) < 40
+
+  def test_new_router_after_a_roam(self):
+    self.join("10.0.0.5")
+    self.reply(wifid.ACK)
+    self.cmd.reset_mock()
+    self.dhcp.start("10.0.0.5")
+    self.reply(wifid.ACK)
+    assert any("default" in c.args for c in self.cmd.call_args_list)
+    self.flush.assert_not_called()
+
+  def test_slow_server(self):
+    # takes 8 s for each packet, one at a time, like dnsmasq --dhcp-reply-delay=8
+    self.join()
+    queue, seen, busy = [], 0, self.now
+    end = self.now + 28  # the UI gives up at 30
+    while self.dhcp.bound == "":
+      assert self.now < end
+      for p in self.sent[seen:]:
+        busy = max(busy, self.now) + 8
+        queue.append((busy, p[20 + 248 + 2], self.dhcp.xid))
+      seen = len(self.sent)
+      if queue and queue[0][0] <= self.now:
+        _, kind, xid = queue.pop(0)
+        self.reply(wifid.OFFER if kind == wifid.DISCOVER else wifid.ACK, xid=xid)
+      self.now += 0.5
+      self.dhcp.step()
+
+  def test_lease_length(self):
+    for lease, expected in ((0, 10), (30, 30), (3600, 3600)):
+      self.join("10.0.0.5")
+      self.reply(wifid.ACK, lease=lease)
+      assert self.dhcp.expires == self.now + expected
+
+  def test_renews_then_expires(self):
+    self.join("10.0.0.5")
+    self.reply(wifid.ACK, lease=100)
+    self.now += 49
+    self.dhcp.step()
+    assert len(self.sent) == 1
+    self.now += 2
+    self.dhcp.step()
+    assert self.sent[-1][12:16] == self.sent[-1][40:44] == bytes([10, 0, 0, 5]) and len(self.sent) == 2
+    self.flush.assert_not_called()
+    self.now += 50
+    self.dhcp.step()
+    self.flush.assert_called_once_with("wlan0")
+    assert self.dhcp.bound == "" and self.options()[53] == bytes([wifid.DISCOVER])
