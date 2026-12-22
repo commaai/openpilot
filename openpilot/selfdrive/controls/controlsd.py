@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import os
 from numbers import Number
 
 from openpilot.cereal import log
@@ -27,6 +28,7 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 
 ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
+REPLAY = "REPLAY" in os.environ
 
 
 class Controls:
@@ -44,6 +46,8 @@ class Controls:
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
     self.steer_limited_by_safety = False
+    self.lat_active_since_mono_time = 0
+    self.last_car_output_mono_time = 0
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -114,6 +118,8 @@ class Controls:
     if not CC.longActive:
       self.LoC.reset()
 
+    self._update_steer_limited_by_safety(CC.latActive and CS.canValid and self.sm.valid['selfdriveState'])
+
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
@@ -176,14 +182,6 @@ class Controls:
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
 
-    if self.sm['selfdriveState'].active:
-      CO = self.sm['carOutput']
-      if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-        self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
-                                              STEER_ANGLE_SATURATION_THRESHOLD
-      else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
-
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency
 
@@ -223,6 +221,39 @@ class Controls:
     cc_send.valid = CS.canValid
     cc_send.carControl = CC
     self.pm.send('carControl', cc_send)
+
+    if CC.latActive and CS.canValid and self.sm.valid['selfdriveState'] and self.lat_active_since_mono_time == 0:
+      self.lat_active_since_mono_time = self.sm.logMonoTime['selfdriveState'] if REPLAY else cc_send.logMonoTime
+
+  def _update_steer_limited_by_safety(self, lat_active: bool) -> None:
+    self.steer_limited_by_safety = False
+    if not lat_active:
+      self.lat_active_since_mono_time = 0
+      return
+
+    co_mono_time = self.sm.logMonoTime['carOutput']
+    if not (self.sm.updated['carOutput'] and co_mono_time > self.last_car_output_mono_time and self.sm.all_checks(['carOutput'])):
+      return
+    self.last_car_output_mono_time = co_mono_time
+
+    CO = self.sm['carOutput']
+    if not (CO.latActive and CO._has('actuatorsInput') and CO._has('actuatorsOutput') and
+            0 < self.lat_active_since_mono_time <= CO.carControlMonoTime <= co_mono_time):
+      return
+
+    if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
+      req = CO.actuatorsInput.steeringAngleDeg
+      out = CO.actuatorsOutput.steeringAngleDeg
+      threshold = STEER_ANGLE_SATURATION_THRESHOLD
+    elif self.CP.steerControlType == car.CarParams.SteerControlType.torque:
+      req = CO.actuatorsInput.torque
+      out = CO.actuatorsOutput.torque
+      threshold = 1e-2
+    else:
+      return
+
+    if math.isfinite(req) and math.isfinite(out):
+      self.steer_limited_by_safety = abs(req - out) > threshold
 
   def run(self):
     rk = Ratekeeper(100, print_delay_threshold=None)
