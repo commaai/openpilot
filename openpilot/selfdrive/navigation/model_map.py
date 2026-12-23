@@ -28,6 +28,7 @@ BEHIND_M, AHEAD_M = 60., 1000.  # the route's line given to navinput
 ROADS_M = 700.  # roads are read this far around the car: the corners of the picture are 500 m away
 SECTION_M, TILE_STEP_M = 5000., 200.  # the tiles are loaded in sections of the route
 LOAD_AHEAD_M = 100e3  # this far ahead: well inside the 64 MB cache, and enough for a stretch without network
+RETURN_M = 5000.  # a map that was gone comes back only with this much more of the route loaded, so a weak network does not turn it on and off
 RETRY_SECONDS = 10
 
 # Protomaps kind_detail -> navinput's road classes, where the names differ. living_street is not drawn: the training map has almost none of them
@@ -82,6 +83,7 @@ class TileLoader:
   def __init__(self):
     self.renderer = None
     self.job: tuple = (None, set())  # (the route's tracker, the loaded sections)
+    self.in_use = False
 
   def start(self):
     threading.Thread(target=self._run, daemon=True).start()
@@ -98,9 +100,12 @@ class TileLoader:
   def renderer_at(self, s):
     """The renderer when the tiles around s meters along the route are loaded, else None."""
     tracker, done = self.job
-    if tracker is None or not {int(max(0., m) // SECTION_M) for m in (s - AHEAD_M, s, min(s + AHEAD_M, tracker.distance[-1]))} <= done:
+    if tracker is None:
       return None
-    return self.renderer
+    end = min(s + AHEAD_M + (0. if self.in_use else RETURN_M), tracker.distance[-1])
+    loaded = set(range(int(max(0., s - AHEAD_M) // SECTION_M), int(end // SECTION_M) + 1)) <= done
+    self.in_use = loaded and self.renderer is not None
+    return self.renderer if loaded else None
 
   def _next(self):
     tracker, done = self.job

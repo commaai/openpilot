@@ -55,6 +55,7 @@ class RemoteTiles:
         if response.status_code == 412:  # the If-Match above
           raise ArchiveChanged('Map archive changed (412)')
         if response.status_code != 206:
+          self.expires = 0  # ask for a new address next time
           raise OSError(f'Map tile range request failed ({response.status_code})')
         match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
         if match is None or tuple(map(int, match.groups()[:2])) != (offset, offset + length - 1):

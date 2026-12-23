@@ -111,11 +111,18 @@ class TestTileLoader(unittest.TestCase):
     self.assertIsNone(loader.renderer_at(12e3))
     renderer.archive.prefetch.side_effect = None
     self.assertTrue(loader.step())  # the car's section first
+    self.assertIsNone(loader.renderer_at(12e3))  # not before RETURN_M more is there
+    self.assertTrue(loader.step())
     self.assertIs(loader.renderer_at(12e3), renderer)
-    self.assertIsNone(loader.renderer_at(14.5e3))
-    loaded = renderer.archive.prefetch.call_args.args[0]
+    self.assertIs(loader.renderer_at(18.5e3), renderer)
+    self.assertIsNone(loader.renderer_at(19.5e3))
+    loader.job[1].add(4)
+    self.assertIsNone(loader.renderer_at(19.5e3))  # gone: one more section is too little to come back
+    loader.job[1].remove(4)
+    self.assertIs(loader.renderer_at(12e3), renderer)
+    loaded = renderer.archive.prefetch.call_args_list[-2].args[0]
     self.assertTrue({(ZOOM, x, y) for x, y in tiles_around((0, 12e3 * NORTH), ZOOM)} <= loaded)
-    steps = 1
+    steps = 2
     while loader.step():
       steps += 1
     self.assertEqual(steps, 21)  # 100 km ahead, not the whole route
