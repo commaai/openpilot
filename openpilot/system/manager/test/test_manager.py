@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import os
+import signal
 import unittest
+from unittest import mock
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
@@ -38,6 +40,34 @@ class TestManager(OpenpilotTestCase):
         assert params.get(k) == default_value
     assert params.get("OpenpilotEnabledToggle")
     assert params.get("RouteCount") == 0
+
+  def test_exit_signals_run_cleanup(self):
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+      with self.subTest(sig=sig):
+        prev_handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+
+        def send_signal(s: signal.Signals = sig) -> None:
+          assert callable(signal.getsignal(s))
+          os.kill(os.getpid(), s)
+
+        try:
+          with (
+            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.object(manager, "manager_init"),
+            mock.patch.object(manager, "manager_thread", side_effect=send_signal),
+            mock.patch.object(manager, "manager_cleanup") as cleanup,
+            mock.patch.object(manager.cloudlog, "exception") as log_exception,
+          ):
+            os.environ.pop("PREPAREONLY", None)
+            with self.assertRaises(SystemExit) as cm:
+              manager.main()
+        finally:
+          for s, h in prev_handlers.items():
+            signal.signal(s, h)
+
+        assert cm.exception.code == 1
+        cleanup.assert_called_once()
+        log_exception.assert_not_called()
 
 
 if __name__ == "__main__":
