@@ -10,7 +10,7 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.parallax.heads.v4 import weights
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.model_map import PERIOD, GearShifter, ModelMap, TileLoader
+from openpilot.selfdrive.navigation.model_map import PERIOD, ModelMap, TileLoader
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -103,7 +103,7 @@ def main():
         image, timestamp = mapsd.update(sm)
         server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
       if model_map is not None and pm is not None:
-        model_map.drive(time.monotonic(), sm['carState'].vEgo, sm['carState'].gearShifter == GearShifter.reverse)
+        model_map.look(sm)
         if model_map.tracker is not mapsd.tracker:
           model_map.set_route(sm['navRoute'], mapsd.tracker)
         if rk.frame % PERIOD == 0:

@@ -215,6 +215,7 @@ class ModelMap:
     self.tracker = None
     self.changes: list[tuple] = []
     self.limits = np.empty(0)
+    self.turn_failed = False
     self.driven: deque = deque(maxlen=100)  # (time, m driven forward since the start, the same less the m in reverse), 5 s
     self.progress = None  # (monotonic time of the last used fix, m along the route then)
     self.off_route = False
@@ -250,7 +251,7 @@ class ModelMap:
     times, *meters = np.array(self.driven).T
     return float(np.interp(t, times, meters[signed]))
 
-  def place(self, gps, received, now, speed):
+  def place(self, gps, received, now, speed, course_speed):
     """Meters along the route at now + LEAD_S, or None when the car is not on it."""
     fix_time = received - GPS_DELAY_S
     if self.progress is None or self.progress[0] != received:
@@ -261,7 +262,7 @@ class ModelMap:
                for d in (-navinput.CHORD_M, navinput.CHORD_M)]
       course = np.degrees(np.arctan2(along[1][0] - along[0][0], along[1][1] - along[0][1]))
       turned = abs((gps.bearingDeg - course + 180) % 360 - 180)
-      self.off_route = bool(np.hypot(*(point - spot)) > OFF_ROUTE_M or (gps.speed > COURSE_SPEED and turned > OFF_ROUTE_DEG))
+      self.off_route = bool(np.hypot(*(point - spot)) > OFF_ROUTE_M or (course_speed > COURSE_SPEED and turned > OFF_ROUTE_DEG))
       self.progress = received, s
     if self.off_route:
       return None
@@ -300,6 +301,19 @@ class ModelMap:
     first = np.cumsum(np.r_[0, np.concatenate([np.diff(roads[1]) for roads, _, _ in parts])])
     level = np.concatenate([roads[2] for roads, _, _ in parts])
     return points, first, level
+
+  def look(self, sm):
+    """On every pass of mapsd's loop: the distance driven, and the course after every fix, as in training. An error in it never stops mapsd."""
+    now, reverse, source = time.monotonic(), sm['carState'].gearShifter == GearShifter.reverse, latest_gps_source(sm)
+    self.drive(now, sm['carState'].vEgo, reverse)
+    if source is None:
+      return
+    try:
+      self.turn(sm[source], reverse, now)
+    except Exception:
+      if not self.turn_failed:
+        cloudlog.exception("mapsd: the course of the map failed")
+      self.turn_failed = True
 
   def turn(self, gps, reverse, now):
     """Keeps the course up to date. A parked car does not turn: its last course is there again at the next start."""
@@ -351,7 +365,8 @@ class ModelMap:
       return msg, 'no GPS fix'
     gps = sm[source]
     spot, course = (gps.longitude, gps.latitude), self.course
-    s = self.place(gps, sm.recv_time[source], now, sm['carState'].vEgo) if self.tracker is not None else None
+    speed = sm['carState'].vEgo
+    s = self.place(gps, sm.recv_time[source], now, speed, abs(speed)) if self.tracker is not None else None  # the car's speed, as in training
     if s is None or renderer is None:
       renderer = loader.renderer_around(spot, course, gps.speed)
     if renderer is None:
@@ -422,9 +437,6 @@ class ModelMap:
     """The navModelInput message; not valid when the head must run without a map, then with only a picture for the screen, if there can be one.
     An error in it never stops mapsd."""
     try:
-      source = latest_gps_source(sm)
-      if source is not None:
-        self.turn(sm[source], sm['carState'].gearShifter == GearShifter.reverse, time.monotonic())
       if self.trained == 2:
         msg, reason = self.make_own_place(sm, renderer, loader)
         self.log(reason)
@@ -474,7 +486,7 @@ class ModelMap:
     elif not sm.alive['carState']:
       reason = 'no car speed'
     else:
-      s = self.place(sm[source], sm.recv_time[source], now, sm['carState'].vEgo)
+      s = self.place(sm[source], sm.recv_time[source], now, sm['carState'].vEgo, sm[source].speed)
       made = self.view(s, renderer.archive, renderer.zoom) if s is not None else None
       reason = 'off the route' if s is None else 'no roads, or past the end of the route' if made is None else ''
     if made is not None:

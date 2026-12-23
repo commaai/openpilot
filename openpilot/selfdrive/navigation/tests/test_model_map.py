@@ -102,6 +102,7 @@ class TestModelMap(unittest.TestCase):
       for i in range(20):
         self.map.drive(time.monotonic() - 1 + i / 20, self.gps.speed)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+      self.map.turn(self.gps, False, time.monotonic())
       msg = self.map.update(self.sm, self.renderer, loader)
       self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
       return np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX)
@@ -136,6 +137,7 @@ class TestModelMap(unittest.TestCase):
     def update(loader=loader, **change):
       vars(self.gps).update(change)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+      self.map.turn(self.gps, False, time.monotonic())
       msg = self.map.update(self.sm, self.renderer, loader)
       made = msg.navModelInput
       return msg.valid, made.roadsOnly, np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
@@ -173,7 +175,7 @@ class TestModelMap(unittest.TestCase):
 
     def update(renderer=self.renderer, **change):
       vars(self.gps).update(change)
-      self.map.drive(time.monotonic(), self.car.vEgo)
+      self.map.look(self.sm)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
       with patch.object(mapinput, 'nav_input', wraps=mapinput.nav_input) as draw:
         msg = self.map.update(self.sm, renderer, loader)
