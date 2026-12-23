@@ -627,7 +627,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # the model asks the driver for something it can't do itself (model_requests.py)
   EventName.modelRequestLeftBlinker: {
     ET.WARNING: Alert(
-      "Blinker Requested",
+      "Turn On Blinker",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
@@ -635,7 +635,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventName.modelRequestRightBlinker: {
     ET.WARNING: Alert(
-      "Blinker Requested",
+      "Turn On Blinker",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
