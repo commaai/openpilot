@@ -1,12 +1,14 @@
 {
-  "name": "V4.2.12",
-  "id": "87cc950f9617",
+  "name": "V4.2.13",
+  "id": "67ed24b8aad8",
   "date": "2026-12-22",
-  "summary": "Same drives, cleaner labels; blinker and reverse predictions back in",
+  "summary": "New training run, also reads the map when Navigation Alpha is on",
   "sections": [
     {
       "title": "watch for",
       "items": [
+        "May change lanes or turn by itself",
+        "Takes the exit from a wrong lane",
         "Highway lane wander",
         "Still does not stop for walkers"
       ]

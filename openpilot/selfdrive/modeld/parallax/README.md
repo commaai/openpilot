@@ -94,6 +94,9 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.2.10: V4.2.9's recipe on data rebuilt by the one builder (every drive so far: his manual driving, car-assist driving left out, and all his takeovers), long-standstill rule in the personal stage only, fleet base rows at vision age 1 with a fixed US share of 0.5.
 - V4.2.11: V4.2.10's recipe on the rebuilt data with the newest drives and takeovers added.
 - V4.2.12: V4.2.11's recipe and drives on data made again by the builder (heading labels from the localizer's turn rate, takeover label fixes, Big's features with a warm start); the request examples (reverse, engaged blinkers) are on in both stages at loss weight 0.1.
+- V4.2.13: V4.2.12's recipe and data with the map as an input: a picture of the roads, the route and the next road change up to 400 m ahead, and the
+  distance, kind and angle of the next two road changes and the speed limits (navinput.py, made by navigation/mapsd). No map (Navigation Alpha
+  off, no route, no fix, off the route) = these weights without that input.
 
 ## Quick start
 
