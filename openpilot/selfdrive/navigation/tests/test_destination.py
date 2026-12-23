@@ -112,6 +112,11 @@ class TestPlaceSearch(unittest.TestCase):
       places.set_text('coffee', (4, 5))
       self.wait(lambda: not places.searching)
       lookup.assert_called_with('coffee', (4, 5), params)
+      places.set_text('', None)
+      places.set_text('coffee', (6, 7))  # the same text at another place
+      self.assertTrue(places.searching)
+      self.wait(lambda: not places.searching)
+      lookup.assert_called_with('coffee', (6, 7), params)
 
   def test_late_answer(self):
     """An answer that comes after the text changed is not shown."""
@@ -162,11 +167,14 @@ class TestDestination(unittest.TestCase):
     stored = {'name': 'a', 'address': 'street', 'latitude': 1., 'longitude': 0.}  # the distance is only true for the search
     self.wait('NavDestination', stored)
     self.wait('NavDefaultDestination', stored)
-    self.assertEqual([recent['name'] for recent in get_recents(self.params)], ['a', 'last destination'])
+    set_destination(self.params, place('b', 2.))  # another pick replaces both
+    self.wait('NavDestination', {'name': 'b', 'address': 'street', 'latitude': 2., 'longitude': 0.})
+    self.wait('NavDefaultDestination', {'name': 'b', 'address': 'street', 'latitude': 2., 'longitude': 0.})
+    self.assertEqual([recent['name'] for recent in get_recents(self.params)], ['b', 'a', 'last destination'])
     stop_navigation(self.params)
     self.assertIsNone(self.params.get('NavDestination'))
     self.assertIsNone(self.params.get('NavDefaultDestination'))
-    self.assertEqual(len(get_recents(self.params)), 2)
+    self.assertEqual(len(get_recents(self.params)), 3)
 
   def test_recents(self):
     for i in [*range(MAX_RECENTS + 3), 5]:

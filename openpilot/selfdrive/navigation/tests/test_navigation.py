@@ -479,6 +479,40 @@ class TestRouteEngine(unittest.TestCase):
         self.assertEqual(self.values.get('NavDestination'), left)
         self.assertEqual(self.values.get('NavDefaultDestination'), default if left else None)
 
+  def test_trip_over_stops(self):
+    """A trip comes back after a stop with the car off, until the car arrives. Then it does not."""
+    trip = {'name': 'a', 'latitude': 0, 'longitude': 0.01}
+    self.response.json.return_value['routes'][0]['legs'][0]['steps'] = [
+      {'distance': 1110, 'duration': 100, 'bannerInstructions': [], 'geometry': {'coordinates': [[0, 0], [0.01, 0]]}},
+      {'distance': 0, 'duration': 0, 'bannerInstructions': [], 'geometry': {'coordinates': [[0.01, 0], [0.01, 0]]}},
+    ]
+    self.values.clear()
+    self.values['NavDefaultDestination'] = trip
+    self.engine.params.put.side_effect = lambda key, value, block: self.values.__setitem__(key, value)
+
+    def drive(*longitudes):
+      self.values.pop('NavDestination', None)  # as with the car off
+      set_default_destination(self.engine.params)
+      self.engine.clear_route()
+      self.engine.last_position = (longitudes[0], 0)
+      self.engine.recompute_hold = 0
+      self.engine.drop_reached_default()
+      for longitude in longitudes:
+        self.engine.last_position = (longitude, 0)
+        self.engine.recompute_route(gps_ok=True)
+        self.engine.send_instruction()
+
+    with patch('requests.get', return_value=self.response):
+      drive(0, 0.004)
+      drive(0.004, 0.008)  # a stop for food on the way
+      self.assertEqual(self.values, {'NavDefaultDestination': trip, 'NavDestination': trip})
+      drive(0.008, 0.0095)  # 56 m before the end: arrived, the route shows until the car is off
+      self.assertEqual(self.values, {'NavDestination': trip})
+      self.assertIsNotNone(self.engine.route)
+      drive(0.03, 0.04)  # the next drive, also when the first GPS place is far away
+      self.assertEqual(self.values, {})
+      self.assertIsNone(self.engine.route)
+
   def test_default_destination(self):
     values = {'NavDefaultDestination': {'latitude': 1, 'longitude': 2}}
     params = MagicMock()
