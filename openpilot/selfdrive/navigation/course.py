@@ -10,24 +10,24 @@ from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.utils import atomic_write
-from openpilot.selfdrive.modeld.parallax import navinput
+from openpilot.selfdrive.modeld.parallax import mapinput
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.route import local_meters
 
 GearShifter = car.CarState.GearShifter
 
-GPS_ACCURACY_M = 20.
+GPS_ACCURACY_M = mapinput.COURSE_ACCURACY_M
 GEAR_S = 1.  # just after a gear change the car can still roll the other way, and the GPS speed is late
-STANDS = .1  # m/s of the wheels
 MAX_GAP_S = 2.  # between two updates
 PARKED_M = 50.  # the course at the end of a drive is the course at the start of the next one, when the place is the same
 
 
 class CarCourse:
   def __init__(self, save=False):
-    self.degrees: float | None = None  # navinput.hold_course, None = it did not drive yet
+    self.degrees: float | None = None  # mapinput.hold_course, None = it did not drive yet
     self.gear = False, -np.inf  # (reverse, since when)
     self.last = -np.inf  # the last update
+    self.turned = 0.  # degrees to the right since the start
     self.save = save  # one process keeps the file
     self.parked = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'parked.json'
     self.parked_course = None  # the one in the file
@@ -50,18 +50,20 @@ class CarCourse:
     elapsed, self.last = now - self.last, now
     if reverse != self.gear[0]:
       self.gear = reverse, now
-    good = gps is not None and gps.horizontalAccuracy <= GPS_ACCURACY_M  # the first fixes of a car that stands can have a speed
-    if good and gps.speed > navinput.COURSE_SPEED and now - self.gear[1] > GEAR_S:
-      self.degrees = navinput.hold_course(self.degrees, gps.bearingDeg, gps.speed, reverse)
-    elif self.degrees is not None and speed > STANDS and elapsed < MAX_GAP_S:
-      self.degrees = float(self.degrees + yaw * elapsed) % 360
-    if not good or speed > STANDS:
+    drives = speed > mapinput.STANDS
+    turned = float(yaw * elapsed) if drives and elapsed < MAX_GAP_S else 0.
+    self.turned += turned
+    bearing, gps_speed, accuracy = (gps.bearingDeg, gps.speed, gps.horizontalAccuracy) if gps is not None else (0., 0., np.inf)
+    if now - self.gear[1] <= GEAR_S:
+      gps_speed = 0.
+    self.degrees = mapinput.hold_course(self.degrees, bearing, gps_speed, reverse, accuracy, turned)
+    if accuracy > GPS_ACCURACY_M or drives:
       return
     if self.degrees is None:
       if self.parked.exists():
         longitude, latitude, course = json.loads(self.parked.read_text())
         if np.hypot(*local_meters((longitude, latitude), (gps.longitude, gps.latitude))) < PARKED_M:
-          self.degrees = self.parked_course = course
+          self.parked_course, self.degrees = course, (course + self.turned) % 360  # it can creep before the first good fix
     elif self.save and self.degrees != self.parked_course:
       self.parked_course = self.degrees
       self.parked.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

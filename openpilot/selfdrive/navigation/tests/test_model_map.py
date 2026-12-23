@@ -307,6 +307,10 @@ class TestModelMap(unittest.TestCase):
     self.assertIsNone(self.map.course.degrees)
     self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 30., delta=1.)
     self.assertAlmostEqual(drive(3, 1., -20., horizontalAccuracy=90.), 330., delta=1.)  # no good fix: in a garage
+    drive(1, 0., 0., horizontalAccuracy=2.)
+    self.map = ModelMap({})
+    self.assertIsNone(drive(3, 1., -20., horizontalAccuracy=90.))
+    self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 270., delta=2.)  # it turned before the first good fix
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.

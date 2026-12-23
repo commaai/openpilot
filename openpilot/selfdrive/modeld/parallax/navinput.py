@@ -264,18 +264,9 @@ def read(p, ask, feature):
 
 
 # ---------------------------------------------------------------- the map without a route: no destination, or the car is off the route
-COURSE_SPEED = 1.5   # m/s: at and below it a GPS course means nothing
-
-
-def hold_course(course, bearing, speed, reverse=False):
-  """degrees from north: where the front of the car points after a GPS fix with this bearing and speed. The car stands or creeps: the course before this
-  fix, None = it did not drive yet"""
-  return (bearing+180.*bool(reverse)) % 360 if speed > COURSE_SPEED else course
-
-
 def roads_only(fix, course, moved, roads):
   """fix     (east, north) of the car's own GPS fix, NOT snapped to a road
-  course  hold_course after that fix
+  course  where the front of the car points, degrees from north (mapinput.hold_course)
   moved   m the car drove since the moment the fix measures, below 0 in reverse: the place is carried straight along the course
   roads   as nav_input
   (picture, numbers): only the roads, no route, no road change, no speed limit. None = no map: the course is not known, or no road is in the picture"""

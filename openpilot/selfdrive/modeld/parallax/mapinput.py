@@ -23,6 +23,8 @@ M_PER_PX = AHEAD_M/(PX*CAR_AT)
 ROAD_M = 7.                       # the drawn width of every road
 SUB = 2                           # the picture is drawn at this many times its size, then averaged down
 COURSE_SPEED = 1.5                # m/s: at and below it a GPS course means nothing
+COURSE_ACCURACY_M = 20.            # a worse fix gives no course: the first ones of a car that stands can have a speed
+STANDS = .1                       # m/s of the wheels: the yaw rate of a car that stands is noise
 MARK_TURN, MARK_SPLIT = (40., 60.), (40., 200.)   # m before and after a road change that are marked: a turn; an exit, a keep, a ramp, a merge
 PASSED_M = 20.                    # a road change stays the next one until the car is this far behind its first point
 # brightness of a road by its class: Valhalla's names, then the names of Mapbox streets tiles. A class that is not here is not drawn
@@ -108,10 +110,13 @@ def to_car(xy, here, up):
 
 
 # ---------------------------------------------------------------- the car's own direction
-def hold_course(course, bearing, speed, reverse=False):
-  """degrees from north: where the front of the car points after a GPS fix with this bearing and speed. The car stands or creeps: the course before this
-  fix, None = it did not drive yet. Not called for a fix in the first second after the gear went to or from reverse: the car still rolls the other way"""
-  return (bearing+180.*bool(reverse)) % 360 if speed > COURSE_SPEED else course
+def hold_course(course, bearing, speed, reverse=False, accuracy=0., turned=0.):
+  """degrees from north: where the front of the car points after a GPS fix with this bearing, speed and accuracy (m). The car stands or creeps, or the fix is
+  not good: the course before turns with the car; turned = degrees to the right by its yaw rate since that course, only while its wheels turn. None = it did
+  not drive yet. In the first second after the gear went to or from reverse the car still rolls the other way: call it with speed 0"""
+  if speed > COURSE_SPEED and accuracy <= COURSE_ACCURACY_M:
+    return (bearing+180.*bool(reverse)) % 360
+  return None if course is None else (course+turned) % 360
 
 
 # ---------------------------------------------------------------- the picture

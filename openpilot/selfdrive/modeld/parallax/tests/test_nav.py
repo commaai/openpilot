@@ -123,10 +123,12 @@ class TestRoadsOnly(unittest.TestCase):
     self.assertIsNone(navinput.roads_only((0., 0.), 0., 0., (np.empty((0, 2)), np.array([0]), np.empty(0, np.uint8))))
 
   def test_course(self):
-    self.assertIsNone(navinput.hold_course(None, 200., 0.))
-    self.assertEqual(navinput.hold_course(None, 200., 2.), 200.)
-    self.assertEqual(navinput.hold_course(40., 200., 1.5), 40.)
-    self.assertEqual(navinput.hold_course(40., 200., 2., reverse=True), 20.)
+    self.assertIsNone(mapinput.hold_course(None, 200., 0., turned=5.))
+    self.assertEqual(mapinput.hold_course(None, 200., 2.), 200.)
+    self.assertEqual(mapinput.hold_course(40., 200., 1.5), 40.)
+    self.assertEqual(mapinput.hold_course(40., 200., 2., reverse=True), 20.)
+    self.assertEqual(mapinput.hold_course(350., 200., 1.5, turned=30.), 20.)
+    self.assertEqual(mapinput.hold_course(40., 200., 9., accuracy=21., turned=-50.), 350.)
 
 
 class TestNavReader(unittest.TestCase):
