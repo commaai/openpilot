@@ -219,6 +219,7 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
+NOT_FINITE_RETRIES = 1  # the frame is run again on the big model, about one frame late, before the fallback to the small model
 NAV_SWITCH_PERIOD_S = .2  # the param NavigationEnabled is read this often
 NAV_STALE_S = .5  # a map input for a time farther away than this is not used
 SIDE_LOG_TIME = [-1e9]
@@ -626,15 +627,21 @@ class ModelState:
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
-    self.copy_inputs()
-    self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-    self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
-      raise RuntimeError(f"chestnut failed with {err}")
-    if after_enqueue is not None:
-      after_enqueue()
-    model_output = self.copy_outputs().numpy()[0]
-    if self.chestnut and not np.all(np.isfinite(model_output[:STOCK])):
+    for attempt in range(NOT_FINITE_RETRIES + 1):
+      self.copy_inputs()
+      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+      self.run_model(output_buffers=self.outputs, **self.input_queues)
+      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
+        raise RuntimeError(f"chestnut failed with {err}")
+      if after_enqueue is not None and attempt == 0:
+        after_enqueue()
+      model_output = self.copy_outputs().numpy()[0]
+      if not self.chestnut or np.all(np.isfinite(model_output[:STOCK])):
+        break
+      # the queues are swapped only after a good run, so the next attempt starts from the same state
+      bad = [name for name, part in self.output_slices.items() if not np.all(np.isfinite(model_output[part]))]
+      cloudlog.error(f"big model output not finite, attempt {attempt + 1}: {bad}")
+    else:
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]

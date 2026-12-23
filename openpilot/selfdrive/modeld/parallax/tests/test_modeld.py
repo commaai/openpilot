@@ -1,7 +1,9 @@
 """Real modeld parsing and action publication, in memory only."""
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld import modeld
@@ -95,6 +97,48 @@ def test_bad_graph_falls_back(monkeypatch, tmp_path):
   monkeypatch.setenv('PARALLAX_V3_MODEL', str(path))
   monkeypatch.setattr(modeld.cloudlog, 'exception', lambda *_: None)
   assert modeld.replay_graph(True) is None
+
+
+def big_model(monkeypatch, bad_runs):
+  """A ModelState whose graph adds 1 to its queue on each run and gives a non-finite plan on its first bad_runs runs"""
+  state, runs = modeld.ModelState.__new__(modeld.ModelState), []
+  state.chestnut, state.vision_input_names, state.frame_copy_size = True, (), 0
+  state.npy = {'desire': np.zeros(8), 'traffic_convention': np.zeros((1, 2)), 'action_t': np.zeros((1, 2))}
+  state.prev_desire = np.zeros(8)
+  state.output_slices, state.state_pairs = {'plan': slice(0, 2), 'lead': slice(2, 4)}, {'state_q': 'next_state_q'}
+  state.input_queues, state.outputs = {'state_q': np.zeros(1)}, {'next_state_q': np.zeros(1), 'outputs': SimpleNamespace(device='chestnut')}
+  state.warp_inputs, state.copy_inputs, state.run_warp = {}, lambda: None, lambda: None
+
+  def run_model(output_buffers, state_q, new_img):
+    runs.append(float(state_q[0]))
+    output_buffers['next_state_q'][0] = state_q[0] + 1
+  state.run_model = run_model
+  state.copy_outputs = lambda: SimpleNamespace(numpy=lambda: np.array([[np.nan if len(runs) <= bad_runs else 0., 0., 0., 0.]]))
+  state._decode_output = lambda output: output
+  device = MagicMock()
+  device.__getitem__.return_value.error_state.host.view.return_value = [0]
+  monkeypatch.setattr(modeld, 'Device', device)
+  errors, after = [], MagicMock()
+  monkeypatch.setattr(modeld.cloudlog, 'error', errors.append)
+  inputs = {'desire_pulse': np.zeros(8), 'traffic_convention': np.zeros((1, 2)), 'action_t': np.zeros((1, 2))}
+  return state, runs, errors, after, lambda: state.run({}, {}, inputs, after)
+
+
+def test_not_finite_output_runs_again_from_the_same_queues(monkeypatch):
+  state, runs, errors, after, run = big_model(monkeypatch, 1)
+  assert np.isfinite(run()).all()
+  assert runs == [0., 0.] and state.input_queues['state_q'][0] == 1.
+  assert errors == ["big model output not finite, attempt 1: ['plan']"]
+  after.assert_called_once()
+  run()
+  assert runs == [0., 0., 1.] and len(errors) == 1
+
+
+def test_not_finite_twice_falls_back(monkeypatch):
+  state, runs, errors, _, run = big_model(monkeypatch, 2)
+  with pytest.raises(RuntimeError, match='not finite'):
+    run()
+  assert runs == [0., 0.] and len(errors) == 2 and state.input_queues['state_q'][0] == 0.
 
 
 def test_blind_spot_reaches_the_context():
