@@ -17,12 +17,13 @@ from openpilot.common.realtime import DT_CTRL
 EventName = log.OnroadEvent.EventName
 GearShifter = car.CarState.GearShifter
 
-REQUEST_HORIZON = 2.0  # s, a request uses the highest probability at the horizons up to this far ahead
-ON_PROB = 0.75  # a request turns on after its probability stays above this for ON_TIME
-ON_TIME = 0.5  # s
-OFF_PROB = 0.375  # a request clears after its probability stays below this for OFF_TIME
-OFF_TIME = 1.0  # s
+ON_TIME = 0.5  # s, a request turns on after its probability stays above its on_prob for this long
+OFF_TIME = 1.0  # s, a request clears after its probability stays below half its on_prob for this long
 MAX_TIME = 8.0  # s, a request clears after this even if the probability stays high
+BLINKER_HORIZON = 4.0  # s, the blinker requests look this far ahead
+BLINKER_ON_PROB = 0.15  # low, the model is rarely sure of a blinker. A higher value gives fewer requests
+REVERSE_HORIZON = 2.0  # s
+REVERSE_ON_PROB = 0.75
 RECENT_BLINKER_TIME = 10.0  # s, no blinker request starts this soon after either blinker was on
 
 
@@ -32,6 +33,8 @@ class Request:
   event: int
   done: Callable[[car.CarState], bool]  # the driver did what the model asks
   blinker: bool  # a blinker request: quiet while a blinker is on or was on recently
+  horizon: float  # s, the request uses the highest probability at the horizons up to this far ahead
+  on_prob: float
 
 
 def any_blinker(CS: car.CarState) -> bool:
@@ -39,25 +42,26 @@ def any_blinker(CS: car.CarState) -> bool:
 
 
 REQUESTS = (
-  Request('leftBlinkerProbs', EventName.modelRequestLeftBlinker, any_blinker, True),
-  Request('rightBlinkerProbs', EventName.modelRequestRightBlinker, any_blinker, True),
-  Request('reverseProbs', EventName.modelRequestReverse, lambda CS: CS.gearShifter == GearShifter.reverse, False),
+  Request('leftBlinkerProbs', EventName.modelRequestLeftBlinker, any_blinker, True, BLINKER_HORIZON, BLINKER_ON_PROB),
+  Request('rightBlinkerProbs', EventName.modelRequestRightBlinker, any_blinker, True, BLINKER_HORIZON, BLINKER_ON_PROB),
+  Request('reverseProbs', EventName.modelRequestReverse, lambda CS: CS.gearShifter == GearShifter.reverse, False, REVERSE_HORIZON, REVERSE_ON_PROB),
 )
 
 
-def request_score(t, probs) -> float:
-  """Highest probability at the horizons up to REQUEST_HORIZON. 0 when the lists are empty or do not match."""
+def request_score(t, probs, max_horizon: float) -> float:
+  """Highest probability at the horizons up to max_horizon. 0 when the lists are empty or do not match."""
   if len(t) == 0 or len(t) != len(probs):
     return 0.
   score = 0.
   for horizon, prob in zip(t, probs, strict=True):
-    if horizon <= REQUEST_HORIZON and math.isfinite(prob):
+    if horizon <= max_horizon and math.isfinite(prob):
       score = max(score, prob)
   return score
 
 
 class RequestState:
-  def __init__(self):
+  def __init__(self, on_prob: float):
+    self.on_prob = on_prob
     self.active = False
     self.armed = True
     self.high_time = 0.
@@ -65,8 +69,8 @@ class RequestState:
     self.active_time = 0.
 
   def update(self, score: float, done: bool, can_start: bool = True) -> bool:
-    self.high_time = self.high_time + DT_CTRL if score > ON_PROB else 0.
-    self.low_time = self.low_time + DT_CTRL if score < OFF_PROB else 0.
+    self.high_time = self.high_time + DT_CTRL if score > self.on_prob else 0.
+    self.low_time = self.low_time + DT_CTRL if score < self.on_prob / 2 else 0.
     if self.low_time >= OFF_TIME:
       self.armed = True
 
@@ -85,7 +89,7 @@ class RequestState:
 class ModelRequests:
   """Call update() every selfdrived cycle (DT_CTRL). It returns the events of the requests that are on."""
   def __init__(self):
-    self.states = [RequestState() for _ in REQUESTS]
+    self.states = [RequestState(request.on_prob) for request in REQUESTS]
     self.scores = [0.] * len(REQUESTS)
     self.blinker_off_time = float('inf')  # s since either blinker was last on
 
@@ -93,7 +97,7 @@ class ModelRequests:
     """enabled: the driver's setting (param ParallaxModelRequests). Off still follows the requests, it only shows nothing."""
     if updated:
       t = list(requests.t)
-      self.scores = [request_score(t, list(getattr(requests, request.field))) for request in REQUESTS]
+      self.scores = [request_score(t, list(getattr(requests, request.field)), request.horizon) for request in REQUESTS]
     self.blinker_off_time = 0. if any_blinker(CS) else self.blinker_off_time + DT_CTRL
     blinker_quiet = self.blinker_off_time < RECENT_BLINKER_TIME
 

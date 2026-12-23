@@ -2,8 +2,8 @@ from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
-from openpilot.selfdrive.selfdrived.model_requests import (ModelRequests, REQUESTS, MAX_TIME, OFF_PROB, OFF_TIME, ON_PROB, ON_TIME,
-                                                           RECENT_BLINKER_TIME, REQUEST_HORIZON, request_score)
+from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, MAX_TIME, OFF_TIME, ON_TIME, RECENT_BLINKER_TIME,
+                                                           REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
 
 EventName = log.OnroadEvent.EventName
 GearShifter = car.CarState.GearShifter
@@ -13,11 +13,11 @@ RIGHT = EventName.modelRequestRightBlinker
 
 
 def requests_msg(left=0., right=0., far=0.):
-  """Left and right probabilities up to REQUEST_HORIZON, far at the later horizons."""
+  """Left and right probabilities up to BLINKER_HORIZON, far at the later horizons."""
   msg = log.ModelDataV2.new_message().modelRequests
   msg.t = HORIZONS
-  msg.leftBlinkerProbs = [left if t <= REQUEST_HORIZON else far for t in HORIZONS]
-  msg.rightBlinkerProbs = [right if t <= REQUEST_HORIZON else far for t in HORIZONS]
+  msg.leftBlinkerProbs = [left if t <= BLINKER_HORIZON else far for t in HORIZONS]
+  msg.rightBlinkerProbs = [right if t <= BLINKER_HORIZON else far for t in HORIZONS]
   return msg
 
 
@@ -45,10 +45,11 @@ def test_alerts_defined():
 
 
 def test_score():
-  assert request_score([], []) == 0.
-  assert request_score([0., 2.], [0.9]) == 0.
-  assert request_score(HORIZONS, [0.1, 0.7, 0.9, 0.9, 0.9, 0.9]) == 0.7
-  assert request_score([0., 2.], [float('nan'), 0.4]) == 0.4
+  assert request_score([], [], 4.) == 0.
+  assert request_score([0., 2.], [0.9], 4.) == 0.
+  assert request_score(HORIZONS, [0.1, 0.7, 0.9, 0.9, 0.9, 0.9], 2.) == 0.7
+  assert request_score(HORIZONS, [0.1, 0.7, 0.8, 0.9, 0.9, 0.9], 4.) == 0.8
+  assert request_score([0., 2.], [float('nan'), 0.4], 4.) == 0.4
 
 
 def test_no_field():
@@ -74,9 +75,9 @@ def test_hysteresis():
   mr = ModelRequests()
   run(mr, requests_msg(left=0.9), 1.)
   # between the thresholds it stays on
-  assert all(LEFT in e for e in run(mr, requests_msg(left=(ON_PROB + OFF_PROB) / 2), 3.))
-  # below OFF_PROB it clears after OFF_TIME
-  cycles = run(mr, requests_msg(left=0.1), 2.)
+  assert all(LEFT in e for e in run(mr, requests_msg(left=0.75 * BLINKER_ON_PROB), 3.))
+  # below half of BLINKER_ON_PROB it clears after OFF_TIME
+  cycles = run(mr, requests_msg(left=0.4 * BLINKER_ON_PROB), 2.)
   cleared = next(i for i, e in enumerate(cycles) if LEFT not in e)
   assert abs(cleared * DT_CTRL - OFF_TIME) < 2 * DT_CTRL
   # and comes back when the probability rises again
@@ -133,3 +134,26 @@ def test_reverse():
   assert first_cycle(run(mr, msg, 1.), EventName.modelRequestReverse) is not None
   CS = car.CarState.new_message(gearShifter=GearShifter.reverse)
   assert all(EventName.modelRequestReverse not in e for e in run(mr, msg, 1., CS))
+
+
+def test_blinker_threshold():
+  # a blinker request needs only BLINKER_ON_PROB, at any horizon up to BLINKER_HORIZON
+  msg = log.ModelDataV2.new_message().modelRequests
+  msg.t = HORIZONS
+  msg.leftBlinkerProbs = [BLINKER_ON_PROB + 0.02 if t == BLINKER_HORIZON else 0. for t in HORIZONS]
+  msg.rightBlinkerProbs = [BLINKER_ON_PROB - 0.02] * len(HORIZONS)
+  cycles = run(ModelRequests(), msg, 1.)
+  assert abs(first_cycle(cycles, LEFT) * DT_CTRL - ON_TIME) < 2 * DT_CTRL
+  assert first_cycle(cycles, RIGHT) is None
+
+
+def test_reverse_threshold():
+  # the reverse request has its own horizon and threshold
+  def cycles(prob, start=0.):
+    msg = log.ModelDataV2.new_message().modelRequests
+    msg.t = HORIZONS
+    msg.reverseProbs = [prob if t >= start else 0. for t in HORIZONS]
+    return run(ModelRequests(), msg, 1.)
+  assert first_cycle(cycles(REVERSE_ON_PROB + 0.02), EventName.modelRequestReverse) is not None
+  assert first_cycle(cycles(REVERSE_ON_PROB - 0.02), EventName.modelRequestReverse) is None
+  assert first_cycle(cycles(0.99, REVERSE_HORIZON + 1.), EventName.modelRequestReverse) is None
