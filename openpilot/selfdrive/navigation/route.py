@@ -40,6 +40,16 @@ def along_path(path: np.ndarray, point) -> tuple[float, float]:
   return float(cumulative_distance(path)[segment] + np.linalg.norm(local_meters(point, path[segment]))), lateral
 
 
+def goes_along(path: np.ndarray, point, course: float, distance: float, angle: float) -> bool:
+  """True when a stretch of the path within so many meters of the point runs within so many degrees of the course."""
+  local = local_meters(path, point)
+  steps = np.diff(local, axis=0)
+  directions = np.degrees(np.arctan2(steps[:, 0], steps[:, 1]))
+  same_way = np.abs((directions - course + 180) % 360 - 180) < angle
+  same_way &= steps.any(axis=1)  # a point has no direction
+  return bool(same_way.any() and nearest_segment(local[:-1][same_way], local[1:][same_way], np.zeros(2))[2] <= distance)
+
+
 class RouteTracker:
   """Progress of the ego along a route, in meters, and the map pose at that progress."""
 

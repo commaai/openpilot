@@ -1,20 +1,16 @@
 """The map input of the Parallax head, from the route navd sends, the basemap tiles and the GPS (modeld/parallax/navinput.py draws and encodes it)."""
-import json
 import threading
 import time
 import zlib
 from collections import deque
 from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 
-from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
-from openpilot.common.hardware import PC
-from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.parallax import mapinput, navinput
+from openpilot.selfdrive.navigation.course import GPS_ACCURACY_M, CarCourse, GearShifter
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import EARTH_CIRCUMFERENCE, MapRenderer, mercator
@@ -22,12 +18,9 @@ from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, local_meters
 from openpilot.selfdrive.navigation.tiles import ArchiveChanged, RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_roads
 
-GearShifter = car.CarState.GearShifter
-
 PERIOD = 4  # mapsd updates (20 Hz) from one map input to the next
 LEAD_S = .1  # the car's place is for this long after now: about the middle of the time modeld reads this input
 GPS_DELAY_S = .22  # a fix is published this long after the moment it measures, as in training
-GPS_ACCURACY_M = 20.
 MAX_FIX_AGE_S = 2.
 OFF_ROUTE_M, OFF_ROUTE_DEG = 15., 60.  # farther from the route's line, or driving another way = not on the route, as in training
 COURSE_SPEED = 3.  # m/s, the GPS course means nothing below it
@@ -35,8 +28,6 @@ SCREEN_AHEAD_M = 2000.  # off the route: this much of the route is drawn on the 
 BEHIND_M, AHEAD_M = 60., 1000.  # the route's line given to navinput
 ROADS_M = 700.  # roads are read this far around the car: the corners of the picture are 500 m away
 JOINED_M = 30.  # the car joined a route when it was on its line this far from the line's start; off the line after that = it left the route
-GEAR_S = 1.  # just after a gear change the car can still roll the other way, and the GPS speed is late
-PARKED_M = 50.  # the course at the end of a drive is the course at the start of the next one, when the place is the same
 MAX_TILES = 1000  # well inside the 64 MB cache
 AROUND_M, AROUND_S = 1500., 300.  # without a route the tiles are loaded this far around the car, and for this long straight ahead
 SECTION_M, TILE_STEP_M = 5000., 200.  # the tiles are loaded in sections of the route
@@ -215,16 +206,12 @@ class ModelMap:
     self.tracker = None
     self.changes: list[tuple] = []
     self.limits = np.empty(0)
-    self.turn_failed = False
     self.driven: deque = deque(maxlen=100)  # (time, m driven forward since the start, the same less the m in reverse), 5 s
     self.progress = None  # (monotonic time of the last used fix, m along the route then)
     self.off_route = False
     self.around_failed = False
-    self.course = None  # navinput.hold_course
+    self.course = CarCourse(save=True)
     self.roads_only = False
-    self.gear = False, -np.inf  # (reverse, since when)
-    self.parked = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'parked.json'
-    self.parked_course = None  # the one in the file
     self.joined = False
     self.reason = ''  # why there is no map input now, for the log
     self.archive = None
@@ -303,35 +290,9 @@ class ModelMap:
     return points, first, level
 
   def look(self, sm):
-    """On every pass of mapsd's loop: the distance driven, and the course after every fix, as in training. An error in it never stops mapsd."""
-    now, reverse, source = time.monotonic(), sm['carState'].gearShifter == GearShifter.reverse, latest_gps_source(sm)
-    self.drive(now, sm['carState'].vEgo, reverse)
-    if source is None:
-      return
-    try:
-      self.turn(sm[source], reverse, now)
-    except Exception:
-      if not self.turn_failed:
-        cloudlog.exception("mapsd: the course of the map failed")
-      self.turn_failed = True
-
-  def turn(self, gps, reverse, now):
-    """Keeps the course up to date. A parked car does not turn: its last course is there again at the next start."""
-    if reverse != self.gear[0]:
-      self.gear = reverse, now
-    if now - self.gear[1] > GEAR_S:
-      self.course = navinput.hold_course(self.course, gps.bearingDeg, gps.speed, reverse)
-    if gps.speed > navinput.COURSE_SPEED or gps.horizontalAccuracy > GPS_ACCURACY_M:
-      return
-    if self.course is None:
-      if self.parked.exists():
-        longitude, latitude, course = json.loads(self.parked.read_text())
-        if np.hypot(*local_meters((longitude, latitude), (gps.longitude, gps.latitude))) < PARKED_M:
-          self.course = self.parked_course = course
-    elif self.course != self.parked_course:
-      self.parked_course = self.course
-      self.parked.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-      self.parked.write_text(json.dumps([gps.longitude, gps.latitude, self.course]))
+    """On every pass of mapsd's loop: the distance driven, and the course after every fix, as in training."""
+    self.drive(time.monotonic(), sm['carState'].vEgo, sm['carState'].gearShifter == GearShifter.reverse)
+    self.course.look(sm)
 
   def moved(self, sm, source, now):
     """m the car drove since the moment the fix measures, below 0 in reverse"""
@@ -364,7 +325,7 @@ class ModelMap:
     if source is None or loader is None:
       return msg, 'no GPS fix'
     gps = sm[source]
-    spot, course = (gps.longitude, gps.latitude), self.course
+    spot, course = (gps.longitude, gps.latitude), self.course.degrees
     speed = sm['carState'].vEgo
     s = self.place(gps, sm.recv_time[source], now, speed, abs(speed)) if self.tracker is not None else None  # the car's speed, as in training
     if s is None or renderer is None:
@@ -396,7 +357,7 @@ class ModelMap:
       return msg, 'no GPS fix'
     if not sm.alive['carState']:
       return msg, 'no car speed'
-    if self.course is None:
+    if self.course.degrees is None:
       return msg, 'the course is not known'
     if not picture[0].any():  # the head never saw a map without a road, and a route is on a road: something is missing
       return msg, 'no road in the picture'
@@ -415,7 +376,7 @@ class ModelMap:
     if loader is None or source is None or (self.tracker is None and not self.trained):
       return None
     gps, now = sm[source], time.monotonic()
-    spot, course = (gps.longitude, gps.latitude), self.course
+    spot, course = (gps.longitude, gps.latitude), self.course.degrees
     renderer = loader.renderer_around(spot, course, gps.speed)
     if renderer is None:
       return None
@@ -429,7 +390,7 @@ class ModelMap:
     if made is None:
       return None
     picture, numbers = made
-    usable = self.course is not None and sm.alive['carState'] and gps.horizontalAccuracy <= GPS_ACCURACY_M
+    usable = self.course.degrees is not None and sm.alive['carState'] and gps.horizontalAccuracy <= GPS_ACCURACY_M
     shown = picture.copy()
     if self.tracker is not None:
       route, distance, progress = self.tracker.route, self.tracker.distance, max(self.tracker.progress, 0.)

@@ -9,7 +9,7 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.modeld.parallax import mapinput, navinput
-from openpilot.selfdrive.navigation import model_map
+from openpilot.selfdrive.navigation import course, model_map
 from openpilot.selfdrive.navigation.model_map import ModelMap, TileLoader, limits_at, tiles_around
 from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
 from openpilot.selfdrive.navigation.tiles import ArchiveChanged
@@ -29,7 +29,7 @@ class TestModelMap(unittest.TestCase):
     self.enterContext(patch.object(model_map, 'decode_roads', return_value=lines))
     self.renderer = SimpleNamespace(archive=MagicMock(), zoom=ZOOM)
     home = self.enterContext(tempfile.TemporaryDirectory())
-    self.enterContext(patch.object(model_map.Paths, 'comma_home', return_value=home))
+    self.enterContext(patch.object(course.Paths, 'comma_home', return_value=home))
     self.map = ModelMap({'nav.x': 0, 'other': 0})
     self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
     self.enterContext(patch.object(mapinput, 'encode', self.encode))
@@ -102,7 +102,7 @@ class TestModelMap(unittest.TestCase):
       for i in range(20):
         self.map.drive(time.monotonic() - 1 + i / 20, self.gps.speed)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic())
       msg = self.map.update(self.sm, self.renderer, loader)
       self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
       return np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX)
@@ -137,7 +137,7 @@ class TestModelMap(unittest.TestCase):
     def update(loader=loader, **change):
       vars(self.gps).update(change)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic())
       msg = self.map.update(self.sm, self.renderer, loader)
       made = msg.navModelInput
       return msg.valid, made.roadsOnly, np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
@@ -164,7 +164,7 @@ class TestModelMap(unittest.TestCase):
     self.assertTrue(valid and roads_only and shown[1].any())  # the screen shows the route, the head does not read it
     self.assertFalse(self.encode.call_args.args[1][1:].any())
     self.assertEqual(update(longitude=0.)[:2], (True, False))
-    self.map.course = None
+    self.map.course.degrees = None
     self.assertFalse(update(longitude=60 * NORTH, speed=0.)[0])  # the car did not drive yet
 
   def test_own_place(self):
@@ -191,7 +191,7 @@ class TestModelMap(unittest.TestCase):
     valid, picture, args = update(longitude=-60 * NORTH, latitude=5 * NORTH, speed=0., bearingDeg=250.)
     self.assertFalse(valid)
     self.assertTrue(picture[1].any())
-    self.map.gear = False, -np.inf
+    self.map.course.gear = False, -np.inf
     self.car.vEgo = 2.
     valid, picture, args = update(speed=2., bearingDeg=90.)
     numbers = self.encode.call_args.args[2]
@@ -265,8 +265,8 @@ class TestModelMap(unittest.TestCase):
   def test_course(self):
     def turn(t, reverse=False, **change):
       vars(self.gps).update(change)
-      self.map.turn(self.gps, reverse, t)
-      return self.map.course
+      self.map.course.turn(self.gps, reverse, t)
+      return self.map.course.degrees
 
     self.assertIsNone(turn(10., speed=0.))
     self.assertEqual(turn(11., speed=5., bearingDeg=40.), 40.)

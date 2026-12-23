@@ -1,4 +1,5 @@
 import gzip
+import json
 import re
 import struct
 import tempfile
@@ -16,6 +17,7 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.navigation import course
 from openpilot.selfdrive.navigation.mapsd import MapsD
 from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, route_speed_limits, set_banner, set_default_destination
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
@@ -96,6 +98,12 @@ def route_engine(sm, pm, values):
   with patch('openpilot.selfdrive.navigation.navd.Api') as api:
     api.return_value.get_token.return_value = 'test-token'
     return RouteEngine(sm, pm, params=params)
+
+
+def gps_fix(longitude, latitude, bearing, speed=5., gear='drive'):
+  """also the carState of that moment"""
+  return SimpleNamespace(hasFix=True, latitude=latitude, longitude=longitude, bearingDeg=bearing, speed=speed, horizontalAccuracy=1,
+                         gearShifter=getattr(course.GearShifter, gear))
 
 
 class RangeServer(ThreadingHTTPServer):
@@ -258,15 +266,17 @@ class TestRemoteTiles(TileServerCase):
 
 class TestRouteEngine(unittest.TestCase):
   def setUp(self):
+    self.home = self.enterContext(tempfile.TemporaryDirectory())
+    self.enterContext(patch.object(course.Paths, 'comma_home', return_value=self.home))
     self.pm = MagicMock()
     self.values = {'NavDestination': {'latitude': 0, 'longitude': 0.002}, 'LanguageSetting': 'main_en'}
     self.sm = MagicMock()
     self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
     self.sm.logMonoTime = dict.fromkeys(self.sm.valid, time.monotonic_ns())
     self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic())
-    self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90)
+    self.sm.__getitem__.return_value = gps_fix(0, 0, 90)
     self.engine = route_engine(self.sm, self.pm, self.values)
-    self.engine.last_position, self.engine.last_bearing = (0, 0), 90
+    self.engine.last_position, self.engine.course.degrees = (0, 0), 90
     distance = 111.195  # Mapbox's length of 0.001 degrees at the equator
     self.response = mapbox_response([
       {'geometry': {'coordinates': [[0, 0], [0.0005, 0], [0.001, 0]]}, 'distance': distance, 'duration': 10,
@@ -405,17 +415,16 @@ class TestRouteEngine(unittest.TestCase):
     self.assertFalse(self.last_message('navInstruction').valid)
 
   def test_gps_source(self):
-    fixes = {'gpsLocation': SimpleNamespace(hasFix=True, latitude=1, longitude=1, bearingDeg=180),
-             'gpsLocationExternal': SimpleNamespace(hasFix=True, latitude=2, longitude=2, bearingDeg=0)}
+    fixes = {'gpsLocation': gps_fix(1, 1, 180), 'gpsLocationExternal': gps_fix(2, 2, 0), 'carState': gps_fix(0, 0, 0)}
     self.sm.__getitem__.side_effect = fixes.get
     self.sm.logMonoTime = {'gpsLocation': 2, 'gpsLocationExternal': 1}  # replayed logs are judged by receipt time
     with patch('requests.get', return_value=self.response):
       self.engine.update()
-      self.assertEqual((self.engine.last_position, self.engine.last_bearing), ((1, 1), 180))  # the newest fix wins
+      self.assertEqual((self.engine.last_position, self.engine.course.degrees), ((1, 1), 180))  # the newest fix wins
       self.sm.valid['gpsLocation'] = False
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))  # unless it is invalid
-      fixes['gpsLocationExternal'] = SimpleNamespace(hasFix=True, latitude=3, longitude=3, bearingDeg=0)
+      fixes['gpsLocationExternal'] = gps_fix(3, 3, 0)
       self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic() - 3)  # or stale
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))
@@ -523,6 +532,106 @@ class TestRouteEngine(unittest.TestCase):
     values['NavDestination'] = {'latitude': 3, 'longitude': 4}
     set_default_destination(params)  # one that was set stays
     self.assertEqual(values['NavDestination'], {'latitude': 3, 'longitude': 4})
+
+
+class TestDirection(unittest.TestCase):
+  """Drives on a flat map around (0, 0), x to the east and y to the north in meters. A fix each second, as navd looks at them."""
+  def setUp(self):
+    self.home = self.enterContext(tempfile.TemporaryDirectory())
+    self.enterContext(patch.object(course.Paths, 'comma_home', return_value=self.home))
+    self.pm = MagicMock()
+    self.values = {'NavDestination': {'latitude': 2000 * METER, 'longitude': 2000 * METER}}
+    self.sm = MagicMock(frame=1)
+    self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
+    self.sm.logMonoTime = dict.fromkeys(self.sm.valid, 1)
+    self.now = 100.
+    self.enterContext(patch.object(time, 'monotonic', lambda: self.now))
+    self.get = self.enterContext(patch('requests.get'))
+    self.engine = route_engine(self.sm, self.pm, self.values)
+
+  def answer(self, *steps):
+    """The service gives this route from now on: a list of (x, y) for each step."""
+    self.get.return_value = mapbox_response([
+      {'geometry': {'coordinates': (np.array(path) * METER).tolist()}, 'duration': 1, 'bannerInstructions': [],
+       'distance': float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())} for path in (*steps, [steps[-1][-1]] * 2)])
+
+  def drive(self, places, gear='drive', bearing=None, speed=None):
+    """One update a second at each place. The bearing and the speed are the ones of the way it moves, if not given."""
+    places = np.array(places, dtype=float)
+    moves = np.diff(places, axis=0, append=[2 * places[-1] - places[-2]])
+    for (x, y), (east, north) in zip(places, moves, strict=True):
+      self.now += 1
+      self.sm.recv_time = dict.fromkeys(self.sm.valid, self.now)
+      self.sm.__getitem__.return_value = gps_fix(x * METER, y * METER, np.degrees(np.arctan2(east, north)) % 360 if bearing is None else bearing,
+                                                  np.hypot(east, north) if speed is None else speed, gear)
+      self.engine.update()
+
+  def bearings(self):
+    return self.get.call_args.kwargs['params'].get('bearings')
+
+  def test_parked_start(self):
+    self.answer([(0, 0), (900, 0)])
+    self.drive([(0, 0)] * 5, bearing=270., speed=.4)
+    self.assertIsNone(self.bearings())  # its first drive: the bearing of a car that stands is noise
+    (Path(self.home) / 'navigation').mkdir()
+    (Path(self.home) / 'navigation/parked.json').write_text(json.dumps([0, 0, 80.]))
+    for x, expected in ((10, '80,90;'), (90, None)):  # where it was parked, and at another place
+      self.engine = route_engine(self.sm, self.pm, self.values)
+      self.drive([(x, 0)] * 5, bearing=270., speed=.4)
+      self.assertEqual(self.bearings(), expected)
+    (Path(self.home) / 'navigation/parked.json').write_text('[')
+    self.engine = route_engine(self.sm, self.pm, self.values)
+    self.drive([(0, 0)] * 5, bearing=270., speed=.4)
+    self.assertIsNone(self.bearings())
+    self.assertIsNotNone(self.engine.route)
+
+  def test_backing_out(self):
+    destination = self.values.pop('NavDestination')
+    self.answer([(0, 0), (900, 0)])
+    self.drive([(x, 0) for x in range(0, 30, 5)])
+    self.drive([(25, 0)] * 2, gear='reverse', bearing=10., speed=.2)
+    self.drive([(x, 0) for x in range(25, 15, -2)], gear='reverse')
+    self.values['NavDestination'] = destination
+    self.drive([(15, 0), (13, 0)], gear='reverse')
+    self.assertEqual(self.bearings(), '90,90;')
+
+  def test_against_the_route(self):
+    self.answer([(0, 0), (900, 0)], [(900, 0), (900, 900)])
+    self.drive([(x, 0) for x in range(400, 340, -10)])  # to the west, less than REROUTE_MOVED until the last second
+    self.assertEqual(self.get.call_count, 1)
+    self.answer([(300, 0), (-900, 0)], [(-900, 0), (-900, 900)])
+    self.drive([(x, 0) for x in range(340, 100, -10)])  # still on the old line
+    self.assertEqual((self.get.call_count, self.bearings()), (2, '270,90;'))
+    self.drive([(x, 0) for x in range(100, -800, -10)])
+    self.assertEqual(self.get.call_count, 2)
+
+  def test_along_the_route(self):
+    """Steps that double back, a U-turn and the way past the destination never ask again."""
+    there, back = [(x, 0) for x in range(0, 300, 10)], [(x, 12) for x in range(300, -500, -10)]
+    for steps in ([[(0, 0), (300, 0), (300, 12), (-600, 12)]], [[(0, 0), (300, 0)], [(300, 0), (300, 12), (-600, 12)]]):
+      self.get.reset_mock()
+      self.engine = route_engine(self.sm, self.pm, self.values)
+      self.answer(*steps)
+      self.drive(there + [(303, 6)] + back[:6])
+      self.assertEqual(self.engine.step_idx, len(steps) - 1)
+      self.drive(back[6:])
+      self.assertEqual(self.get.call_count, 1)
+    self.engine = route_engine(self.sm, self.pm, self.values)
+    self.values['NavDestination'] = {'longitude': 300 * METER, 'latitude': 0}
+    self.answer([(0, 0), (300, 0)])
+    self.drive([(x, 0) for x in range(0, 320, 10)] + [(x, 0) for x in range(320, 200, -10)])
+    self.assertEqual(self.get.call_count, 2)
+
+  def test_against_the_route_with_a_u_turn_ahead(self):
+    """The route begins the wrong way and comes back on the same road: a car far from the U-turn did not make it."""
+    self.answer([(0, 0), (900, 0)], [(900, 0), (900, 12), (-900, 12)])
+    self.drive([(x, 12) for x in range(400, 200, -10)])
+    self.assertEqual((self.get.call_count, self.bearings()), (2, '270,90;'))
+
+  def test_circles_in_a_lot(self):
+    self.answer([(0, 0), (900, 0)])
+    self.drive([(100 + 18 * np.cos(a), 5 + 18 * np.sin(a)) for a in np.arange(0, 60, .25)])  # 4.5 m/s
+    self.assertEqual(self.get.call_count, 1)
 
 
 class TestTiles(unittest.TestCase):
