@@ -50,7 +50,8 @@ st[0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]
 *.stats
 *.pkl
 *.pkl*
-!openpilot/selfdrive/modeld/models/big_*_tinygrad.pkl
+*_tinygrad.safetensors
+!openpilot/selfdrive/modeld/models/big_*_tinygrad.safetensors
 config.json
 compile_commands.json
 compare_runtime*.html
