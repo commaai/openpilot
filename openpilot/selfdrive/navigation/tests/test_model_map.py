@@ -141,6 +141,22 @@ class TestTileLoader(unittest.TestCase):
       loader.failed(error)
       self.assertIsNone(loader.renderer_at(62e3))
 
+  def test_route_end(self):
+    """All tiles up to the end are enough, also on a route shorter than RETURN_M."""
+    self.enterContext(patch.object(model_map, 'RemoteTiles'))
+    self.enterContext(patch.object(model_map, 'PMTiles'))
+    renderer = MagicMock(zoom=ZOOM)
+    self.enterContext(patch.object(model_map, 'MapRenderer', return_value=renderer))
+    for length, places in ((3e3, (0., 1.5e3, 2.99e3)), (17e3, (13e3, 15.5e3, 16.99e3)), (15e3, (11e3, 14.99e3))):
+      for place in places:
+        loader = TileLoader()
+        tracker = RouteTracker(np.array([(0, 0), (0, length * NORTH)]))
+        loader.set_route(tracker)
+        tracker.project(0, place * NORTH)
+        while loader.step():
+          pass
+        self.assertIs(loader.renderer_at(place), renderer)
+
 
 if __name__ == '__main__':
   unittest.main()

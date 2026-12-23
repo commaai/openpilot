@@ -29,7 +29,7 @@ ROADS_M = 700.  # roads are read this far around the car: the corners of the pic
 SECTION_M, TILE_STEP_M = 5000., 200.  # the tiles are loaded in sections of the route
 LOAD_AHEAD_M = 100e3  # this far ahead: well inside the 64 MB cache, and enough for a stretch without network
 RETURN_M = 5000.  # a map that was gone comes back only with this much more of the route loaded, so a weak network does not turn it on and off
-RETRY_SECONDS = 10
+RETRY_SECONDS = 2  # a weak network can be there for a few seconds only
 
 # Protomaps kind_detail -> navinput's road classes, where the names differ. living_street is not drawn: the training map has almost none of them
 ROAD_CLASS = {'driveway': 'service', 'parking_aisle': 'service', 'alley': 'service'}
@@ -84,6 +84,7 @@ class TileLoader:
     self.renderer = None
     self.job: tuple = (None, set())  # (the route's tracker, the loaded sections)
     self.in_use = False
+    self.failing = False
 
   def start(self):
     threading.Thread(target=self._run, daemon=True).start()
@@ -126,12 +127,14 @@ class TileLoader:
     spots = np.column_stack([np.interp(s, tracker.distance, tracker.route[:, axis]) for axis in (0, 1)])
     zoom = self.renderer.zoom
     self.renderer.archive.prefetch({(zoom, x, y) for spot in spots for x, y in tiles_around(spot, zoom)})
+    self.failing = False
     done.add(k)
     return True
 
   def failed(self, error):
-    # its text has no place and no address, see tiles.py
-    cloudlog.error(f"mapsd: map tiles failed: {type(error).__name__}: {error}")
+    if not self.failing:  # its text has no place and no address, see tiles.py
+      cloudlog.error(f"mapsd: map tiles failed: {type(error).__name__}: {error}")
+    self.failing = True
     # without network the loaded sections stay in use, any other error needs a new reader
     if isinstance(error, ArchiveChanged) or not isinstance(error, OSError):
       self.restart()
