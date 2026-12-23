@@ -101,9 +101,9 @@ def route_engine(sm, pm, values):
 
 
 def gps_fix(longitude, latitude, bearing, speed=5., gear='drive'):
-  """also the carState of that moment"""
+  """also the carState and the deviceMotion of that moment"""
   return SimpleNamespace(hasFix=True, latitude=latitude, longitude=longitude, bearingDeg=bearing, speed=speed, horizontalAccuracy=1,
-                         gearShifter=getattr(course.GearShifter, gear))
+                         gearShifter=getattr(course.GearShifter, gear), vEgo=speed, angularVelocityDevice=SimpleNamespace(valid=True, z=0.))
 
 
 class RangeServer(ThreadingHTTPServer):
@@ -173,7 +173,7 @@ class TestEndToEnd(TileServerCase):
       pm = messaging.PubMaster(['navInstruction', 'navRoute', 'gpsLocationExternal'])
       sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'])
       values = {'NavDestination': dict(destination)}
-      navd = route_engine(messaging.SubMaster(['gpsLocation', 'gpsLocationExternal']), pm, values)
+      navd = route_engine(messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState', 'deviceMotion']), pm, values)
       mapsd = MapsD()
       self.addCleanup(mapsd.close)
 
@@ -416,7 +416,7 @@ class TestRouteEngine(unittest.TestCase):
     self.assertFalse(self.last_message('navInstruction').valid)
 
   def test_gps_source(self):
-    fixes = {'gpsLocation': gps_fix(1, 1, 180), 'gpsLocationExternal': gps_fix(2, 2, 0), 'carState': gps_fix(0, 0, 0)}
+    fixes = {'gpsLocation': gps_fix(1, 1, 180), 'gpsLocationExternal': gps_fix(2, 2, 0), 'carState': gps_fix(0, 0, 0), 'deviceMotion': gps_fix(0, 0, 0)}
     self.sm.__getitem__.side_effect = fixes.get
     self.sm.logMonoTime = {'gpsLocation': 2, 'gpsLocationExternal': 1}  # replayed logs are judged by receipt time
     with patch('requests.get', return_value=self.response):
@@ -573,17 +573,17 @@ class TestDirection(unittest.TestCase):
 
   def test_parked_start(self):
     self.answer([(0, 0), (900, 0)])
-    self.drive([(0, 0)] * 5, bearing=270., speed=.4)
+    self.drive([(0, 0)] * 5, bearing=270., speed=.05)
     self.assertIsNone(self.bearings())  # its first drive: the bearing of a car that stands is noise
     (Path(self.home) / 'navigation').mkdir()
     (Path(self.home) / 'navigation/parked.json').write_text(json.dumps([0, 0, 80.]))
     for x, expected in ((10, '80,90;'), (90, None)):  # where it was parked, and at another place
       self.engine = route_engine(self.sm, self.pm, self.values)
-      self.drive([(x, 0)] * 5, bearing=270., speed=.4)
+      self.drive([(x, 0)] * 5, bearing=270., speed=.05)
       self.assertEqual(self.bearings(), expected)
     (Path(self.home) / 'navigation/parked.json').write_text('[')
     self.engine = route_engine(self.sm, self.pm, self.values)
-    self.drive([(0, 0)] * 5, bearing=270., speed=.4)
+    self.drive([(0, 0)] * 5, bearing=270., speed=.05)
     self.assertIsNone(self.bearings())
     self.assertIsNotNone(self.engine.route)
 

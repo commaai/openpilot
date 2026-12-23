@@ -42,9 +42,10 @@ class TestModelMap(unittest.TestCase):
     self.map.set_route(route, RouteTracker(np.array(coordinates)))
     self.gps = SimpleNamespace(longitude=0., latitude=1300 * NORTH, bearingDeg=0., speed=20., horizontalAccuracy=2., hasFix=True)
     self.car = SimpleNamespace(vEgo=20., gearShifter='drive')
+    self.motion = SimpleNamespace(angularVelocityDevice=SimpleNamespace(valid=True, z=0.))
     self.sm = MagicMock(valid={'gpsLocation': False, 'gpsLocationExternal': True}, alive={'carState': True},
                         recv_time={'gpsLocationExternal': time.monotonic()}, logMonoTime={'gpsLocationExternal': 1})
-    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': self.car}.get
+    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': self.car, 'deviceMotion': self.motion}.get
     now = time.monotonic()
     for i in range(20):
       self.map.drive(now - 1 + i / 20, 20.)
@@ -103,7 +104,7 @@ class TestModelMap(unittest.TestCase):
       for i in range(20):
         self.map.drive(time.monotonic() - 1 + i / 20, self.gps.speed)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.course.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic(), self.gps.speed, 0.)
       msg = self.map.update(self.sm, self.renderer, loader)
       self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
       return np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX)
@@ -138,7 +139,7 @@ class TestModelMap(unittest.TestCase):
     def update(loader=loader, **change):
       vars(self.gps).update(change)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.course.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic(), self.gps.speed, 0.)
       msg = self.map.update(self.sm, self.renderer, loader)
       made = msg.navModelInput
       return msg.valid, made.roadsOnly, np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
@@ -266,7 +267,7 @@ class TestModelMap(unittest.TestCase):
   def test_course(self):
     def turn(t, reverse=False, **change):
       vars(self.gps).update(change)
-      self.map.course.turn(self.gps, reverse, t)
+      self.map.course.turn(self.gps, reverse, t, self.gps.speed, 0.)
       return self.map.course.degrees
 
     self.assertIsNone(turn(10., speed=0.))
@@ -278,6 +279,34 @@ class TestModelMap(unittest.TestCase):
     self.map = ModelMap({})
     self.assertIsNone(turn(1., speed=0., longitude=80 * NORTH))
     self.assertEqual(turn(2., longitude=10 * NORTH), 50.)
+
+  def test_course_into_a_parking_space(self):
+    """Too slow for the GPS course, the car turns 90 deg to the right and stops. That is its course at the next start, also after a wrong first fix."""
+    source, now = {'gpsLocationExternal': 5.}, 5.
+
+    def drive(seconds, speed, yaw, **change):
+      nonlocal now
+      vars(self.gps).update(speed=speed, **change)
+      self.car.vEgo, self.motion.angularVelocityDevice.z = speed, np.radians(yaw)
+      for _ in range(round(seconds * 20)):
+        now += .05
+        source['gpsLocationExternal'] = now
+        with patch.object(time, 'monotonic', return_value=now):
+          self.map.look(self.sm)
+      return self.map.course.degrees
+
+    self.sm.recv_time = source
+    self.assertEqual(drive(1, 5., 0., bearingDeg=300.), 300.)
+    self.assertAlmostEqual(drive(6, 1.2, 15.), 30., delta=1.)
+    self.assertFalse(self.map.course.parked.exists())  # one write at a stop, not one for each update
+    self.assertAlmostEqual(drive(60, 0., .3), 30., delta=1.)  # a sensor's offset does not turn a car that stands
+    self.map = ModelMap({})
+    vars(self.gps).update(speed=2.6, bearingDeg=170., horizontalAccuracy=90.)
+    self.car.vEgo = 0.
+    self.map.look(self.sm)
+    self.assertIsNone(self.map.course.degrees)
+    self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 30., delta=1.)
+    self.assertAlmostEqual(drive(3, 1., -20., horizontalAccuracy=90.), 330., delta=1.)  # no good fix: in a garage
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.

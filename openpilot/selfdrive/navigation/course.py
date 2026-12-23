@@ -18,6 +18,8 @@ GearShifter = car.CarState.GearShifter
 
 GPS_ACCURACY_M = 20.
 GEAR_S = 1.  # just after a gear change the car can still roll the other way, and the GPS speed is late
+STANDS = .1  # m/s of the wheels
+MAX_GAP_S = 2.  # between two updates
 PARKED_M = 50.  # the course at the end of a drive is the course at the start of the next one, when the place is the same
 
 
@@ -25,6 +27,7 @@ class CarCourse:
   def __init__(self, save=False):
     self.degrees: float | None = None  # navinput.hold_course, None = it did not drive yet
     self.gear = False, -np.inf  # (reverse, since when)
+    self.last = -np.inf  # the last update
     self.save = save  # one process keeps the file
     self.parked = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'parked.json'
     self.parked_course = None  # the one in the file
@@ -32,23 +35,27 @@ class CarCourse:
 
   def look(self, sm):
     """Called on every update. An error with the file never stops the caller."""
-    source = latest_gps_source(sm)
-    if source is None:
-      return
     try:
-      self.turn(sm[source], sm['carState'].gearShifter == GearShifter.reverse, time.monotonic())
+      source, turning = latest_gps_source(sm), sm['deviceMotion'].angularVelocityDevice
+      self.turn(sm[source] if source is not None else None, sm['carState'].gearShifter == GearShifter.reverse, time.monotonic(),
+                abs(sm['carState'].vEgo), np.degrees(turning.z) if turning.valid else 0.)
     except Exception:
       if not self.failed:
         cloudlog.exception("navigation: the car's course failed")
       self.failed = True
 
-  def turn(self, gps, reverse, now):
-    """A parked car does not turn: its last course is there again at the next start."""
+  def turn(self, gps, reverse, now, speed, yaw):
+    """speed: of the wheels, m/s; yaw: deg/s to the right. The GPS gives the course while the car drives. Else (into a parking space, no good fix)
+    the last course turns with the car. A parked car does not turn: its last course is there again at the next start."""
+    elapsed, self.last = now - self.last, now
     if reverse != self.gear[0]:
       self.gear = reverse, now
-    if now - self.gear[1] > GEAR_S:
+    good = gps is not None and gps.horizontalAccuracy <= GPS_ACCURACY_M  # the first fixes of a car that stands can have a speed
+    if good and gps.speed > navinput.COURSE_SPEED and now - self.gear[1] > GEAR_S:
       self.degrees = navinput.hold_course(self.degrees, gps.bearingDeg, gps.speed, reverse)
-    if gps.speed > navinput.COURSE_SPEED or gps.horizontalAccuracy > GPS_ACCURACY_M:
+    elif self.degrees is not None and speed > STANDS and elapsed < MAX_GAP_S:
+      self.degrees = float(self.degrees + yaw * elapsed) % 360
+    if not good or speed > STANDS:
       return
     if self.degrees is None:
       if self.parked.exists():

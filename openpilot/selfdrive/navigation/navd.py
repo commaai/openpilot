@@ -310,7 +310,7 @@ def main():
   set_default_destination(Params())
 
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState', 'deviceMotion'])
 
   rk = Ratekeeper(1.0)
   route_engine = RouteEngine(sm, pm)
