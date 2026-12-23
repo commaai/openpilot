@@ -33,7 +33,30 @@ namespace {
 constexpr const char *VIDEO_PANEL = "###VideoPanel";
 constexpr const char *CENTER_PANEL = "Signals###CenterWidget";
 constexpr const char *CHARTS_WINDOW = "Charts###ChartsWindow";
+constexpr const char *LOG_SIGNALS_PANEL = "Log Signals###LogSignalsPanel";
+
+std::string startup_layout;
+
+std::filesystem::path builtinLayoutDir() {
+  return std::filesystem::path(executableDir()) / ".." / "jotpluggler" / "layouts";
+}
 }  // namespace
+
+void setStartupLayout(const std::string &file) { startup_layout = file; }
+
+std::string builtinLayoutPath(const std::string &name) {
+  return (builtinLayoutDir() / (name + ".json")).lexically_normal().string();
+}
+
+std::vector<std::string> builtinLayouts() {
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (const auto &entry : std::filesystem::directory_iterator(builtinLayoutDir(), ec)) {
+    if (entry.path().extension() == ".json") names.push_back(entry.path().stem().string());
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
 
 MainWindow::MainWindow(GLFWwindow *window, std::unique_ptr<AbstractStream> stream, StreamLoader stream_loader,
                        const std::string &dbc_file) : window_(window) {
@@ -94,6 +117,10 @@ void MainWindow::drawFileMenu() {
   if (dropdown::Item("Open Stream...")) selectAndOpenStream();
   if (dropdown::Item("Close Stream", nullptr, false, has_stream)) closeStream();
   if (dropdown::Item("Export to CSV...", nullptr, false, has_stream)) exportToCSV();
+  if (dropdown::BeginMenu("Load Layout", has_stream)) {
+    drawLayoutMenu();
+    dropdown::EndMenu();
+  }
   ImGui::Separator();
 
   if (dropdown::Item("New DBC File", shortcut("N").c_str())) newFile();
@@ -158,9 +185,10 @@ void MainWindow::drawMenuBar() {
     dropdown::Item(messages_widget_ ? messages_widget_->title().c_str() : "MESSAGES", nullptr, &messages_visible_);
     dropdown::Item(videoPanelTitle(), nullptr, &video_visible_);
     dropdown::Item("Charts", nullptr, &charts_visible_);
+    dropdown::Item("Log Signals", nullptr, &log_signals_visible_);
     ImGui::Separator();
     if (dropdown::Item("Reset Window Layout")) {
-      messages_visible_ = video_visible_ = charts_visible_ = true;
+      messages_visible_ = video_visible_ = charts_visible_ = log_signals_visible_ = true;
       reset_layout_ = true;
     }
     dropdown::EndMenu();
@@ -189,6 +217,7 @@ void MainWindow::createDockWidgets() {
 
   charts_widget_ = std::make_unique<ChartsWidget>();
   center_widget_.setChartsWidget(charts_widget_.get());
+  log_signals_widget_ = std::make_unique<LogSignalsWidget>(charts_widget_.get());
   video_widget_ = std::make_unique<VideoWidget>();
 }
 
@@ -345,6 +374,7 @@ void MainWindow::releaseStream() {
   wait_dlg_.connection.disconnect();
   wait_dlg_.open = false;
   widget_connections_.clear();
+  log_signals_widget_.reset();
   charts_widget_.reset();
   video_widget_.reset();
   center_widget_.clear();
@@ -378,6 +408,10 @@ void MainWindow::startStream(std::unique_ptr<AbstractStream> stream, const std::
     }
 
     stream_connections_.push_back(can->eventsMerged.connect([this](const MessageEventsMap &) { eventsMerged(); }));
+    if (!startup_layout.empty()) {
+      nextFrame([this, file = std::move(startup_layout)]() { loadLayout(file); });
+      startup_layout.clear();
+    }
 
     if (hasStream()) {
       wait_dlg_.text = can->liveStreaming() ? "Waiting for the live stream to start..." : "Loading segment data...";
@@ -818,6 +852,7 @@ void MainWindow::drawDockspace() {
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.55f, &charts, &right);
     ImGui::DockBuilderDockWindow(CHARTS_WINDOW, charts);
     ImGui::DockBuilderDockWindow(MESSAGES_PANEL_ID, left);
+    ImGui::DockBuilderDockWindow(LOG_SIGNALS_PANEL, left);
     ImGui::DockBuilderDockWindow(VIDEO_PANEL, right);
     ImGui::DockBuilderDockWindow(CENTER_PANEL, center);
     ImGui::DockBuilderFinish(dock_id);
@@ -868,6 +903,43 @@ void MainWindow::drawMessagesPanel() {
   if (!messages_visible_ && floating) messages_visible_ = reset_layout_ = true;
 }
 
+void MainWindow::drawLogSignalsPanel() {
+  setNextPanelClass();
+  if (beginPanel(LOG_SIGNALS_PANEL, &log_signals_visible_)) {
+    if (log_signals_widget_) {
+      help_overlay_.add(log_signals_widget_->whatsThis(), ImGui::GetCurrentWindow()->Rect());
+      log_signals_widget_->draw();
+    }
+  }
+  const bool floating = floatingOut();
+  ImGui::End();
+  if (!log_signals_visible_ && floating) log_signals_visible_ = reset_layout_ = true;
+}
+
+void MainWindow::drawLayoutMenu() {
+  for (const auto &name : builtinLayouts()) {
+    if (dropdown::Item(name.c_str())) loadLayout(builtinLayoutPath(name));
+  }
+  ImGui::Separator();
+  if (dropdown::Item("Open Layout File...")) {
+    FileDialog::getOpenFileName("Open Layout", builtinLayoutDir().lexically_normal().string(), ".json", [this](const std::string &fn) {
+      if (!fn.empty()) loadLayout(fn);
+    });
+  }
+}
+
+void MainWindow::loadLayout(const std::string &file) {
+  if (!charts_widget_) return;
+  std::string message;
+  if (!charts_widget_->loadLayout(file, &message)) {
+    MessageBox::warning("Load Layout", message);
+    return;
+  }
+  charts_visible_ = log_signals_visible_ = true;
+  const std::string name = std::filesystem::path(file).stem().string();
+  showStatusMessage("Layout " + name + " loaded" + (message.empty() ? "" : ": " + message), 4000);
+}
+
 void MainWindow::drawVideoPanel() {
   const std::string name = std::string(videoPanelTitle()) + VIDEO_PANEL;
   setNextPanelClass();
@@ -911,6 +983,7 @@ void MainWindow::draw() {
   // Submit the same dock windows while loading, so ImGui doesn't collapse their
   // nodes and then redistribute the layout when the stream's widgets arrive.
   if (messages_visible_) drawMessagesPanel();
+  if (log_signals_visible_) drawLogSignalsPanel();
   if (video_widget_ && !video_visible_) video_widget_->setVisible(false);
   if (video_visible_) drawVideoPanel();
   if (charts_visible_) {

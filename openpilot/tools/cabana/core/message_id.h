@@ -8,6 +8,7 @@
 #include <tuple>
 
 constexpr int INVALID_SOURCE = 0xff;
+constexpr int LOG_SOURCE = 0xfe;
 
 struct MessageId {
   uint8_t source = 0;

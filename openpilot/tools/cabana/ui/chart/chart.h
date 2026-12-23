@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -23,7 +24,7 @@ enum class SeriesType {
 inline constexpr const char *SERIES_TYPE_NAMES[] = {"Line", "Step Line", "Scatter"};
 
 // the message part of a legend entry, drawn after the signal name
-inline std::string msgLabel(const MessageId &id) { return " " + msgName(id) + " " + id.toString(); }
+inline std::string msgLabel(const MessageId &id) { return isLogSeriesId(id) ? "" : " " + msgName(id) + " " + id.toString(); }
 
 class ChartsWidget;
 class ChartView {
@@ -42,9 +43,10 @@ public:
   };
 
   ChartView(const std::pair<double, double> &x_range, ChartsWidget *parent);
-  void addSignal(const MessageId &msg_id, const cabana::Signal *sig);
+  void addSignal(const MessageId &msg_id, const cabana::Signal *sig, std::optional<CabanaColor> color = std::nullopt);
   bool hasSignal(const MessageId &msg_id, const cabana::Signal *sig) const;
   void updateSeries(const cabana::Signal *sig = nullptr, const MessageEventsMap *msg_new_events = nullptr);
+  void updateLogSeries(const std::vector<int> &changed);
   void updatePlot(double cur, double min, double max);
   void setSeriesType(SeriesType type) { series_type_ = type; }
   void showTip(double sec);
@@ -69,9 +71,10 @@ private:
 
   void signalUpdated(const cabana::Signal *sig);
   void manageSignals();
-  void msgRemoved(MessageId id) { removeIf([=](auto &s) { return s.msg_id.address == id.address && !dbc()->msg(id); }); }
+  void msgRemoved(MessageId id) { removeIf([=](auto &s) { return !isLogSeriesId(s.msg_id) && s.msg_id.address == id.address && !dbc()->msg(id); }); }
   void signalRemoved(const cabana::Signal *sig) { removeIf([=](auto &s) { return s.sig == sig; }); }
 
+  void loadLogSeries(SigItem &s);
   void appendCanEvents(const cabana::Signal *sig, const std::vector<const CanEvent *> &events,
                        std::vector<ImPlotPoint> &vals, std::vector<ImPlotPoint> &step_vals);
   void createToolButtons();

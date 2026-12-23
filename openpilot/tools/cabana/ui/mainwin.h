@@ -16,10 +16,15 @@
 #include "tools/cabana/ui/tools/tooldialog.h"
 #include "tools/cabana/ui/chart/chartswidget.h"
 #include "tools/cabana/ui/widgets/detailwidget.h"
+#include "tools/cabana/ui/widgets/logsignals.h"
 #include "tools/cabana/ui/widgets/messageswidget.h"
 #include "tools/cabana/ui/widgets/videowidget.h"
 
 struct GLFWwindow;
+
+void setStartupLayout(const std::string &file);
+std::vector<std::string> builtinLayouts();
+std::string builtinLayoutPath(const std::string &name);
 
 class MainWindow {
 public:
@@ -35,6 +40,7 @@ public:
   void openStream(std::unique_ptr<AbstractStream> stream, const std::string &dbc_file = {});
   void closeStream();
   void exportToCSV();
+  void loadLayout(const std::string &file);
 
   void newFile(SourceSet s = SOURCE_ALL);
   void openFile(SourceSet s = SOURCE_ALL);
@@ -82,6 +88,8 @@ private:
   void drawRecentFilesMenu();
   void drawDockspace();
   void drawMessagesPanel();
+  void drawLogSignalsPanel();
+  void drawLayoutMenu();
   void drawVideoPanel();
   void drawStatusBar();
   void drawWaitDialog();
@@ -95,6 +103,7 @@ private:
   CenterWidget center_widget_;
   std::unique_ptr<VideoWidget> video_widget_;
   std::unique_ptr<ChartsWidget> charts_widget_;
+  std::unique_ptr<LogSignalsWidget> log_signals_widget_;
   StreamSelector stream_selector_;
   SettingsDialog settings_dialog_;
   HelpOverlay help_overlay_;
@@ -105,6 +114,7 @@ private:
   bool messages_visible_ = true;
   bool video_visible_ = true;
   bool charts_visible_ = true;
+  bool log_signals_visible_ = true;
   bool reset_layout_ = false;
   bool full_screen_ = false;
 #ifndef __APPLE__

@@ -74,10 +74,10 @@ void ChartView::createToolButtons() {
   if (close_clicked) charts_widget_->removeChart(this);
 }
 
-void ChartView::addSignal(const MessageId &msg_id, const cabana::Signal *sig) {
+void ChartView::addSignal(const MessageId &msg_id, const cabana::Signal *sig, std::optional<CabanaColor> color) {
   if (hasSignal(msg_id, sig)) return;
 
-  sigs_.push_back({.msg_id = msg_id, .sig = sig, .color = uniqueColor(sig->color)});
+  sigs_.push_back({.msg_id = msg_id, .sig = sig, .color = color.value_or(uniqueColor(sig->color))});
   updateSeries(sig);
   charts_widget_->seriesChanged();
 }
@@ -198,8 +198,37 @@ void ChartView::appendCanEvents(const cabana::Signal *sig, const std::vector<con
   }
 }
 
+void ChartView::loadLogSeries(SigItem &s) {
+  const LogSeries &series = can->logSeries().series(s.msg_id.address);
+  s.vals.clear();
+  s.step_vals.clear();
+  s.vals.reserve(series.times.size());
+  s.step_vals.reserve(series.times.size() * 2);
+  for (size_t i = 0; i < series.times.size(); ++i) {
+    s.vals.emplace_back(series.times[i], series.values[i]);
+    if (!s.step_vals.empty()) s.step_vals.emplace_back(series.times[i], s.step_vals.back().y);
+    s.step_vals.emplace_back(series.times[i], series.values[i]);
+  }
+  s.segment_tree.build(s.vals.size(), [&vals = s.vals](int i) { return vals[i].y; });
+}
+
+void ChartView::updateLogSeries(const std::vector<int> &changed) {
+  bool updated = false;
+  for (auto &s : sigs_) {
+    if (isLogSeriesId(s.msg_id) && std::find(changed.begin(), changed.end(), (int)s.msg_id.address) != changed.end()) {
+      loadLogSeries(s);
+      updated = true;
+    }
+  }
+  if (updated) updateAxisY();
+}
+
 void ChartView::updateSeries(const cabana::Signal *sig, const MessageEventsMap *msg_new_events) {
   for (auto &s : sigs_) {
+    if (isLogSeriesId(s.msg_id)) {
+      if (!msg_new_events && (!sig || s.sig == sig)) loadLogSeries(s);
+      continue;
+    }
     if (!sig || s.sig == sig) {
       if (!msg_new_events) {
         s.vals.clear();
