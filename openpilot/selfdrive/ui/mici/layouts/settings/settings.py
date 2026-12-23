@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
@@ -8,6 +9,8 @@ from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import De
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.software import SoftwareLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.firehose import FirehoseLayout
+from openpilot.selfdrive.ui.mici.onroad.map_pin import pin_texture
+from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 
 
@@ -20,6 +23,9 @@ class SettingsLayout(NavScroller):
   def __init__(self):
     super().__init__()
     self._params = Params()
+
+    self._navigate_btn = SettingsBigButton("navigate", "", pin_texture())
+    self._navigate_btn.set_visible(lambda: ui_state.navigation_enabled)
 
     model_panel = ModelLayoutMici()
     model_btn = SettingsBigButton("model", "", gui_app.texture("icons_mici/chestnut.png", 72, 54))
@@ -50,6 +56,7 @@ class SettingsLayout(NavScroller):
     firehose_btn.set_click_callback(lambda: gui_app.push_widget(firehose_panel))
 
     self._scroller.add_widgets([
+      self._navigate_btn,
       model_btn,
       driving_btn,
       network_btn,
@@ -60,6 +67,9 @@ class SettingsLayout(NavScroller):
     ])
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
+
+  def set_navigate_callback(self, callback: Callable[[], None]):
+    self._navigate_btn.set_click_callback(callback)
 
   def show_pairing(self):
     gui_app.push_widget(self)

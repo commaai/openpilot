@@ -1,5 +1,6 @@
 import numpy as np
 import raylib_nb as rl
+from collections.abc import Callable
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
@@ -177,6 +178,8 @@ class AugmentedRoadView(CameraView):
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
 
     self._navigation = NavigationPanel()
+    self._navigation_shown = False
+    self._navigation_click_callback: Callable[[], None] | None = None
     self._map_pin = MapPin()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
@@ -199,6 +202,9 @@ class AugmentedRoadView(CameraView):
     """Check if currently swiping left (for scroller to disable)."""
     return self._bookmark_icon.is_swiping_left()
 
+  def set_navigation_click_callback(self, callback: Callable[[], None]):
+    self._navigation_click_callback = callback
+
   def _update_state(self):
     super()._update_state()
 
@@ -218,7 +224,12 @@ class AugmentedRoadView(CameraView):
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    if self._bookmark_icon.interacting():
+      return
+    on_map = self._navigation_shown and mouse_pos.x >= self._content_rect.x + self._content_rect.width
+    if on_map and self._navigation_click_callback is not None:
+      self._navigation_click_callback()
+    else:
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
@@ -238,6 +249,7 @@ class AugmentedRoadView(CameraView):
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
+    self._navigation_shown = show_navigation
 
     # Create inner content area with border padding. Without navigation, the black side panel is on the left
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
