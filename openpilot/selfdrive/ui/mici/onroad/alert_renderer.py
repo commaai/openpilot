@@ -40,16 +40,15 @@ class IconSide(StrEnum):
   right = 'right'
 
 
-# model request alerts (selfdrived/model_requests.py) and the side of their icon
-REQUEST_ICONS = {
+# alerts drawn the same way, with the side of their icon
+BLINKER_ALERTS = {
+  # the blinker is on while a Parallax head drives (selfdrived/blinker_alert.py): the filled icon of a lane change
+  'parallaxBlinkerLeft': IconSide.left,
+  'parallaxBlinkerRight': IconSide.right,
+  # the model asks for it (selfdrived/model_requests.py): the same icon, hollow
   'modelRequestLeftBlinker': IconSide.left,
   'modelRequestRightBlinker': IconSide.right,
   'modelRequestReverse': IconSide.left,
-}
-# the alerts while a Parallax head drives and the blinker is on (selfdrived/blinker_alert.py): the same blinker icon as a lane change
-BLINKER_ICONS = {
-  'parallaxBlinkerLeft': IconSide.left,
-  'parallaxBlinkerRight': IconSide.right,
 }
 REQUEST_ARROW = 'icons_mici/onroad/turn_signal_request_left.png'
 REQUEST_REVERSE = 'icons_mici/onroad/reverse_request.png'
@@ -115,15 +114,18 @@ class AlertRenderer(Widget):
     self._txt_blind_spot_left = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150)
     self._txt_blind_spot_right = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150, flip_x=True)
     # a missing icon file must not stop the UI: the blinker requests then use the filled arrows, reverse shows no icon
-    self._txt_requests = {}
+    request_left, request_right = self._txt_turn_signal_left, self._txt_turn_signal_right
     if is_png(REQUEST_ARROW):
-      self._txt_requests['modelRequestLeftBlinker'] = gui_app.texture(REQUEST_ARROW, 104, 96)
-      self._txt_requests['modelRequestRightBlinker'] = gui_app.texture(REQUEST_ARROW, 104, 96, flip_x=True)
-    else:
-      self._txt_requests['modelRequestLeftBlinker'] = self._txt_turn_signal_left
-      self._txt_requests['modelRequestRightBlinker'] = self._txt_turn_signal_right
+      request_left = gui_app.texture(REQUEST_ARROW, 104, 96)
+      request_right = gui_app.texture(REQUEST_ARROW, 104, 96, flip_x=True)
+    self._txt_blinker_alerts = {
+      'parallaxBlinkerLeft': self._txt_turn_signal_left,
+      'parallaxBlinkerRight': self._txt_turn_signal_right,
+      'modelRequestLeftBlinker': request_left,
+      'modelRequestRightBlinker': request_right,
+    }
     if is_png(REQUEST_REVERSE):
-      self._txt_requests['modelRequestReverse'] = gui_app.texture(REQUEST_REVERSE, 104, 96)
+      self._txt_blinker_alerts['modelRequestReverse'] = gui_app.texture(REQUEST_REVERSE, 104, 96)
 
   def will_render(self) -> tuple[Alert | None, bool]:
     alert = self._alert_source()
@@ -144,22 +146,15 @@ class AlertRenderer(Widget):
       icon_margin_x = 2
       icon_margin_y = 5
 
-    # the model asks the driver: white outline icons, so they don't look like the blinker is on
-    elif event_name in self._txt_requests:
-      icon_side = REQUEST_ICONS[event_name]
-      txt_icon = self._txt_requests[event_name]
-      icon_margin_x = 2
-      icon_margin_y = 5
-
     elif event_name == 'preLaneChangeRight':
       icon_side = IconSide.right
       txt_icon = self._txt_turn_signal_right
       icon_margin_x = 2
       icon_margin_y = 5
 
-    elif event_name in BLINKER_ICONS:
-      icon_side = BLINKER_ICONS[event_name]
-      txt_icon = self._txt_turn_signal_left if icon_side == IconSide.left else self._txt_turn_signal_right
+    elif event_name in self._txt_blinker_alerts:
+      icon_side = BLINKER_ALERTS[event_name]
+      txt_icon = self._txt_blinker_alerts[event_name]
       icon_margin_x = 2
       icon_margin_y = 5
 
@@ -195,6 +190,9 @@ class AlertRenderer(Widget):
     elif icon_side == 'right':
       text_x = self._rect.x + ALERT_MARGIN
       text_width = self._rect.width - ALERT_MARGIN - self._txt_turn_signal_right.width
+      if event_name in BLINKER_ALERTS:
+        # "right blinker" is 7 px wider than this: use the transparent edge of the icon, so it stays on one line
+        text_width += 10
 
     text_rect = rl.Rectangle(
       text_x,
@@ -245,7 +243,7 @@ class AlertRenderer(Widget):
     else:
       pos_x = int(self._rect.x + self._rect.width - alert_layout.icon.margin_x - alert_layout.icon.texture.width)
 
-    if alert_layout.icon.texture not in (self._txt_turn_signal_left, self._txt_turn_signal_right):
+    if alert_layout.icon.texture in (self._txt_blind_spot_left, self._txt_blind_spot_right):
       icon_alpha = 255
     else:
       icon_alpha = int(min(self._turn_signal_alpha_filter.x, 255))
@@ -269,7 +267,7 @@ class AlertRenderer(Widget):
       bg_height = small_alert_height
     elif event_name == 'preLaneChangeRight':
       bg_height = small_alert_height
-    elif event_name == 'laneChange' or event_name in BLINKER_ICONS:
+    elif event_name == 'laneChange' or event_name in BLINKER_ALERTS:
       bg_height = small_alert_height
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height
@@ -297,6 +295,11 @@ class AlertRenderer(Widget):
 
     if icon_side is not None:
       font_size -= 10
+
+    # the same size for all of these, whatever the length of the text
+    event_name = alert.alert_type.split('/')[0] if alert.alert_type else ''
+    if event_name in BLINKER_ALERTS:
+      font_size = ALERT_TITLE_MIN_FONT
 
     # keep one-line titles on one line next to the confidence ball
     if '\n' not in alert_text1 and ' ' in alert_text1:
