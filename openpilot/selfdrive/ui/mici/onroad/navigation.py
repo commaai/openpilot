@@ -28,7 +28,7 @@ MAP_COLORS[ROUTE_INTENSITY - 1:ROUTE_INTENSITY + 2] = (72, 235, 132)
 # What the driving model reads (navModelInput), in color: all roads grey, the route blue, the next road change yellow
 MODEL_ROADS = np.repeat(np.round(np.arange(256) * 0.55).astype(np.uint8)[:, None], 3, axis=1)
 MODEL_ROUTE, MODEL_CHANGE = (60, 140, 255), (255, 210, 0)
-SCREEN_ROUTE = (72, 235, 132)  # the route in a picture that the model does not read: the car is off the route
+SCREEN_ROUTE = (72, 235, 132)  # a route that the model does not read: the car is off the route
 
 
 def model_map_colors(picture: np.ndarray, used: bool = True) -> np.ndarray:
@@ -70,7 +70,7 @@ class NavigationPanel(Widget):
         self._model_texture = rl.load_texture_from_image(rl.Image(None, PX, PX, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8))
         rl.set_texture_filter(self._model_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
       picture = np.frombuffer(zlib.decompress(message.picture), dtype=np.uint8).reshape(3, PX, PX)
-      rl.update_texture(self._model_texture, model_map_colors(picture, ui_state.sm.valid['navModelInput']))
+      rl.update_texture(self._model_texture, model_map_colors(picture, ui_state.sm.valid['navModelInput'] and not message.roadsOnly))
       self._model_time = rl.get_time()
 
   def _update_state(self):
@@ -110,6 +110,8 @@ class NavigationPanel(Widget):
     car = rl.Vector2(left + size / 2, top + size * CAR_AT)
     rl.draw_circle_v(car, 6, rl.BLACK)
     rl.draw_circle_v(car, 4.5, rl.WHITE)
+    if not self.routing and not ui_state.nav_destination_set:
+      return  # only the map: no turn and no time left
     for strip in (rl.Rectangle(rect.x, rect.y, rect.width, 56), rl.Rectangle(rect.x, rect.y + rect.height - 44, rect.width, 44)):
       rl.draw_rectangle_rec(strip, rl.Color(7, 13, 18, 170))
 
@@ -157,7 +159,7 @@ class NavigationPanel(Widget):
         rl.draw_circle_v(point, 3.5, self._accent)
       gui_label(rl.Rectangle(x+64, y+11, rect.width-72, 40), format_distance(max(0, instruction.maneuverDistance)), 34, rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
-    else:
+    elif not model_map or ui_state.nav_destination_set:
       gui_label(rl.Rectangle(x+12, y+18, rect.width-24, 30), 'Waiting for route', 26, rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
     if not model_map:

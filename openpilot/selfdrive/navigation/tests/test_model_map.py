@@ -36,9 +36,10 @@ class TestModelMap(unittest.TestCase):
     route.speedLimits = [50, 0, 80, 0]
     self.map.set_route(route, RouteTracker(np.array(coordinates)))
     self.gps = SimpleNamespace(longitude=0., latitude=1300 * NORTH, bearingDeg=0., speed=20., horizontalAccuracy=2., hasFix=True)
+    self.car = SimpleNamespace(vEgo=20., gearShifter='drive')
     self.sm = MagicMock(valid={'gpsLocation': False, 'gpsLocationExternal': True}, alive={'carState': True},
                         recv_time={'gpsLocationExternal': time.monotonic()}, logMonoTime={'gpsLocationExternal': 1})
-    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': SimpleNamespace(vEgo=20., gearShifter='drive')}.get
+    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': self.car}.get
     now = time.monotonic()
     for i in range(20):
       self.map.drive(now - 1 + i / 20, 20.)
@@ -92,6 +93,10 @@ class TestModelMap(unittest.TestCase):
 
     def picture(**change):
       vars(self.gps).update(change)
+      self.car.vEgo = self.gps.speed
+      self.map.driven.clear()
+      for i in range(20):
+        self.map.drive(time.monotonic() - 1 + i / 20, self.gps.speed)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
       msg = self.map.update(self.sm, self.renderer, loader)
       self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
@@ -114,9 +119,47 @@ class TestModelMap(unittest.TestCase):
     self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
     self.assertFalse(len(self.map.update(self.sm, self.renderer, loader).navModelInput.picture))
     vars(self.gps).update(longitude=0., speed=20., bearingDeg=0.)  # on the route again
+    self.car.vEgo = 20.
     self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
     loader.renderer_around.side_effect = ValueError
     self.assertTrue(self.map.update(self.sm, self.renderer, loader).valid)
+
+  def test_roads_only(self):
+    """A head that was trained with it reads the roads around the car when there is no route, or off the route; any other head has no map then."""
+    loader = MagicMock()
+    loader.renderer_around.return_value = self.renderer
+
+    def update(loader=loader, **change):
+      vars(self.gps).update(change)
+      self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+      msg = self.map.update(self.sm, self.renderer, loader)
+      made = msg.navModelInput
+      return msg.valid, made.roadsOnly, np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
+
+    self.map.set_route(messaging.new_message('navRoute').navRoute, None)
+    valid, roads_only, shown = update()
+    self.assertFalse(valid or roads_only or shown is not None)
+    loader.renderer_around.assert_not_called()  # and its tiles are not loaded
+
+    self.map.reads_roads = True
+    with patch.object(navinput, 'roads_only', wraps=navinput.roads_only) as draw:
+      valid, roads_only, shown = update()
+    self.assertTrue(valid and roads_only and shown[0].any() and not shown[1:].any())
+    self.assertAlmostEqual(draw.call_args.args[2], 20 * (model_map.GPS_DELAY_S + model_map.LEAD_S), delta=1.5)
+    np.testing.assert_array_equal(self.encode.call_args.args[1], shown)
+    self.assertFalse(self.encode.call_args.args[2].any())
+    self.assertFalse(update(horizontalAccuracy=50.)[0])
+    self.assertFalse(update(loader=None, horizontalAccuracy=2.)[0])
+
+    self.setUp()
+    self.map.reads_roads = True
+    self.assertEqual(update()[:2], (True, False))  # on the route: the route
+    valid, roads_only, shown = update(longitude=60 * NORTH)
+    self.assertTrue(valid and roads_only and shown[1].any())  # the screen shows the route, the head does not read it
+    self.assertFalse(self.encode.call_args.args[1][1:].any())
+    self.assertEqual(update(longitude=0.)[:2], (True, False))
+    self.map.course = None
+    self.assertFalse(update(longitude=60 * NORTH, speed=0.)[0])  # the car did not drive yet
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.
@@ -201,6 +244,16 @@ class TestTileLoader(unittest.TestCase):
     loader.step()
     self.assertIs(loader.renderer_around(far), renderer)
     self.assertIsNone(loader.renderer_around((.3, .2)))
+    self.assertIsNone(loader.renderer_around((.2, .2 + 6e3 * NORTH), 0., 20.))
+    loader.renderer_around(far, 0., 20.)
+    while loader.step():
+      loader.renderer_around(far, 0., 20.)
+    for ahead in (0., 3e3, 5.9e3):  # 5 min straight ahead at this speed
+      self.assertIs(loader.renderer_around((.2, .2 + ahead * NORTH), 0., 20.), renderer)
+    calls = renderer.archive.prefetch.call_count
+    loader.renderer_around(far, 0., 20.)
+    self.assertFalse(loader.step())
+    self.assertEqual(renderer.archive.prefetch.call_count, calls)
     loader.restart()
     self.assertIsNone(loader.renderer_around(far))
 

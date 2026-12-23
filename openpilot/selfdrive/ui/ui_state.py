@@ -98,6 +98,7 @@ class UIState:
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
     self.nav_destination_set: bool = self.params.get("NavDestination") is not None
+    self.nav_roads_only_time: float = float('-inf')  # when the model last read the map without a route
     self.chestnut_present: bool = False
     self.chestnut_compiled: bool = chestnut_compiled()
     self.chestnut_active: bool | None = None
@@ -171,7 +172,14 @@ class UIState:
       self.update_params()
       time.sleep(PARAM_UPDATE_TIME)
 
+  @property
+  def nav_roads_only(self) -> bool:
+    return time.monotonic() - self.nav_roads_only_time < 5
+
   def _update_state(self) -> None:
+    if self.sm.updated["navModelInput"] and self.sm["navModelInput"].roadsOnly:
+      self.nav_roads_only_time = time.monotonic()
+
     # Handle panda states updates
     if self.sm.updated["pandaStates"]:
       panda_states = self.sm["pandaStates"]

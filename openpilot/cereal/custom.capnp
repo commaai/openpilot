@@ -17,6 +17,7 @@ struct NavModelInput @0x81c2f05a394cf4af {
   picture @2 :Data;  # modeld/parallax/navinput.py nav_input(), zlib
   targetMonoTime @3 :UInt64;  # the time the car's place is calculated for
   renderTime @4 :Float32;  # s
+  roadsOnly @5 :Bool;  # no destination, or off the route: the head reads the roads around the car, a route in the picture is only for the screen
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {

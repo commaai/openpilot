@@ -8,9 +8,10 @@ import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.ui.mici.onroad import navigation
 
 
-def update(panel, now, valid, layers=None):
+def update(panel, now, valid, layers=None, roads_only=False):
   """(is there a picture to draw, the color of the route in the picture that just came)"""
   msg = messaging.new_message('navModelInput', valid=valid)
+  msg.navModelInput.roadsOnly = roads_only
   if layers is not None:
     msg.navModelInput.picture = zlib.compress(layers.tobytes())
   sm = MagicMock(updated={'navModelInput': True}, valid={'navModelInput': valid})
@@ -31,5 +32,6 @@ def test_navigation_panel():
   assert update(panel, 11., True, layers) == (True, navigation.MODEL_ROUTE)
   assert update(panel, 14., False) == (True, None)  # a new route: its map is not there yet
   assert update(panel, 15., False, layers) == (True, navigation.SCREEN_ROUTE)  # off the route
+  assert update(panel, 16., True, layers, roads_only=True) == (True, navigation.SCREEN_ROUTE)
   assert update(panel, 19., False) == (True, None)
   assert update(panel, 21., False) == (False, None)

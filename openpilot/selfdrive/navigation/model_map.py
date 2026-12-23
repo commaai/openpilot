@@ -14,7 +14,7 @@ from openpilot.selfdrive.modeld.parallax import navinput
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import EARTH_CIRCUMFERENCE, MapRenderer, mercator
-from openpilot.selfdrive.navigation.route import local_meters
+from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, local_meters
 from openpilot.selfdrive.navigation.tiles import ArchiveChanged, RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_roads
 
@@ -27,10 +27,10 @@ GPS_ACCURACY_M = 20.
 MAX_FIX_AGE_S = 2.
 OFF_ROUTE_M, OFF_ROUTE_DEG = 15., 60.  # farther from the route's line, or driving another way = not on the route, as in training
 COURSE_SPEED = 3.  # m/s, the GPS course means nothing below it
-HEADING_SPEED = 1.5  # m/s, off the route the picture for the screen keeps its heading below it
-SCREEN_AHEAD_M = 2000.  # off the route: this much of the route is drawn
+SCREEN_AHEAD_M = 2000.  # off the route: this much of the route is drawn on the screen
 BEHIND_M, AHEAD_M = 60., 1000.  # the route's line given to navinput
 ROADS_M = 700.  # roads are read this far around the car: the corners of the picture are 500 m away
+AROUND_M, AROUND_S = 1500., 300.  # without a route the tiles are loaded this far around the car, and for this long straight ahead
 SECTION_M, TILE_STEP_M = 5000., 200.  # the tiles are loaded in sections of the route
 LOAD_AHEAD_M = 100e3  # this far ahead: well inside the 64 MB cache, and enough for a stretch without network
 RETURN_M = 5000.  # a map that was gone comes back only with this much more of the route loaded, so a weak network does not turn it on and off
@@ -91,7 +91,7 @@ class TileLoader:
     self.in_use = False
     self.failing = False
     self.tiles: set[tuple[int, int, int]] = set()  # all loaded tiles, (zoom, x, y)
-    self.spot = None  # a (longitude, latitude) off the route whose tiles are asked for
+    self.around = None  # off the route: the car's (longitude, latitude), its course and its speed
 
   def start(self):
     threading.Thread(target=self._run, daemon=True).start()
@@ -116,23 +116,39 @@ class TileLoader:
     self.in_use = loaded and self.renderer is not None
     return self.renderer if loaded else None
 
-  def renderer_around(self, spot):
-    """The renderer when the tiles around any (longitude, latitude) are loaded. Else None, and the thread loads them."""
+  def renderer_around(self, spot, course=None, speed=0.):
+    """The renderer when the tiles around any (longitude, latitude) are loaded, else None. The thread loads them, and more of them in the direction
+    of the course."""
+    self.around = spot, course, speed
     renderer = self.renderer
-    if renderer is not None and {(renderer.zoom, x, y) for x, y in tiles_around(spot, renderer.zoom)} <= self.tiles:
-      return renderer
-    self.spot = spot
-    return None
+    return renderer if renderer is not None and {(renderer.zoom, x, y) for x, y in tiles_around(spot, renderer.zoom)} <= self.tiles else None
 
-  def _load(self, spots):
+  def _tiles(self, spots, distance=ROADS_M + TILE_STEP_M):
+    """TILE_STEP_M more: the car is between two spots most of the time"""
+    if self.renderer is None:
+      self.renderer = MapRenderer(PMTiles(RemoteTiles()))
+    zoom = self.renderer.zoom
+    return {(zoom, x, y) for spot in spots for x, y in tiles_around(spot, zoom, distance)}
+
+  def _load(self, tiles):
     renderer = self.renderer
-    if renderer is None:
-      renderer = self.renderer = MapRenderer(PMTiles(RemoteTiles()))
-    # TILE_STEP_M more: the car is between two spots most of the time
-    tiles = {(renderer.zoom, x, y) for spot in spots for x, y in tiles_around(spot, renderer.zoom, ROADS_M + TILE_STEP_M)}
     renderer.archive.prefetch(tiles)
     self.tiles |= tiles
     self.failing = False
+
+  def _load_ahead(self, spot, course, speed):
+    """Off the route: a wider area and the way straight ahead, for a stretch without network. Older tiles can be gone from the cache: they are
+    forgotten here. True when something was missing."""
+    tiles = self._tiles([spot], AROUND_M)
+    if course is not None:
+      way = np.arange(0., speed * AROUND_S, TILE_STEP_M)[:, None] / METERS_PER_DEGREE
+      east, north = np.sin(np.radians(course)) / np.cos(np.radians(spot[1])), np.cos(np.radians(course))
+      tiles |= self._tiles(np.array(spot) + way * [east, north])
+    if tiles <= self.tiles:
+      return False
+    self._load(tiles)
+    self.tiles = tiles
+    return True
 
   def _next(self):
     tracker, done = self.job
@@ -142,17 +158,19 @@ class TileLoader:
     return next(((tracker, done, k) for k in range(int(start // SECTION_M), int(end // SECTION_M) + 1) if k not in done), None)
 
   def step(self):
-    """Load one section. True when there may be more to do now."""
-    spot, self.spot = self.spot, None
-    if spot is not None:
-      self._load([spot])
+    """Load the tiles around a car off the route, or one section, or more around the car. True when there may be more to do now."""
+    around, self.around = self.around, None
+    if around is not None:
+      near = self._tiles([around[0]])
+      if not near <= self.tiles:
+        self._load(near)
     job = self._next()
     if job is None:
-      return False
+      return around is not None and self._load_ahead(*around)
     tracker, done, k = job
     s = np.append(np.arange(k * SECTION_M, (k + 1) * SECTION_M, TILE_STEP_M), (k + 1) * SECTION_M)
     spots = np.column_stack([np.interp(s, tracker.distance, tracker.route[:, axis]) for axis in (0, 1)])
-    self._load(spots)
+    self._load(self._tiles(spots))
     done.add(k)
     return True
 
@@ -179,14 +197,16 @@ class TileLoader:
 class ModelMap:
   def __init__(self, params):
     self.params = {k: v for k, v in params.items() if k.startswith('nav.')}
+    self.reads_roads = 'nav.roads_only' in self.params  # the head was trained with a map without a route too
     self.tracker = None
     self.changes: list[tuple] = []
     self.limits = np.empty(0)
     self.driven: deque = deque(maxlen=100)  # (time, m driven since the start), 5 s
     self.progress = None  # (monotonic time of the last used fix, m along the route then)
     self.off_route = False
-    self.screen_failed = False
-    self.heading = None  # the unit vector (east, north) the car drove in last
+    self.around_failed = False
+    self.course = None  # navinput.hold_course
+    self.roads_only = False
     self.reason = ''  # why there is no map input now, for the log
     self.archive = None
     self.roads = lru_cache(maxsize=64)(self._load_roads)
@@ -261,32 +281,41 @@ class ModelMap:
     level = np.concatenate([roads[2] for roads, _, _ in parts])
     return points, first, level
 
-  def turn(self, gps, reverse):
-    """Keeps the car's heading: the GPS course while it drives, smooth, and the last one while it stands."""
-    if gps.speed > HEADING_SPEED:
-      course = np.radians(gps.bearingDeg + (180. if reverse else 0.))
-      new = np.array([np.sin(course), np.cos(course)])
-      mixed = new if self.heading is None or self.heading @ new < 0 else .6 * self.heading + .4 * new
-      self.heading = mixed / np.hypot(*mixed)
-
-  def screen_view(self, spot, renderer):
-    """For the screen only, off the route: the roads and the route around the car at its GPS place, None without a map there."""
-    roads = self.roads_around(spot, renderer.archive, renderer.zoom)
-    if roads is None:
+  def around(self, sm, loader):
+    """While the head has no map with a route: (picture for the screen, picture for a head trained with only the roads, its numbers), None = no map.
+    The car is at its GPS place, which can be off the road. The screen shows the route too, if there is one."""
+    source = latest_gps_source(sm)
+    if loader is None or source is None or (self.tracker is None and not self.reads_roads):
       return None
-    route, distance, progress = self.tracker.route, self.tracker.distance, max(self.tracker.progress, 0.)
-    up = self.heading
-    if up is None:  # the car did not drive yet
-      course = np.radians(self.tracker.pose(progress)[2])
-      up = np.array([np.sin(course), np.cos(course)])
-    window = np.r_[progress, distance[(distance > progress) & (distance < progress + SCREEN_AHEAD_M)], min(progress + SCREEN_AHEAD_M, distance[-1])]
-    window = np.column_stack([np.interp(window, distance, route[:, axis]) for axis in (0, 1)])
-    meters = EARTH_CIRCUMFERENCE * np.cos(np.radians(spot[1]))
-    line = navinput.to_car((mercator(window) - mercator(np.array([spot]))[0]) * [meters, -meters], np.zeros(2), up)
-    picture = np.zeros((3, navinput.PX, navinput.PX), np.uint8)
-    picture[0] = navinput.draw(navinput.to_car(roads[0], np.zeros(2), up), *roads[1:])
-    picture[1] = navinput.draw(line, [0, len(line)], [255])
-    return picture
+    gps, now = sm[source], time.monotonic()
+    spot, course = (gps.longitude, gps.latitude), self.course
+    renderer = loader.renderer_around(spot, course, gps.speed)
+    if renderer is None:
+      return None
+    roads = self.roads_around(spot, renderer.archive, renderer.zoom)
+    if course is None and self.tracker is not None:  # for the screen: the car did not drive yet, the way of the route is up
+      course = self.tracker.pose(max(self.tracker.progress, 0.))[2]
+    if roads is None or course is None:
+      return None
+    speed = sm['carState'].vEgo
+    moved = self.driven_at(now) - self.driven_at(sm.recv_time[source] - GPS_DELAY_S) + max(speed, 0.) * LEAD_S
+    if sm['carState'].gearShifter == GearShifter.reverse:
+      moved = -moved
+    made = navinput.roads_only((0., 0.), course, moved, roads)
+    if made is None:
+      return None
+    picture, numbers = made
+    usable = self.course is not None and sm.alive['carState'] and gps.horizontalAccuracy <= GPS_ACCURACY_M
+    shown = picture.copy()
+    if self.tracker is not None:
+      route, distance, progress = self.tracker.route, self.tracker.distance, max(self.tracker.progress, 0.)
+      window = np.r_[progress, distance[(distance > progress) & (distance < progress + SCREEN_AHEAD_M)], min(progress + SCREEN_AHEAD_M, distance[-1])]
+      window = np.column_stack([np.interp(window, distance, route[:, axis]) for axis in (0, 1)])
+      meters = EARTH_CIRCUMFERENCE * np.cos(np.radians(spot[1]))
+      up = np.array([np.sin(np.radians(course)), np.cos(np.radians(course))])
+      line = navinput.to_car((mercator(window) - mercator(np.array([spot]))[0]) * [meters, -meters], moved * up, up)
+      shown[1] = navinput.draw(line, [0, len(line)], [255])
+    return shown, picture if usable else None, numbers
 
   def update(self, sm, renderer, loader=None):
     """The navModelInput message; not valid when the head must run without a map, then with only a picture for the screen, if there can be one.
@@ -299,27 +328,30 @@ class ModelMap:
         cloudlog.exception("mapsd: the model has no map: error")
       msg = messaging.new_message('navModelInput', valid=False)
     try:
-      picture = self.screen(sm, msg.valid, loader)
-      if picture is not None:
-        msg.navModelInput.picture = zlib.compress(picture.tobytes(), 1)
+      source = latest_gps_source(sm)
+      if source is not None:
+        self.course = navinput.hold_course(self.course, sm[source].bearingDeg, sm[source].speed, sm['carState'].gearShifter == GearShifter.reverse)
+      if not msg.valid:
+        self.fill_around(msg, self.around(sm, loader))
     except Exception:
-      if not self.screen_failed:
-        self.screen_failed = True
-        cloudlog.exception("mapsd: no picture for the screen")
+      if not self.around_failed:
+        self.around_failed = True
+        cloudlog.exception("mapsd: no map around the car")
     return msg
 
-  def screen(self, sm, used, loader):
-    """The picture for the screen while the model has no map (used = False), None = none"""
-    source = latest_gps_source(sm)
-    if source is None:
-      return None
-    gps = sm[source]
-    self.turn(gps, sm['carState'].gearShifter == GearShifter.reverse)
-    if used or self.tracker is None or loader is None:
-      return None
-    spot = gps.longitude, gps.latitude
-    renderer = loader.renderer_around(spot)
-    return self.screen_view(spot, renderer) if renderer is not None else None
+  def fill_around(self, msg, made):
+    start = time.monotonic()
+    shown, picture, numbers = made if made is not None else (None, None, None)
+    roads_only = picture is not None and self.reads_roads
+    if roads_only:
+      msg.navModelInput = {'feature': navinput.encode(self.params, picture, numbers).tolist(), 'numbers': numbers.tolist(), 'roadsOnly': True,
+                           'targetMonoTime': int((start + LEAD_S) * 1e9), 'renderTime': time.monotonic() - start}
+      msg.valid = True
+    if shown is not None:
+      msg.navModelInput.picture = zlib.compress(shown.tobytes(), 1)
+    if roads_only != self.roads_only:
+      self.roads_only = roads_only
+      cloudlog.warning(f"mapsd: the model {'reads' if roads_only else 'does not read'} the roads around the car")
 
   def make(self, sm, renderer):
     start = now = time.monotonic()

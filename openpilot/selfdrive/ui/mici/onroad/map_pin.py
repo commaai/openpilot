@@ -9,6 +9,7 @@ from openpilot.system.ui.widgets import Widget
 
 HOLD_SECONDS = 1.0  # a shorter gap does not change the pin
 USED = rl.Color(60, 140, 255, 255)
+USED_ROADS_ONLY = USED  # there is no route, or the car is off it: the model reads only the roads around the car
 NOT_USED = rl.Color(150, 150, 150, 255)
 
 RADIUS = 11.5    # of the round part of the pin
@@ -39,15 +40,17 @@ class MapPin(Widget):
     super().__init__()
     self._texture = pin_texture()
     self._used_time = float('-inf')
+    self._used_color = USED
     self._used_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
   def _update_state(self):
     if ui_state.sm.updated['modelV2'] and ui_state.sm['modelV2'].parallaxNav:
       self._used_time = rl.get_time()
+      self._used_color = USED_ROADS_ONLY if ui_state.sm['navModelInput'].roadsOnly else USED
     self._used_filter.update(rl.get_time() - self._used_time < HOLD_SECONDS)
 
   def _render(self, rect: rl.Rectangle):
     """In the rect of the steering wheel"""
     x = rect.x + rect.width / 2 + OFFSET[0] - self._texture.width / 2
     y = rect.y + rect.height - WHEEL_MARGIN - WHEEL_SIZE / 2 + OFFSET[1] - self._texture.height / 2
-    rl.draw_texture_ex(self._texture, rl.Vector2(x, y), 0.0, 1.0, lerp_color(NOT_USED, USED, self._used_filter.x))
+    rl.draw_texture_ex(self._texture, rl.Vector2(x, y), 0.0, 1.0, lerp_color(NOT_USED, self._used_color, self._used_filter.x))
