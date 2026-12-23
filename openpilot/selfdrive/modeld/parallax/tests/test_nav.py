@@ -20,11 +20,16 @@ SHAPES = {'c1.weight': (16, 3, 4, 4), 'c1.bias': (16,), 'c2.weight': (32, 16, 3,
           'told.bias': (64,), 'told2.weight': (64, 64), 'told2.bias': (64,), 'mix.weight': (128, navinput.FEATURE + 32), 'mix.bias': (128,)}
 
 
-def nav_case(side=1):
-  """a made-up crossing: the route turns off 80 m ahead to the side (1 right, -1 left)"""
+def nav_case(side=1, own_place=False, joined=True):
+  """a made-up crossing: the route turns off 80 m ahead to the side (1 right, -1 left). own_place: for a head with nav.roads_only 2, the car is 3 m
+  beside the route's line, or 40 m from its start when it did not join it yet"""
   line = np.array([[0., -60.], [0., 80.], [side * 900., 80.]])
   roads = np.array([[0., -500.], [0., 500.], [-500., 80.], [500., 80.]]), [0, 2, 4], [175, 135]
-  made = navinput.nav_input(line, 60., [(140., 'turn', side)], roads, 56., 72., 80.)
+  changes, limits = [(140., 'turn', side)], (56., 72., 80.)
+  if own_place:
+    made = mapinput.nav_input(*(((3., -1.), 4., 1.) if joined else ((40., -70.), 300., 0.)), roads, (line, 60. if joined else None, changes, *limits))
+  else:
+    made = navinput.nav_input(line, 60., changes, roads, *limits)
   assert made is not None
   return made
 
@@ -71,14 +76,16 @@ class TestHead(unittest.TestCase):
 
   def test_training_reference(self):
     reference = json.loads(v4.MANIFEST.read_text()).get('nav_reference')
-    if 'nav.out.weight' not in v4.weights():
+    weights = v4.weights()
+    if 'nav.out.weight' not in weights:
       self.skipTest('weights without a map input')
     assert reference is not None
+    own_place = 'nav.roads_only' in weights and weights['nav.roads_only'][0] == 2
     model = V4Head()
-    for side, cases in zip((1, -1), reference, strict=True):
-      feature = navinput.encode(v4.weights(), *nav_case(side))
-      for case, expected in enumerate(cases):
-        np.testing.assert_allclose(model.predict(*inputs(case), nav=feature), expected, atol=.0002, rtol=.0001)
+    for case, cases in zip([(1, True), (-1, True), (1, False)] if own_place else [(1, False), (-1, False)], reference, strict=True):
+      feature = mapinput.encode(weights, *nav_case(case[0], own_place, case[1]))
+      for i, expected in enumerate(cases):
+        np.testing.assert_allclose(model.predict(*inputs(i), nav=feature), expected, atol=.0002, rtol=.0001)
 
 
 class TestPicture(unittest.TestCase):

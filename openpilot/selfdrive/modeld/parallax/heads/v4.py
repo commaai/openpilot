@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import navinput
+from .. import mapinput, navinput
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
@@ -237,7 +237,7 @@ class V4Head(Head):
     if self.has_audio and audio is not None and audio[1].any():
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
     if self.has_nav and nav is not None:
-      root = root + navinput.read(self.params, ask[0], nav)[None]
+      root = root + mapinput.read(self.params, ask[0], nav)[None]
     hidden = None
     have = np.array([t is not None for t in side_tokens]) if self.side is not None and side_tokens is not None else np.zeros(8, bool)
     # no slot with tokens: the head without side cells (exactly)
