@@ -143,6 +143,8 @@ def _read_smaps(pid: int) -> SmapsData:
     result: SmapsData = {'pss': 0, 'pss_anon': 0, 'pss_shmem': 0}
     with open(f'/proc/{pid}/{_smaps_path}', 'rb') as f:
       for line in f:
+        if not line.startswith(b'Pss'):
+          continue
         parts = line.split()
         if len(parts) >= 2 and parts[0] in _SMAPS_KEYS:
           val = int(parts[1]) * 1024  # kB -> bytes
