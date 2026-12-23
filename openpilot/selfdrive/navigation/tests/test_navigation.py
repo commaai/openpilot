@@ -268,6 +268,7 @@ class TestRouteEngine(unittest.TestCase):
   def setUp(self):
     self.home = self.enterContext(tempfile.TemporaryDirectory())
     self.enterContext(patch.object(course.Paths, 'comma_home', return_value=self.home))
+    self.enterContext(patch.object(course, 'PC', True))  # also on a device: never its own file
     self.pm = MagicMock()
     self.values = {'NavDestination': {'latitude': 0, 'longitude': 0.002}, 'LanguageSetting': 'main_en'}
     self.sm = MagicMock()
@@ -539,6 +540,7 @@ class TestDirection(unittest.TestCase):
   def setUp(self):
     self.home = self.enterContext(tempfile.TemporaryDirectory())
     self.enterContext(patch.object(course.Paths, 'comma_home', return_value=self.home))
+    self.enterContext(patch.object(course, 'PC', True))  # also on a device: never its own file
     self.pm = MagicMock()
     self.values = {'NavDestination': {'latitude': 2000 * METER, 'longitude': 2000 * METER}}
     self.sm = MagicMock(frame=1)

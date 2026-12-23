@@ -30,6 +30,7 @@ class TestModelMap(unittest.TestCase):
     self.renderer = SimpleNamespace(archive=MagicMock(), zoom=ZOOM)
     home = self.enterContext(tempfile.TemporaryDirectory())
     self.enterContext(patch.object(course.Paths, 'comma_home', return_value=home))
+    self.enterContext(patch.object(course, 'PC', True))  # also on a device: never its own file
     self.map = ModelMap({'nav.x': 0, 'other': 0})
     self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
     self.enterContext(patch.object(mapinput, 'encode', self.encode))
