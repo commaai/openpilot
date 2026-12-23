@@ -215,7 +215,8 @@ class TestModelMap(unittest.TestCase):
     valid, picture, args = update(longitude=0., latitude=1560 * NORTH, bearingDeg=0.)
     self.assertTrue(valid and args[4] is None and not picture[1:].any())
     self.map.set_route(messaging.new_message('navRoute').navRoute, self.map.tracker)
-    self.assertIsNone(update()[2][4][1])
+    vars(self.gps).update(latitude=200 * NORTH)  # beside its start again, the route is in the picture
+    self.assertIsNone(update(longitude=60 * NORTH)[2][4][1])
     self.map.set_route(messaging.new_message('navRoute').navRoute, None)
     self.assertIsNone(update()[2][4])
     self.assertFalse(update(horizontalAccuracy=50.)[0])
@@ -235,6 +236,21 @@ class TestModelMap(unittest.TestCase):
     self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
     self.assertTrue(len(msg.navModelInput.picture))  # the screen still shows the route
     self.encode.assert_not_called()
+
+  def test_own_place_far_from_the_route(self):
+    """The route is outside the picture: the roads alone, no disc and no numbers, as without a destination"""
+    self.map.trained = 2
+    self.car.vEgo = self.gps.speed = 2.
+    pictures = []
+    for tracker in (self.map.tracker, None):
+      self.map.set_route(messaging.new_message('navRoute').navRoute, tracker)
+      vars(self.gps).update(longitude=-900 * NORTH, latitude=5 * NORTH, bearingDeg=270.)
+      self.map.look(self.sm)
+      msg = self.map.update(self.sm, self.renderer, MagicMock(renderer_around=MagicMock(return_value=self.renderer)))
+      self.assertTrue(msg.valid and msg.navModelInput.roadsOnly)
+      self.assertFalse(any(msg.navModelInput.numbers))
+      pictures.append(np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX))
+    self.assertTrue(pictures[0][0].any() and not pictures[0][1:].any())
 
   def test_moved_in_reverse(self):
     self.car.gearShifter = model_map.GearShifter.reverse

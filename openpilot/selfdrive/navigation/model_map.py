@@ -382,7 +382,12 @@ class ModelMap:
       if course is None:  # only for the screen: the car did not drive yet, the way of the route is up
         course = self.tracker.pose(max(self.tracker.progress, 0.))[2]
     roads = self.roads_around(spot, renderer.archive, renderer.zoom) or (np.empty((0, 2)), np.zeros(1, int), np.empty(0, np.uint8))
-    made = mapinput.nav_input((0., 0.), course, self.moved(sm, source, now), roads, route)
+    moved = self.moved(sm, source, now)
+    made = mapinput.nav_input((0., 0.), course, moved, roads, route)
+    if made is not None and route is not None and not made[0][1].any():
+      # the route is outside the picture: training has no such map (only the disc at the edge), it has the roads alone
+      route = None
+      made = mapinput.nav_input((0., 0.), course, moved, roads)
     if made is None:
       return msg, 'the course is not known' if course is None else 'nothing is mapped here'
     picture, numbers = made
