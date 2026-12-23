@@ -118,10 +118,10 @@ class ModelLayoutMici(NavScroller):
 
     self._plan_view = PlanViewToggle()
     # one line: a second subtitle line under a title does not fit the row
-    self._blinker_alerts = BigToggle("blinker alerts", "signal or reverse",
+    self._blinker_alerts = BigToggle("blinker alerts", "asks you to signal",
                                      initial_state=ui_state.params.get("ParallaxModelRequests", return_default=True),
                                      toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxModelRequests", checked),
-                                     description="An alert with a beep when the model asks you to signal or shift to reverse.\n" +
+                                     description="An alert with a beep when the model asks you to signal.\n" +
                                                  "Only models that can ask show it.")
     self._scene = SceneToggle()
     # read by modeld about once a second, so it also changes while driving

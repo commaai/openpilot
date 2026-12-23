@@ -34,6 +34,15 @@ def test_turned_off():
   assert LEFT in run(mr, requests_msg(left=0.9), 0.1)[0]
 
 
+def test_turned_off_keeps_reverse():
+  # the setting is only for the blinker requests
+  msg = requests_msg(left=0.9)
+  msg.reverseProbs = [0.9] * len(HORIZONS)
+  events = run(ModelRequests(), msg, 1., enabled=False)
+  assert EventName.modelRequestReverse in events[-1]
+  assert not any(LEFT in e or RIGHT in e for e in events)
+
+
 def first_cycle(events_per_cycle, event):
   return next((i for i, events in enumerate(events_per_cycle) if event in events), None)
 
