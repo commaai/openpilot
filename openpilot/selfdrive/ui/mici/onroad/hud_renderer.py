@@ -101,6 +101,7 @@ class HudRenderer(Widget):
 
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
+    self._wheel_over_camera = False
 
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
@@ -127,6 +128,10 @@ class HudRenderer(Widget):
   def set_wheel_critical_icon(self, critical: bool):
     """Set the wheel icon to critical or normal state."""
     self._show_wheel_critical = critical
+
+  def set_wheel_over_camera(self, wheel_over_camera: bool):
+    """Set whether the steering wheel is in the bottom left corner of the camera view, in place of the side panel."""
+    self._wheel_over_camera = wheel_over_camera
 
   def set_torque_bar_hidden(self, hidden: bool):
     self._torque_bar.set_hidden(hidden)
@@ -211,7 +216,9 @@ class HudRenderer(Widget):
     if alpha < 1e-2:
       return
 
-    pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
+    # right of the steering wheel and its map pin, above the torque bar
+    x, bottom_margin = (92, 52) if self._wheel_over_camera else (14, 10)
+    pos = rl.Vector2(rect.x + x, rect.y + rect.height - bottom_margin - icon.height)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
