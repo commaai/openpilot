@@ -130,6 +130,8 @@ def manager_thread() -> None:
 
     if started and not started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
+      # the cabin camera preview may already have this running with the last drive's lockout
+      managed_processes['dmonitoringd'].stop()
     elif not started and started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
 

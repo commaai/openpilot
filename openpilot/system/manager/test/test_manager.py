@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import signal
 import unittest
 
 from openpilot.common.test import OpenpilotTestCase
@@ -38,6 +39,18 @@ class TestManager(OpenpilotTestCase):
         assert params.get(k) == default_value
     assert params.get("OpenpilotEnabledToggle")
     assert params.get("RouteCount") == 0
+
+  def test_dmonitoringd_restarts_onroad(self, mocker):
+    dmonitoringd = managed_processes["dmonitoringd"]
+    mocker.patch.object(dmonitoringd, "launcher", lambda *_: signal.pause())
+    mocker.patch.object(manager, "ensure_running", lambda *_, **__: dmonitoringd.start())
+    mocker.patch.object(manager, "messaging").SubMaster.return_value["deviceState"].started = True
+    Params().put_bool("DoShutdown", True, block=True)  # stop after one loop
+
+    dmonitoringd.start()
+    preview_proc = dmonitoringd.proc
+    manager.manager_thread()
+    assert dmonitoringd.proc not in (None, preview_proc)
 
 
 if __name__ == "__main__":
