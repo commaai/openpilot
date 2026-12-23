@@ -62,9 +62,9 @@ def limits_at(limits, distance, s):
   return float(limits[now]), float(limits[k]), float(distance[k] - s)
 
 
-def tiles_around(spot, zoom):
-  """The map tiles within ROADS_M of a (longitude, latitude)."""
-  origin, reach = mercator(np.array([spot]))[0], ROADS_M / (EARTH_CIRCUMFERENCE * np.cos(np.radians(spot[1])))
+def tiles_around(spot, zoom, distance=ROADS_M):
+  """The map tiles within so many meters of a (longitude, latitude)."""
+  origin, reach = mercator(np.array([spot]))[0], distance / (EARTH_CIRCUMFERENCE * np.cos(np.radians(spot[1])))
   count = 1 << zoom
   low, high = (np.floor((origin + d * reach) * count).astype(int).tolist() for d in (-1, 1))
   return [(x % count, y) for x in range(low[0], high[0] + 1) for y in range(low[1], high[1] + 1)]
@@ -128,7 +128,8 @@ class TileLoader:
     renderer = self.renderer
     if renderer is None:
       renderer = self.renderer = MapRenderer(PMTiles(RemoteTiles()))
-    tiles = {(renderer.zoom, x, y) for spot in spots for x, y in tiles_around(spot, renderer.zoom)}
+    # TILE_STEP_M more: the car is between two spots most of the time
+    tiles = {(renderer.zoom, x, y) for spot in spots for x, y in tiles_around(spot, renderer.zoom, ROADS_M + TILE_STEP_M)}
     renderer.archive.prefetch(tiles)
     self.tiles |= tiles
     self.failing = False

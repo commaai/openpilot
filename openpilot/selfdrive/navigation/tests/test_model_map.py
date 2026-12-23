@@ -175,6 +175,20 @@ class TestTileLoader(unittest.TestCase):
       loader.failed(error)
       self.assertIsNone(loader.renderer_at(62e3))
 
+  def test_every_place_is_loaded(self):
+    """The map loop must never ask the network: the tiles around every place between two loaded spots are there too."""
+    self.enterContext(patch.object(model_map, 'RemoteTiles'))
+    self.enterContext(patch.object(model_map, 'PMTiles'))
+    self.enterContext(patch.object(model_map, 'MapRenderer', return_value=MagicMock(zoom=ZOOM)))
+    loader = TileLoader()
+    tracker = RouteTracker(np.array([(0, 0), (31e3 * NORTH, 17e3 * NORTH), (34e3 * NORTH, 40e3 * NORTH)]))
+    loader.set_route(tracker)
+    tracker.project(0, 0)
+    while loader.step():
+      pass
+    for s in np.arange(0, tracker.distance[-1], 10):
+      self.assertIsNotNone(loader.renderer_around(tracker.pose(s)[:2]), s)
+
   def test_tiles_off_the_route(self):
     self.enterContext(patch.object(model_map, 'RemoteTiles'))
     self.enterContext(patch.object(model_map, 'PMTiles'))
