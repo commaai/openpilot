@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -9,6 +10,7 @@ from msgq.visionipc import VisionIpcServer
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
@@ -19,19 +21,37 @@ RETRY_SECONDS = 10
 
 
 class MapsD:
-  def __init__(self, heading_half_window: float | None = None):
+  def __init__(self, heading_half_window: float | None = None, model_path: Path | None = None):
     self.renderer = None
     self.tracker = None
     self.route = np.empty((0, 2))
     self.prefetched = False
     self.retry_at = 0.0
+    self._explicit_window = heading_half_window
+    self._model_path = model_path
+    self._chestnut = False
+    self.heading_half_window = self._resolve_heading_half_window(chestnut=False)
+
+  def _resolve_heading_half_window(self, *, chestnut: bool) -> float:
+    if self._explicit_window is not None:
+      return float(self._explicit_window)
     env_w = os.getenv('MAPSD_HEADING_HALF_WINDOW')
-    self.heading_half_window = float(env_w) if heading_half_window is None and env_w else (
-      HEADING_HALF_WINDOW if heading_half_window is None else float(heading_half_window)
-    )
+    if env_w:
+      return float(env_w)
+    meta_w = model_nav_heading_half_window(self._model_path, chestnut=chestnut)
+    if meta_w is not None:
+      return meta_w
+    return HEADING_HALF_WINDOW
 
   def update(self, sm) -> tuple[np.ndarray, int]:
     """The map frame for the latest messages: black with a zero timestamp without a usable map, never stale."""
+    if self._explicit_window is None and self._model_path is None and 'modelV2' in sm.services and sm.seen.get('modelV2', False):
+      chestnut = bool(sm['modelV2'].big)
+      if chestnut != self._chestnut:
+        self._chestnut = chestnut
+        self.heading_half_window = self._resolve_heading_half_window(chestnut=chestnut)
+        if self.tracker is not None:
+          self.tracker.heading_half_window = self.heading_half_window
     if sm.updated['navRoute']:
       route = np.array([(c.longitude, c.latitude) for c in sm['navRoute'].coordinates], dtype=np.float64).reshape((-1, 2))
       if not np.array_equal(route, self.route):
@@ -70,7 +90,8 @@ class MapsD:
 
 def main():
   rk = Ratekeeper(20.0)
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute', 'modelV2'],
+                           ignore_alive=['modelV2'], ignore_avg_freq=['modelV2'], ignore_valid=['modelV2'])
   server = VisionIpcServer('mapsd')
   server.create_buffers_with_sizes(VisionStreamType.VISION_STREAM_MAP, 4, SIZE, SIZE, SIZE * SIZE, SIZE, SIZE * SIZE)
   server.start_listener()

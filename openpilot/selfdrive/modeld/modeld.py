@@ -51,6 +51,34 @@ LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+NAV_STALE_TIMEOUT = 1.5
+
+
+def gate_nav_inputs(
+  nav_map: np.ndarray,
+  zero_nav_map: np.ndarray,
+  nav_vec: np.ndarray,
+  zero_nav_vec: np.ndarray,
+  vec_desire: np.ndarray,
+  *,
+  has_map: bool,
+  has_navigation: bool,
+  map_ok: bool,
+  nav_ok: bool,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+  """Drop map and instruction together when either is stale/invalid so the model never sees half-valid nav inputs."""
+  if has_map and has_navigation:
+    active = map_ok and nav_ok
+    if active:
+      vec_desire[[1, 2, 5, 6]] = 0.0
+    return (nav_map if active else zero_nav_map), (nav_vec if active else zero_nav_vec)
+  if has_map:
+    if map_ok:
+      vec_desire[[1, 2, 5, 6]] = 0.0
+    return (nav_map if map_ok else zero_nav_map), None
+  if has_navigation:
+    return None, (nav_vec if nav_ok else zero_nav_vec)
+  return None, None
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -167,6 +195,8 @@ class ModelState:
     self.has_navigation = 'navigation' in self.input_shapes
     self.nav_distance_mode = str(self.model_metadata.get('nav_distance_mode', 'linear'))
     self.nav_include_destination = str(self.model_metadata.get('nav_include_destination', '0')) == '1'
+    raw_hw = self.model_metadata.get('nav_heading_half_window')
+    self.nav_heading_half_window = float(raw_hw) if raw_hw is not None else None
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
@@ -378,7 +408,9 @@ def main(demo=False):
   last_map_connect = -1.0
   map_buf_shape = model.input_shapes['nav_map'][0] if model.has_map else (1, 1, 256, 256)
   nav_map_arr = np.zeros(map_buf_shape, dtype=np.float32)
+  zero_nav_map_arr = np.zeros(map_buf_shape, dtype=np.float32)
   nav_vec_arr = np.zeros((1, NAV_VECTOR_LEN), dtype=np.float32)
+  zero_nav_vec_arr = np.zeros((1, NAV_VECTOR_LEN), dtype=np.float32)
   last_map_ts = 0.0
 
   publish_state = PublishState()
@@ -488,35 +520,44 @@ def main(demo=False):
       'traffic_convention': traffic_convention,
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
+    now_nav = time.monotonic()
+    map_ok = False
     if model.has_map:
-      now_map = time.monotonic()
-      if not vipc_client_map.is_connected() and (now_map - last_map_connect) >= 1.0:
-        last_map_connect = now_map
+      if not vipc_client_map.is_connected() and (now_nav - last_map_connect) >= 1.0:
+        last_map_connect = now_nav
         vipc_client_map.connect(False)
       if vipc_client_map.is_connected():
         mbuf = vipc_client_map.recv(timeout_ms=0)
         if mbuf is not None:
           if vipc_client_map.timestamp_sof > 0:
             nav_map_arr[:] = np.frombuffer(mbuf.data, dtype=np.uint8, count=nav_map_arr.size).reshape(nav_map_arr.shape)
-            last_map_ts = now_map
+            last_map_ts = now_nav
           else:
             nav_map_arr.fill(0.0)
             last_map_ts = 0.0
-      if last_map_ts > 0.0 and (now_map - last_map_ts) > 1.5:
+      if last_map_ts > 0.0 and (now_nav - last_map_ts) > NAV_STALE_TIMEOUT:
         nav_map_arr.fill(0.0)
         last_map_ts = 0.0
-      if last_map_ts > 0.0:
-        vec_desire[[1, 2, 5, 6]] = 0.0
-      inputs['nav_map'] = nav_map_arr
+      map_ok = last_map_ts > 0.0
+    nav_ok = False
     if model.has_navigation:
       ni = sm['navInstruction']
-      nav_ok = sm.valid['navInstruction'] and sm.alive['navInstruction']
+      nav_fresh = sm.recv_time['navInstruction'] > 0.0 and (now_nav - sm.recv_time['navInstruction']) <= NAV_STALE_TIMEOUT
+      nav_ok = sm.valid['navInstruction'] and sm.alive['navInstruction'] and nav_fresh
       encode_nav_instruction(
         ni.maneuverType, ni.maneuverModifier, float(ni.maneuverDistance),
         valid=nav_ok, distance_mode=model.nav_distance_mode,
         include_destination=model.nav_include_destination, out=nav_vec_arr,
       )
-      inputs['navigation'] = nav_vec_arr
+    if model.has_map or model.has_navigation:
+      gated_map, gated_nav = gate_nav_inputs(
+        nav_map_arr, zero_nav_map_arr, nav_vec_arr, zero_nav_vec_arr, vec_desire,
+        has_map=model.has_map, has_navigation=model.has_navigation, map_ok=map_ok, nav_ok=nav_ok,
+      )
+      if gated_map is not None:
+        inputs['nav_map'] = gated_map
+      if gated_nav is not None:
+        inputs['navigation'] = gated_nav
 
     mt1 = time.perf_counter()
     try:

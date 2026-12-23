@@ -1,4 +1,7 @@
 import gzip
+import io
+import json
+import pickle
 import re
 import struct
 import tempfile
@@ -16,11 +19,15 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window, read_model_metadata
+from openpilot.selfdrive.modeld.modeld import gate_nav_inputs
 from openpilot.selfdrive.navigation.mapsd import MapsD
-from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
+from openpilot.selfdrive.navigation.navd import (
+  MANEUVER_TRANSITION_THRESHOLD, RECOMPUTE_HOLD, REROUTE_TIME_MIN, ROUTE_RESEND_PERIOD, UPDATE_FREQ, RouteEngine, set_banner,
+)
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
-from openpilot.selfdrive.navigation.route import RouteTracker
+from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, RouteTracker
 from openpilot.selfdrive.navigation.tiles import RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_lines, decode_roads
 
@@ -89,13 +96,13 @@ def mapbox_response(steps):
   return response
 
 
-def route_engine(sm, pm, values):
+def route_engine(sm, pm, values, clock=time.monotonic):
   params = MagicMock()
   params.get.side_effect = values.get
   params.remove.side_effect = lambda key: values.pop(key, None)
   with patch('openpilot.selfdrive.navigation.navd.Api') as api:
     api.return_value.get_token.return_value = 'test-token'
-    return RouteEngine(sm, pm, params=params)
+    return RouteEngine(sm, pm, params=params, clock=clock)
 
 
 class RangeServer(ThreadingHTTPServer):
@@ -259,13 +266,14 @@ class TestRemoteTiles(TileServerCase):
 class TestRouteEngine(unittest.TestCase):
   def setUp(self):
     self.pm = MagicMock()
+    self.now = 100.0
     self.values = {'NavDestination': {'latitude': 0, 'longitude': 0.002}, 'LanguageSetting': 'main_en'}
     self.sm = MagicMock()
     self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
     self.sm.logMonoTime = dict.fromkeys(self.sm.valid, time.monotonic_ns())
     self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic())
     self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90)
-    self.engine = route_engine(self.sm, self.pm, self.values)
+    self.engine = route_engine(self.sm, self.pm, self.values, clock=lambda: self.now)
     self.engine.last_position, self.engine.last_bearing = (0, 0), 90
     distance = 111.195  # Mapbox's length of 0.001 degrees at the equator
     self.response = mapbox_response([
@@ -312,30 +320,37 @@ class TestRouteEngine(unittest.TestCase):
 
   def test_route_sent_on_change_and_periodically(self):
     sent = lambda: sum(call.args[0] == 'navRoute' for call in self.pm.send.call_args_list)  # noqa: E731
-    self.sm.frame = 1
     with patch('requests.get', return_value=self.response):
       self.engine.update()  # the route to a new destination is sent once
+      self.now += 1.0
       self.engine.update()
     self.assertEqual(sent(), 1)
-    self.sm.frame = ROUTE_RESEND_PERIOD  # and again periodically, for a mapsd that started after it
+    self.now += ROUTE_RESEND_PERIOD  # and again periodically in seconds, regardless of update frequency
     self.engine.update()
     self.assertEqual(sent(), 2)
 
   def test_maneuvers_and_rerouting(self):
+    self.assertGreaterEqual(UPDATE_FREQ, 5.0)
+    self.assertEqual(MANEUVER_TRANSITION_THRESHOLD, 15.0)
     self.load_route()
-    self.engine.last_position = (0, 0.001)  # 111 m off route: reroute after a few consecutive misses
-    for _ in range(REROUTE_COUNTER_MIN):
+    self.engine.last_position = (0, 0.001)  # 111 m off route: reroute after REROUTE_TIME_MIN seconds off route
+    for _ in range(int(REROUTE_TIME_MIN * UPDATE_FREQ)):
       self.assertFalse(self.engine.should_recompute())
+      self.now += 1.0 / UPDATE_FREQ
     self.assertTrue(self.engine.should_recompute())
     with patch('requests.get') as get:
       self.engine.recompute_route(gps_ok=False)  # but not while the GPS drifts in a tunnel
       get.assert_not_called()
     with patch('requests.get', return_value=self.response) as get:
       self.engine.recompute_route(gps_ok=True)
-      self.engine.reroute_counter = REROUTE_COUNTER_MIN  # still off route, but an immediate second recompute is held back
+      self.engine.off_route_since = self.now - REROUTE_TIME_MIN  # still off route, but held back for RECOMPUTE_HOLD seconds
+      self.now += 0.5
       self.engine.recompute_route(gps_ok=True)
       self.assertEqual(get.call_count, 1)
-    self.engine.last_position = (0.0012, 0)  # past the first maneuver
+      self.now += RECOMPUTE_HOLD
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+    self.engine.last_position = (0.0012, 0)  # 22 m past the first maneuver (> 15 m hold): switches before publishing
     self.engine.send_instruction()
     self.assertEqual(self.engine.step_idx, 1)
     self.engine.last_position = (0.00215, 0)  # 17 m past the destination: arrived, but the route is kept nearby
@@ -345,6 +360,87 @@ class TestRouteEngine(unittest.TestCase):
     self.engine.send_instruction()
     self.assertIsNone(self.engine.route)
     self.assertNotIn('NavDestination', self.values)
+
+  def test_turns_close_turns_uturn_and_missed_turn(self):
+    m = METER
+    # Route: 200 m north -> 90 deg right (200 m east) -> 90 deg left (100 m north) -> two close turns (20 m east, 100 m north) -> U-turn (10 m east, 150 m south)
+    steps = [
+      {'geometry': {'coordinates': [[0, 0], [0, 200 * m]]}, 'distance': 200, 'duration': 20,
+       'bannerInstructions': [{'distanceAlongGeometry': 200, 'primary': {'text': 'Right', 'type': 'turn', 'modifier': 'right'}}]},
+      {'geometry': {'coordinates': [[0, 200 * m], [200 * m, 200 * m]]}, 'distance': 200, 'duration': 20,
+       'bannerInstructions': [{'distanceAlongGeometry': 200, 'primary': {'text': 'Left', 'type': 'turn', 'modifier': 'left'}}]},
+      {'geometry': {'coordinates': [[200 * m, 200 * m], [200 * m, 300 * m]]}, 'distance': 100, 'duration': 10,
+       'bannerInstructions': [{'distanceAlongGeometry': 100, 'primary': {'text': 'Right', 'type': 'turn', 'modifier': 'right'}}]},
+      {'geometry': {'coordinates': [[200 * m, 300 * m], [220 * m, 300 * m]]}, 'distance': 20, 'duration': 2,
+       'bannerInstructions': [{'distanceAlongGeometry': 20, 'primary': {'text': 'Left', 'type': 'turn', 'modifier': 'left'}}]},
+      {'geometry': {'coordinates': [[220 * m, 300 * m], [220 * m, 400 * m]]}, 'distance': 100, 'duration': 10,
+       'bannerInstructions': [{'distanceAlongGeometry': 100, 'primary': {'text': 'Uturn', 'type': 'turn', 'modifier': 'uturn'}}]},
+      {'geometry': {'coordinates': [[220 * m, 400 * m], [230 * m, 400 * m], [230 * m, 250 * m]]}, 'distance': 160, 'duration': 16,
+       'bannerInstructions': [{'distanceAlongGeometry': 160, 'primary': {'text': 'Arrive', 'type': 'arrive', 'modifier': ''}}]},
+      {'geometry': {'coordinates': [[230 * m, 250 * m], [230 * m, 250 * m]]}, 'distance': 0, 'duration': 0, 'bannerInstructions': []},
+    ]
+    self.engine.set_route(steps)
+    self.engine.nav_destination = (230 * m, 250 * m)
+    # 1. Normal 90 deg right turn after a 200 m straight block: must NOT reroute, must transition right after 15 m.
+    for d in (100, 195, 200):
+      self.engine.last_position = (0, d * m)
+      self.assertFalse(self.engine.should_recompute())
+      self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 0)
+    for x in (5, 10, 14):
+      self.engine.last_position = (x * m, 200 * m)
+      self.assertFalse(self.engine.should_recompute())
+      self.engine.send_instruction()
+      self.assertEqual(self.engine.step_idx, 0)
+    self.engine.last_position = (16 * m, 200 * m)
+    self.assertFalse(self.engine.should_recompute())
+    self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 1)  # switched BEFORE publishing
+    self.assertEqual(self.last_message('navInstruction').navInstruction.maneuverModifier, 'left')
+    for x in (30, 50, 100, 200):
+      self.now += 1.0
+      self.engine.last_position = (x * m, 200 * m)
+      self.assertFalse(self.engine.should_recompute())
+      self.engine.send_instruction()
+    # 2. Normal 90 deg left turn + two turns 20 m apart:
+    self.engine.last_position = (200 * m, 216 * m)
+    self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 2)
+    self.engine.last_position = (200 * m, 300 * m)
+    self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 2)
+    self.engine.last_position = (216 * m, 300 * m)  # 16 m past step 2 -> step 3 (4 m before step 3's left turn!)
+    self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 3)
+    self.assertAlmostEqual(self.last_message('navInstruction').navInstruction.maneuverDistance, 4.0, delta=0.5)
+    self.engine.last_position = (220 * m, 316 * m)  # 16 m past step 3 -> step 4 (U-turn)
+    self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 4)
+    # 3. 180 deg U-turn: advances cleanly past turn without reroute
+    for pt in [(220 * m, 380 * m), (220 * m, 400 * m), (230 * m, 400 * m), (230 * m, 390 * m)]:
+      self.now += 1.0
+      self.engine.last_position = pt
+      self.assertFalse(self.engine.should_recompute())
+      self.engine.send_instruction()
+    self.assertEqual(self.engine.step_idx, 5)
+    self.assertEqual(self.last_message('navInstruction').navInstruction.maneuverType, 'arrive')
+
+    # 4. Genuinely missed 90 deg turn: driving straight north at 10 m/s past the 200 m corner MUST trigger reroute
+    # (2.5 s to exceed REROUTE_DISTANCE=25 m, then REROUTE_TIME_MIN=3.0 s continuously off-route -> fires at step_k=56).
+    self.engine.set_route(steps)
+    self.engine.off_route_since = None
+    self.engine.last_position = (0, 200 * m)
+    self.engine.send_instruction()
+    reroute_at_m = None
+    for step_k in range(1, 70):  # 7 s at 10 Hz, driving 10 m/s straight past the turn
+      self.now += 0.1
+      self.engine.last_position = (0, (200 + step_k) * m)
+      if self.engine.should_recompute():
+        reroute_at_m = step_k
+        break
+    self.assertIsNotNone(reroute_at_m)
+    self.assertGreaterEqual(reroute_at_m, 55)
+    self.assertLessEqual(reroute_at_m, 57)
 
   def test_failed_request_clears_route(self):
     self.load_route()
@@ -489,6 +585,72 @@ class TestRouteTracking(unittest.TestCase):
     self.assertAlmostEqual(tracker.snap(9 * m, 150 * m)[2], 0, places=3)
     self.assertAlmostEqual(tracker.progress, 150, delta=0.5)
     self.assertAlmostEqual(RouteTracker(route).snap(9 * m, 150 * m)[2], 180, places=3)
+
+
+class TestMetadataAndNavGating(unittest.TestCase):
+  def test_heading_window_from_model_metadata_pkl_and_onnx(self):
+    with tempfile.TemporaryDirectory() as td:
+      td_p = Path(td)
+      # Compiled tinygrad safetensors artifact: <Q header_len + JSON {"__metadata__": {"metadata": ...}}
+      st_p = td_p / 'model.safetensors'
+      st_hdr = json.dumps({
+        '__metadata__': {
+          'metadata': json.dumps({'metadata': {'nav_heading_half_window': '20.0', 'nav_distance_mode': 'log1p'}}),
+        },
+      }).encode('utf-8')
+      st_p.write_bytes(struct.pack('<Q', len(st_hdr)) + st_hdr + b'\x00' * 64)
+      self.assertEqual(read_model_metadata(st_p)['nav_heading_half_window'], '20.0')
+      self.assertEqual(model_nav_heading_half_window(st_p), 20.0)
+      self.assertEqual(MapsD(model_path=st_p).heading_half_window, 20.0)
+
+      # Out-of-band tinygrad pkl format: <q opcodes_len + pickle bytes + trailing weights
+      pkl_p = td_p / 'model.pkl'
+      opcodes = pickle.dumps({'metadata': {'metadata': {'nav_heading_half_window': '20.0', 'nav_distance_mode': 'log1p'}}})
+      pkl_p.write_bytes(struct.pack('<q', len(opcodes)) + opcodes + b'\x00' * 64)
+      self.assertEqual(read_model_metadata(pkl_p)['nav_heading_half_window'], '20.0')
+      self.assertEqual(model_nav_heading_half_window(pkl_p), 20.0)
+      self.assertEqual(MapsD(model_path=pkl_p).heading_half_window, 20.0)
+
+      # Raw ONNX ModelProto field 14 (metadata_props) with a dummy field 7 graph blob skipped in O(1)
+      onnx_p = td_p / 'model.onnx'
+      entry = field(1, b'nav_heading_half_window') + field(2, b'35.0')
+      onnx_p.write_bytes(field(7, b'\x00' * 1024) + field(14, entry))
+      self.assertEqual(read_model_metadata(onnx_p)['nav_heading_half_window'], '35.0')
+      self.assertEqual(MapsD(model_path=onnx_p).heading_half_window, 35.0)
+
+      # Absent key falls back cleanly to default HEADING_HALF_WINDOW (50 m)
+      no_key = td_p / 'no_key.pkl'
+      opcodes2 = pickle.dumps({'metadata': {'metadata': {'nav_distance_mode': 'linear'}}})
+      no_key.write_bytes(struct.pack('<q', len(opcodes2)) + opcodes2)
+      self.assertEqual(MapsD(model_path=no_key).heading_half_window, HEADING_HALF_WINDOW)
+
+  def test_gate_nav_inputs_drops_both_when_either_stale(self):
+    live_map = np.full((1, 1, 4, 4), 128.0, dtype=np.float32)
+    zero_map = np.zeros_like(live_map)
+    live_vec = np.ones((1, 47), dtype=np.float32)
+    zero_vec = np.zeros_like(live_vec)
+
+    # Both live -> both forwarded, turn/keep desires masked
+    desire = np.ones(8, dtype=np.float32)
+    m, v = gate_nav_inputs(live_map, zero_map, live_vec, zero_vec, desire,
+                           has_map=True, has_navigation=True, map_ok=True, nav_ok=True)
+    assert m is live_map and v is live_vec
+    np.testing.assert_array_equal(desire[[1, 2, 5, 6]], 0.0)
+    np.testing.assert_array_equal(desire[[3, 4]], 1.0)
+
+    # Map stale, nav live -> BOTH dropped and desire preserved
+    desire = np.ones(8, dtype=np.float32)
+    m, v = gate_nav_inputs(live_map, zero_map, live_vec, zero_vec, desire,
+                           has_map=True, has_navigation=True, map_ok=False, nav_ok=True)
+    assert m is zero_map and v is zero_vec
+    np.testing.assert_array_equal(desire, 1.0)
+
+    # Map live, nav stale -> BOTH dropped and desire preserved
+    desire = np.ones(8, dtype=np.float32)
+    m, v = gate_nav_inputs(live_map, zero_map, live_vec, zero_vec, desire,
+                           has_map=True, has_navigation=True, map_ok=True, nav_ok=False)
+    assert m is zero_map and v is zero_vec
+    np.testing.assert_array_equal(desire, 1.0)
 
 
 if __name__ == '__main__':

@@ -50,16 +50,20 @@ class RouteTracker:
     self.heading_half_window = float(heading_half_window)
     self.progress = -np.inf  # the first fix may land anywhere on the route
 
-  def project(self, longitude: float, latitude: float) -> float:
-    """Advance to the nearest spot on the route within the window ahead of the previous progress."""
+  def project_with_error(self, longitude: float, latitude: float) -> tuple[float, float]:
+    """Advance to the nearest spot on the route within the window ahead of the previous progress; return (progress, lateral_m)."""
     near = np.flatnonzero((self.distance[1:] >= self.progress + PROJECTION_WINDOW[0]) & (self.distance[:-1] <= self.progress + PROJECTION_WINDOW[1]))
     if not len(near):  # only before the first fix, when the progress is still -inf
       near = np.arange(len(self.path) - 1)
     point = local_meters([longitude, latitude], self.route[0])
-    segment, along, _ = nearest_segment(self.path[near], self.path[near + 1], point)
+    segment, along, lateral = nearest_segment(self.path[near], self.path[near + 1], point)
     segment = near[segment]
-    self.progress = max(self.progress, self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment]))
-    return self.progress
+    self.progress = float(max(self.progress, self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment])))
+    return self.progress, float(lateral)
+
+  def project(self, longitude: float, latitude: float) -> float:
+    """Advance to the nearest spot on the route within the window ahead of the previous progress."""
+    return self.project_with_error(longitude, latitude)[0]
 
   def pose(self, progress: float) -> tuple[float, float, float]:
     """(longitude, latitude, bearing) on the route at a progress, headed along the +-window chord."""
