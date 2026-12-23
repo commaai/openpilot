@@ -28,8 +28,7 @@ class MapsD:
     self.prefetched = False
     self.retry_at = 0.0
 
-  def update(self, sm) -> tuple[np.ndarray, int]:
-    """The map frame for the latest messages: black with a zero timestamp without a usable map, never stale."""
+  def update_route(self, sm):
     if sm.updated['navRoute']:
       route = np.array([(c.longitude, c.latitude) for c in sm['navRoute'].coordinates], dtype=np.float64).reshape((-1, 2))
       if not np.array_equal(route, self.route):
@@ -38,6 +37,11 @@ class MapsD:
         self.prefetched = False
         if self.loader is not None:
           self.loader.set_route(self.tracker)
+          self.renderer = None  # until the tiles of this route are loaded
+
+  def update(self, sm) -> tuple[np.ndarray, int]:
+    """The map frame for the latest messages: black with a zero timestamp without a usable map, never stale."""
+    self.update_route(sm)
     now = time.monotonic()
     source = latest_gps_source(sm)
     try:
@@ -93,14 +97,17 @@ def main():
   try:
     while True:
       sm.update(0)
-      image, timestamp = mapsd.update(sm)
+      mapsd.update_route(sm)
+      # with a model map the grey frame is for the screen only: 5 Hz, between two model maps
+      if model_map is None or rk.frame % PERIOD == PERIOD // 2:
+        image, timestamp = mapsd.update(sm)
+        server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
       if model_map is not None and pm is not None:
         model_map.drive(time.monotonic(), sm['carState'].vEgo)
         if model_map.tracker is not mapsd.tracker:
           model_map.set_route(sm['navRoute'], mapsd.tracker)
         if rk.frame % PERIOD == 0:
           pm.send('navModelInput', model_map.update(sm, mapsd.renderer))
-      server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
       rk.keep_time()
   finally:
     mapsd.close()
