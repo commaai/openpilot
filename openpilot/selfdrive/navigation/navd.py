@@ -19,6 +19,8 @@ REROUTE_COUNTER_MIN = 3
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+POSITION_SAVE_PERIOD = 30  # updates (seconds); the place search needs a position while the car is off
+ARRIVED_DISTANCE = 200  # meters; a drive that starts this close to the last destination is not a trip to it
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -59,6 +61,7 @@ class RouteEngine:
     self.last_bearing = None
 
     self.nav_destination = None
+    self.wanted_destination = None  # the last one from the param, also when there is no route to it
     self.step_idx = None
     self.route = None
     self.requested_at = None  # (longitude, latitude) where the route begins
@@ -78,7 +81,12 @@ class RouteEngine:
     source = latest_gps_source(self.sm)
     if source is not None:
       gps = self.sm[source]
+      first_position = self.last_position is None
       self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      if first_position:
+        self.drop_reached_default()
+      if self.sm.frame % POSITION_SAVE_PERIOD == 0:
+        self.params.put("NavLastPosition", {'latitude': gps.latitude, 'longitude': gps.longitude})
     route = self.route
     try:
       self.recompute_route(gps_ok=source is not None)
@@ -96,9 +104,17 @@ class RouteEngine:
     destination = self.params.get("NavDestination")
     if destination is None:
       self.clear_route()
+      self.wanted_destination = None
       self.recompute_hold = 0
       return
     new_destination = (destination['longitude'], destination['latitude'])
+
+    # another destination: the old route ends now, and the request for the new one does not wait
+    if new_destination != self.wanted_destination:
+      self.recompute_hold = 0
+      if self.route is not None:
+        self.clear_route()
+        self.send_route()
 
     # Don't recompute when GPS drifts in tunnels
     if not gps_ok and self.step_idx is not None:
@@ -114,7 +130,7 @@ class RouteEngine:
     assert self.last_position is not None
     cloudlog.warning("navd: calculating a route")
     new_destination = destination != self.nav_destination
-    self.nav_destination = destination
+    self.nav_destination = self.wanted_destination = destination
 
     lang = self.params.get('LanguageSetting')
     if lang is not None:
@@ -206,8 +222,7 @@ class RouteEngine:
 
         # Clear route if driving away from destination
         if np.linalg.norm(local_meters(self.last_position, self.nav_destination)) > REROUTE_DISTANCE:
-          self.params.remove("NavDestination")
-          self.clear_route()
+          self.finish_trip()
 
   def send_route(self):
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))
@@ -227,6 +242,19 @@ class RouteEngine:
     self.speed_limits = []
     self.step_idx = None
     self.nav_destination = None
+
+  def finish_trip(self):
+    if self.params.get("NavDefaultDestination") == self.params.get("NavDestination"):
+      self.params.remove("NavDefaultDestination")  # else the next drive goes there again
+    self.params.remove("NavDestination")
+    self.clear_route()
+
+  def drop_reached_default(self):
+    """The car was parked at the last destination: that trip is over."""
+    default = self.params.get("NavDefaultDestination")
+    if default is not None and default == self.params.get("NavDestination"):
+      if np.linalg.norm(local_meters(self.last_position, (default['longitude'], default['latitude']))) < ARRIVED_DISTANCE:
+        self.finish_trip()
 
   def should_recompute(self):
     if self.step_idx is None:

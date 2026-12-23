@@ -439,6 +439,46 @@ class TestRouteEngine(unittest.TestCase):
     self.assertNotIn('annotations', get.call_args.kwargs['params'])
     self.assertIsNotNone(self.engine.route)
 
+  def test_change_destination(self):
+    """The old route ends at once, and the new one is asked for without the wait between two requests."""
+    def request(*args, **kwargs):
+      self.assertEqual(len(self.last_message('navRoute').navRoute.coordinates), 0)
+      return self.response
+
+    with patch('requests.get', return_value=self.response) as get:
+      self.engine.recompute_route(gps_ok=True)
+      self.assertIsNotNone(self.engine.route)
+      self.values['NavDestination'] = {'latitude': 0, 'longitude': 0.003}
+      get.side_effect = request
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+      self.assertIsNotNone(self.engine.route)
+      self.values['NavDestination'] = {'latitude': 0, 'longitude': 0.004}
+      get.side_effect = requests.ConnectionError
+      for _ in range(3):  # no network: the old route is gone, and the wait counts for the same destination
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 3)
+      self.assertIsNone(self.engine.route)
+      self.values.pop('NavDestination')
+      self.engine.recompute_route(gps_ok=True)
+      self.values['NavDestination'] = {'latitude': 0, 'longitude': 0.004}
+      get.side_effect = None
+      self.engine.recompute_route(gps_ok=True)  # stopped and set again
+      self.assertIsNotNone(self.engine.route)
+
+  def test_trip_is_over(self):
+    """A drive that starts at the last destination does not go there again."""
+    here, there = {'latitude': 0.001, 'longitude': 0}, {'latitude': 0.01, 'longitude': 0}
+    for destination, default, left in ((here, here, None), (there, there, there), (here, None, here), (here, there, here)):
+      with self.subTest(destination=destination, default=default):
+        self.values.clear()
+        self.values.update({'NavDestination': destination} | ({'NavDefaultDestination': default} if default else {}))
+        self.engine.last_position = None
+        with patch('requests.get', return_value=self.response):
+          self.engine.update()
+        self.assertEqual(self.values.get('NavDestination'), left)
+        self.assertEqual(self.values.get('NavDefaultDestination'), default if left else None)
+
   def test_default_destination(self):
     values = {'NavDefaultDestination': {'latitude': 1, 'longitude': 2}}
     params = MagicMock()
