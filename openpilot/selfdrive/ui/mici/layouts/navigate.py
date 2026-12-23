@@ -144,6 +144,7 @@ class NavigateLayout(NavScroller):
     device.set_override_interactive_timeout(None)
 
   def _show_search(self):
+    self._search.retry(car_position())  # for the text that is still there from before
     gui_app.push_widget(SearchDialog(self._search, lambda _: gui_app.push_widget(ResultsPage(self._search, self._start))))
 
   def _start(self, place: dict):

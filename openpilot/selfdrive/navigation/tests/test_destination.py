@@ -112,6 +112,11 @@ class TestPlaceSearch(unittest.TestCase):
       places.set_text('coffee', (4, 5))
       self.wait(lambda: not places.searching)
       lookup.assert_called_with('coffee', (4, 5), params)
+      places.set_text('', None)
+      places.set_text('coffee', (6, 7))  # the same text at another place
+      self.assertTrue(places.searching)
+      self.wait(lambda: not places.searching)
+      lookup.assert_called_with('coffee', (6, 7), params)
 
   def test_late_answer(self):
     """An answer that comes after the text changed is not shown."""

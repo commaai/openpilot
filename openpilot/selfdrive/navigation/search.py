@@ -115,10 +115,10 @@ class PlaceSearch:
       self._start(query, position)
 
   def retry(self, position: Position | None):
-    self.result = SearchResult()
     self._start(self.query, position)
 
   def _start(self, query: str, position: Position | None):
+    self.result = SearchResult()  # the car moved since an older answer to the same text
     self._request = query, position
     if self._thread is None:  # not in __init__: threads do not survive the manager's fork
       self._thread = threading.Thread(target=self._run, daemon=True)
