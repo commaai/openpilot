@@ -1,3 +1,4 @@
+import tempfile
 import time
 import unittest
 import zlib
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
-from openpilot.selfdrive.modeld.parallax import navinput
+from openpilot.selfdrive.modeld.parallax import mapinput, navinput
 from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.model_map import ModelMap, TileLoader, limits_at, tiles_around
 from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
@@ -27,6 +28,8 @@ class TestModelMap(unittest.TestCase):
              Road(np.array([[0., .85], [1., .85]]), 'path', 'footway', False, False)]
     self.enterContext(patch.object(model_map, 'decode_roads', return_value=lines))
     self.renderer = SimpleNamespace(archive=MagicMock(), zoom=ZOOM)
+    home = self.enterContext(tempfile.TemporaryDirectory())
+    self.enterContext(patch.object(model_map.Paths, 'comma_home', return_value=home))
     self.map = ModelMap({'nav.x': 0, 'other': 0})
     self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
     coordinates = [(0, 0), (0, 1000 * NORTH), (0, 1500 * NORTH), (900 * NORTH, 1500 * NORTH)]
@@ -141,7 +144,7 @@ class TestModelMap(unittest.TestCase):
     self.assertFalse(valid or roads_only or shown is not None)
     loader.renderer_around.assert_not_called()  # and its tiles are not loaded
 
-    self.map.reads_roads = True
+    self.map.trained = 1
     with patch.object(navinput, 'roads_only', wraps=navinput.roads_only) as draw:
       valid, roads_only, shown = update()
     self.assertTrue(valid and roads_only and shown[0].any() and not shown[1:].any())
@@ -152,7 +155,7 @@ class TestModelMap(unittest.TestCase):
     self.assertFalse(update(loader=None, horizontalAccuracy=2.)[0])
 
     self.setUp()
-    self.map.reads_roads = True
+    self.map.trained = 1
     self.assertEqual(update()[:2], (True, False))  # on the route: the route
     valid, roads_only, shown = update(longitude=60 * NORTH)
     self.assertTrue(valid and roads_only and shown[1].any())  # the screen shows the route, the head does not read it
@@ -160,6 +163,78 @@ class TestModelMap(unittest.TestCase):
     self.assertEqual(update(longitude=0.)[:2], (True, False))
     self.map.course = None
     self.assertFalse(update(longitude=60 * NORTH, speed=0.)[0])  # the car did not drive yet
+
+  def test_own_place(self):
+    """A head that reads every map at the car's own place: on the route, in a lot beside it, after a missed turn and without a route"""
+    loader = MagicMock()
+    loader.renderer_around.return_value = self.renderer
+    self.map.trained = 2
+
+    def update(renderer=self.renderer, **change):
+      vars(self.gps).update(change)
+      self.map.drive(time.monotonic(), self.car.vEgo)
+      self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+      with patch.object(mapinput, 'nav_input', wraps=mapinput.nav_input) as draw:
+        msg = self.map.update(self.sm, renderer, loader)
+      made = msg.navModelInput
+      picture = np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
+      if msg.valid:
+        self.assertEqual((len(made.feature), len(made.numbers)), (navinput.FEATURE, mapinput.NUMBERS))
+        np.testing.assert_array_equal(self.encode.call_args.args[1], picture)  # the screen shows what the head reads
+      return msg.valid, picture, draw.call_args.args if draw.called else None
+
+    join = mapinput.JOIN_AT
+    # a lot 60 m beside the start of the route, it did not drive yet
+    valid, picture, args = update(longitude=-60 * NORTH, latitude=5 * NORTH, speed=0., bearingDeg=250.)
+    self.assertFalse(valid)
+    self.assertTrue(picture[1].any())
+    self.map.gear = False, -np.inf
+    self.car.vEgo = 2.
+    valid, picture, args = update(speed=2., bearingDeg=90.)
+    numbers = self.encode.call_args.args[2]
+    self.assertTrue(valid and picture[1].any() and picture[2].any())
+    self.assertIsNone(args[4][1])
+    self.assertFalse(numbers[:join].any())
+    np.testing.assert_allclose(numbers[[join, -1]], 1, atol=.01)  # straight ahead
+    self.assertAlmostEqual(args[2], 20 * model_map.GPS_DELAY_S + 2 * model_map.LEAD_S, delta=2)
+    # on the route, not in the middle of it and not in its direction
+    self.car.vEgo = 20.
+    for _ in range(15):  # the place on the route is searched near the last one
+      valid, picture, args = update(longitude=8 * NORTH, latitude=1300 * NORTH, speed=20., bearingDeg=5.)
+    line, s, changes, limit, next_limit, next_limit_m = args[4]
+    self.assertTrue(valid and self.map.joined)
+    self.assertEqual((args[1], limit, next_limit, changes[0][1:]), (5., 0, 80, ('turn', 1)))
+    self.assertAlmostEqual(changes[0][0] - s, 200 - 20 * (model_map.GPS_DELAY_S + model_map.LEAD_S), delta=1.5)
+    self.assertAlmostEqual(next_limit_m, changes[0][0] - s, delta=1)
+    self.assertAlmostEqual(line[0, 0], -8, delta=.1)
+    self.assertFalse(self.encode.call_args.args[2][join:].any())
+    # it missed the turn: only the roads until there is a new route
+    valid, picture, args = update(longitude=0., latitude=1560 * NORTH, bearingDeg=0.)
+    self.assertTrue(valid and args[4] is None and not picture[1:].any())
+    self.map.set_route(messaging.new_message('navRoute').navRoute, self.map.tracker)
+    self.assertIsNone(update()[2][4][1])
+    self.map.set_route(messaging.new_message('navRoute').navRoute, None)
+    self.assertIsNone(update()[2][4])
+    self.assertFalse(update(horizontalAccuracy=50.)[0])
+    loader.renderer_around.return_value = None
+    self.assertEqual(update(horizontalAccuracy=2.)[:2], (False, None))
+    self.assertEqual(self.map.reason, 'no tiles')
+
+  def test_course(self):
+    def turn(t, reverse=False, **change):
+      vars(self.gps).update(change)
+      self.map.turn(self.gps, reverse, t)
+      return self.map.course
+
+    self.assertIsNone(turn(10., speed=0.))
+    self.assertEqual(turn(11., speed=5., bearingDeg=40.), 40.)
+    self.assertEqual(turn(12., reverse=True, speed=1.6, bearingDeg=41.), 40.)  # it still rolls forward
+    self.assertEqual(turn(14., reverse=True, speed=2., bearingDeg=230.), 50.)
+    self.assertEqual(turn(15., reverse=True, speed=0., bearingDeg=99.), 50.)
+    # the next drive
+    self.map = ModelMap({})
+    self.assertIsNone(turn(1., speed=0., longitude=80 * NORTH))
+    self.assertEqual(turn(2., longitude=10 * NORTH), 50.)
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.
@@ -229,6 +304,7 @@ class TestTileLoader(unittest.TestCase):
     tracker.project(0, 0)
     while loader.step():
       pass
+    self.assertIs(loader.renderer_at(0.), loader.renderer)
     for s in np.arange(0, tracker.distance[-1], 10):
       self.assertIsNotNone(loader.renderer_around(tracker.pose(s)[:2]), s)
 
@@ -244,12 +320,17 @@ class TestTileLoader(unittest.TestCase):
     loader.step()
     self.assertIs(loader.renderer_around(far), renderer)
     self.assertIsNone(loader.renderer_around((.3, .2)))
-    self.assertIsNone(loader.renderer_around((.2, .2 + 6e3 * NORTH), 0., 20.))
+    far = (.2, .2 + 6e3 * NORTH)
+    self.assertIsNone(loader.renderer_around(far, 0., 20.))
+    renderer.archive.prefetch.side_effect = [None, OSError]
     loader.renderer_around(far, 0., 20.)
-    while loader.step():
-      loader.renderer_around(far, 0., 20.)
+    with self.assertRaises(OSError):
+      loader.step()
+    self.assertIsNone(loader.renderer_around(far, 0., 20.))  # a weak network: not only the tiles around the car
+    renderer.archive.prefetch.side_effect = None
+    loader.step()
     for ahead in (0., 3e3, 5.9e3):  # 5 min straight ahead at this speed
-      self.assertIs(loader.renderer_around((.2, .2 + ahead * NORTH), 0., 20.), renderer)
+      self.assertIs(loader.renderer_around((.2, far[1] + ahead * NORTH), 0., 20.), renderer)
     calls = renderer.archive.prefetch.call_count
     loader.renderer_around(far, 0., 20.)
     self.assertFalse(loader.step())
