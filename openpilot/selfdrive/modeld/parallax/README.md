@@ -97,6 +97,10 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.2.13: V4.2.12's recipe and data with the map as an input: a picture of the roads, the route and the next road change up to 400 m ahead, and the
   distance, kind and angle of the next two road changes and the speed limits (navinput.py, made by navigation/mapsd). No map (Navigation Alpha
   off, no route, no fix, off the route) = these weights without that input.
+- V4.2.14: V4.2.13's recipe with the newest drives and takeovers added, the map in both stages (a quarter of the rows without a map, a quarter with
+  the roads alone), a small loss that draws the map back from its features, and the map around the car's own GPS place with its course up, also in a lot and without a destination (mapinput.py), and a picture network
+  that lives: V4.2.13's gave the same feature for every picture, so that head read only the numbers. No map (Navigation Alpha off, no fix, no tiles) =
+  these weights without that input.
 
 ## Quick start
 

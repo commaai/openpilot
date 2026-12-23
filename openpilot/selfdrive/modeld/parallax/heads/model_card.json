@@ -1,8 +1,8 @@
 {
-  "name": "V4.2.13",
-  "id": "67ed24b8aad8",
-  "date": "2026-12-22",
-  "summary": "New training run, also reads the map when Navigation Alpha is on",
+  "name": "V4.2.14",
+  "id": "9d7d0728e778",
+  "date": "2026-12-23",
+  "summary": "Reads the map also in parking lots and without a destination",
   "sections": [
     {
       "title": "watch for",
