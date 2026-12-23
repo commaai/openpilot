@@ -215,7 +215,7 @@ class ModelMap:
     self.tracker = None
     self.changes: list[tuple] = []
     self.limits = np.empty(0)
-    self.driven: deque = deque(maxlen=100)  # (time, m driven since the start), 5 s
+    self.driven: deque = deque(maxlen=100)  # (time, m driven forward since the start, the same less the m in reverse), 5 s
     self.progress = None  # (monotonic time of the last used fix, m along the route then)
     self.off_route = False
     self.around_failed = False
@@ -240,14 +240,15 @@ class ModelMap:
     tile = self.archive.get(z, x, y)
     return None if tile is None else tile_roads(tile)
 
-  def drive(self, now, speed):
-    """Called on every update: the distance driven carries the last fix to the time of the picture."""
-    t, m = self.driven[-1] if self.driven else (now, 0.)
-    self.driven.append((now, m + max(speed, 0.) * min(now - t, .5)))
+  def drive(self, now, speed, reverse=False):
+    """Called on every update: the distance driven carries the last fix to the time of the picture. Some cars give a speed below 0 in reverse."""
+    t, forward, signed = self.driven[-1] if self.driven else (now, 0., 0.)
+    passed = min(now - t, .5)
+    self.driven.append((now, forward + max(speed, 0.) * passed, signed + (-abs(speed) if reverse else speed) * passed))
 
-  def driven_at(self, t):
-    times, meters = np.array(self.driven).T
-    return float(np.interp(t, times, meters))
+  def driven_at(self, t, signed=False):
+    times, *meters = np.array(self.driven).T
+    return float(np.interp(t, times, meters[signed]))
 
   def place(self, gps, received, now, speed):
     """Meters along the route at now + LEAD_S, or None when the car is not on it."""
@@ -321,8 +322,8 @@ class ModelMap:
   def moved(self, sm, source, now):
     """m the car drove since the moment the fix measures, below 0 in reverse"""
     car_state = sm['carState']
-    moved = self.driven_at(now) - self.driven_at(sm.recv_time[source] - GPS_DELAY_S) + max(car_state.vEgo, 0.) * LEAD_S
-    return -moved if car_state.gearShifter == GearShifter.reverse else moved
+    speed = -abs(car_state.vEgo) if car_state.gearShifter == GearShifter.reverse else car_state.vEgo
+    return self.driven_at(now, signed=True) - self.driven_at(sm.recv_time[source] - GPS_DELAY_S, signed=True) + speed * LEAD_S
 
   @staticmethod
   def local(points, spot):
@@ -377,7 +378,7 @@ class ModelMap:
       return msg, 'no car speed'
     if self.course is None:
       return msg, 'the course is not known'
-    msg.navModelInput.feature = navinput.encode(self.params, picture, numbers).tolist()
+    msg.navModelInput.feature = mapinput.encode(self.params, picture, numbers).tolist()
     msg.navModelInput.numbers = numbers.tolist()
     msg.navModelInput.targetMonoTime = int((now + LEAD_S) * 1e9)
     msg.navModelInput.renderTime = time.monotonic() - now

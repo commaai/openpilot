@@ -1,4 +1,4 @@
-# ruff: noqa: C408
+# ruff: noqa: C408, E501
 """The map input of the driving model: ONE file, the same bytes in the training repo and on the car. numpy only.
 
   made = nav_input(fix, course, moved, roads, route)   (picture, numbers), or None = no map
@@ -277,6 +277,9 @@ def drawn_by():
 
 # ---------------------------------------------------------------- the network (torch twin: park54/v4/v4nav.py NavRead)
 CONVS = (('c1', 4, 0), ('c2', 2, 1), ('c3', 2, 1), ('c4', 2, 1))   # name, stride, padding: 3 x 256 x 256 -> 16 x 64 x 64 -> 32 -> 48 -> 32 x 8 x 8
+# the picture branch (its four convolutions and seen): out = max(y, slope * y), the picture times gain. A package says its own in nav.branch = [gain, slope]; one
+# without it is from V4N to V4NM: [1, 0], whose branch died in training (every picture gave the same feature)
+GAIN, SLOPE = 4., .1
 
 
 def conv(x, w, b, stride, pad):
@@ -292,11 +295,15 @@ def conv(x, w, b, stride, pad):
 def encode(p, picture, numbers):
   """float32 [192] from the picture and the numbers. p: the package's weights, names nav.*, each with the leading ensemble axis of 1"""
   g = lambda name: np.asarray(p['nav.'+name][0], np.float32)   # noqa: E731
+  gain, slope = g('branch') if 'nav.branch' in p else (np.float32(1), np.float32(0))
   relu = lambda x: np.maximum(x, 0)   # noqa: E731
+  leaky = relu if slope == 0 else lambda x: np.maximum(x, slope*x)
   x = picture.astype(np.float32)/255
+  if gain != 1:
+    x = x*gain
   for name, stride, pad in CONVS:
-    x = relu(conv(x, g(name+'.weight'), g(name+'.bias'), stride, pad))
-  seen = relu(g('seen.weight') @ x.reshape(-1)+g('seen.bias'))
+    x = leaky(conv(x, g(name+'.weight'), g(name+'.bias'), stride, pad))
+  seen = leaky(g('seen.weight') @ x.reshape(-1)+g('seen.bias'))
   told = relu(g('told.weight') @ numbers+g('told.bias'))
   return np.concatenate([seen, relu(g('told2.weight') @ told+g('told2.bias'))]).astype(np.float32)
 

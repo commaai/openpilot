@@ -32,6 +32,7 @@ class TestModelMap(unittest.TestCase):
     self.enterContext(patch.object(model_map.Paths, 'comma_home', return_value=home))
     self.map = ModelMap({'nav.x': 0, 'other': 0})
     self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
+    self.enterContext(patch.object(mapinput, 'encode', self.encode))
     coordinates = [(0, 0), (0, 1000 * NORTH), (0, 1500 * NORTH), (900 * NORTH, 1500 * NORTH)]
     route = messaging.new_message('navRoute').navRoute
     route.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coordinates]
@@ -219,6 +220,16 @@ class TestModelMap(unittest.TestCase):
     loader.renderer_around.return_value = None
     self.assertEqual(update(horizontalAccuracy=2.)[:2], (False, None))
     self.assertEqual(self.map.reason, 'no tiles')
+
+  def test_moved_in_reverse(self):
+    self.car.gearShifter = model_map.GearShifter.reverse
+    for speed in (2., -2.):  # not every car gives a speed below 0
+      self.car.vEgo = speed
+      self.map.driven.clear()
+      for i in range(21):
+        self.map.drive(9 + i / 20, speed, reverse=True)
+      self.sm.recv_time['gpsLocationExternal'] = 10.
+      self.assertAlmostEqual(self.map.moved(self.sm, 'gpsLocationExternal', 10.), -2 * (model_map.GPS_DELAY_S + model_map.LEAD_S))
 
   def test_course(self):
     def turn(t, reverse=False, **change):

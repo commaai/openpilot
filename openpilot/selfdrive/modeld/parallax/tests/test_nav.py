@@ -10,7 +10,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.modeld import modeld
 
-from .. import navinput
+from .. import mapinput, navinput
 from ..heads import v4
 from ..heads.v4 import V4Head
 from .test_v4 import inputs
@@ -79,6 +79,19 @@ class TestHead(unittest.TestCase):
       feature = navinput.encode(v4.weights(), *nav_case(side))
       for case, expected in enumerate(cases):
         np.testing.assert_allclose(model.predict(*inputs(case), nav=feature), expected, atol=.0002, rtol=.0001)
+
+
+class TestPicture(unittest.TestCase):
+  def test_the_picture_is_read(self):
+    """The packaged weights must not ignore the picture: the V4.2.13 ones give the same feature for every picture."""
+    weights = v4.weights()
+    if 'nav.roads_only' not in weights or weights['nav.roads_only'][0] != 2:
+      self.skipTest('weights of an older map head')
+    north = np.array([[0., -100.], [0., 500.]]), np.array([0, 2]), np.array([255], np.uint8)
+    features = [mapinput.encode(weights, *mapinput.nav_input((0., 0.), course, 0., north)) for course in (0., 20., 90., 180.)]
+    for i in range(len(features)):
+      for j in range(i):
+        self.assertGreater(np.abs(features[i] - features[j]).max(), 1e-3)
 
 
 class TestRoadsOnly(unittest.TestCase):
