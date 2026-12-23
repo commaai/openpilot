@@ -17,6 +17,7 @@ REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
+REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
 
 
@@ -60,6 +61,7 @@ class RouteEngine:
     self.nav_destination = None
     self.step_idx = None
     self.route = None
+    self.requested_at = None  # (longitude, latitude) where the route begins
     self.route_geometry = None  # an (n, 2) array of (longitude, latitude) per step
     self.speed_limits: list[int] = []  # km/h, see route_speed_limits
 
@@ -111,6 +113,7 @@ class RouteEngine:
   def calculate_route(self, destination):
     assert self.last_position is not None
     cloudlog.warning("navd: calculating a route")
+    new_destination = destination != self.nav_destination
     self.nav_destination = destination
 
     lang = self.params.get('LanguageSetting')
@@ -151,14 +154,17 @@ class RouteEngine:
         self.speed_limits = route_speed_limits(leg)
         self.route_geometry = [np.array(step['geometry']['coordinates'], dtype=np.float64).reshape((-1, 2)) for step in self.route]
         self.step_idx = 0
+        self.requested_at = self.last_position
         cloudlog.warning(f"navd: got a route, {len(self.route)} steps, speed limits {'yes' if any(self.speed_limits) else 'no'}")
       else:
         cloudlog.warning("Got empty route response")
-        self.clear_route()
+        if new_destination:
+          self.clear_route()
 
     except requests.exceptions.RequestException as e:  # its text has the address, with the place and the token
       cloudlog.error(f"navd: failed to get route: {type(e).__name__}")
-      self.clear_route()
+      if new_destination:  # else the old route stays until there is a new one
+        self.clear_route()
 
   def send_instruction(self):
     msg = messaging.new_message('navInstruction', valid=True)
@@ -236,7 +242,8 @@ class RouteEngine:
       self.reroute_counter += 1
     else:
       self.reroute_counter = 0
-    return self.reroute_counter > REROUTE_COUNTER_MIN
+    moved = np.linalg.norm(local_meters(self.last_position, self.requested_at)) > REROUTE_MOVED
+    return bool(moved and self.reroute_counter > REROUTE_COUNTER_MIN)
 
 
 def set_default_destination(params):

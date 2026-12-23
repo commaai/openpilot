@@ -17,7 +17,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
 PANEL_WIDTH = 261
 STALE_SECONDS = 3
-MODEL_STALE_SECONDS = 1
+MODEL_STALE_SECONDS = 5  # the last picture stays this long, for example until the map of a new route is there
 MARKER_MARGIN = 18  # pixels kept below the ego so its marker stays visible
 
 # Recolor the model's grayscale frame for people: dim the white roads and make the grey route pop. Only the route's
@@ -28,12 +28,13 @@ MAP_COLORS[ROUTE_INTENSITY - 1:ROUTE_INTENSITY + 2] = (72, 235, 132)
 # What the driving model reads (navModelInput), in color: all roads grey, the route blue, the next road change yellow
 MODEL_ROADS = np.repeat(np.round(np.arange(256) * 0.55).astype(np.uint8)[:, None], 3, axis=1)
 MODEL_ROUTE, MODEL_CHANGE = (60, 140, 255), (255, 210, 0)
+SCREEN_ROUTE = (72, 235, 132)  # the route in a picture that the model does not read: the car is off the route
 
 
-def model_map_colors(picture: np.ndarray) -> np.ndarray:
+def model_map_colors(picture: np.ndarray, used: bool = True) -> np.ndarray:
   """The model's uint8 [3, PX, PX] layers as RGB."""
   image = MODEL_ROADS[picture[0]]
-  image[picture[1] > 127] = MODEL_ROUTE
+  image[picture[1] > 127] = MODEL_ROUTE if used else SCREEN_ROUTE
   image[picture[2] > 127] = MODEL_CHANGE
   return image
 
@@ -63,13 +64,13 @@ class NavigationPanel(Widget):
   def _update_model_map(self):
     if not ui_state.sm.updated['navModelInput']:
       return
-    self._model_time = 0.0
-    if ui_state.sm.valid['navModelInput']:
+    message = ui_state.sm['navModelInput']
+    if len(message.picture):
       if self._model_texture is None:
         self._model_texture = rl.load_texture_from_image(rl.Image(None, PX, PX, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8))
         rl.set_texture_filter(self._model_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-      picture = np.frombuffer(zlib.decompress(ui_state.sm['navModelInput'].picture), dtype=np.uint8).reshape(3, PX, PX)
-      rl.update_texture(self._model_texture, model_map_colors(picture))
+      picture = np.frombuffer(zlib.decompress(message.picture), dtype=np.uint8).reshape(3, PX, PX)
+      rl.update_texture(self._model_texture, model_map_colors(picture, ui_state.sm.valid['navModelInput']))
       self._model_time = rl.get_time()
 
   def _update_state(self):

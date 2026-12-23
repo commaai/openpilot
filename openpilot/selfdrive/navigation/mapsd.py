@@ -107,7 +107,7 @@ def main():
         if model_map.tracker is not mapsd.tracker:
           model_map.set_route(sm['navRoute'], mapsd.tracker)
         if rk.frame % PERIOD == 0:
-          pm.send('navModelInput', model_map.update(sm, mapsd.renderer))
+          pm.send('navModelInput', model_map.update(sm, mapsd.renderer, loader))
       rk.keep_time()
   finally:
     mapsd.close()

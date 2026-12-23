@@ -1,5 +1,6 @@
 import time
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -37,7 +38,7 @@ class TestModelMap(unittest.TestCase):
     self.gps = SimpleNamespace(longitude=0., latitude=1300 * NORTH, bearingDeg=0., speed=20., horizontalAccuracy=2., hasFix=True)
     self.sm = MagicMock(valid={'gpsLocation': False, 'gpsLocationExternal': True}, alive={'carState': True},
                         recv_time={'gpsLocationExternal': time.monotonic()}, logMonoTime={'gpsLocationExternal': 1})
-    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': SimpleNamespace(vEgo=20.)}.get
+    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': SimpleNamespace(vEgo=20., gearShifter='drive')}.get
     now = time.monotonic()
     for i in range(20):
       self.map.drive(now - 1 + i / 20, 20.)
@@ -83,6 +84,39 @@ class TestModelMap(unittest.TestCase):
     self.assertEqual(reason(), 'error')  # and mapsd goes on
     self.map.set_route(messaging.new_message('navRoute').navRoute, None)
     self.assertEqual(reason(), 'no route')
+
+  def test_screen_off_the_route(self):
+    """Off the route the model has no map, but the screen shows the car at its GPS place beside the route."""
+    loader = MagicMock()
+    loader.renderer_around.return_value = self.renderer
+
+    def picture(**change):
+      vars(self.gps).update(change)
+      self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+      msg = self.map.update(self.sm, self.renderer, loader)
+      self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
+      return np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX)
+
+    def columns(layer, row):
+      return np.flatnonzero(layer[row] > 127)
+
+    lot = 60 / navinput.M_PER_PX  # pixels
+    shown = picture(longitude=60 * NORTH, speed=0., bearingDeg=250.)  # it did not drive yet: up is the way of the route
+    self.assertTrue(shown[0].any() and not shown[2].any())
+    self.assertAlmostEqual(columns(shown[1], 180).mean(), navinput.PX / 2 - lot, delta=1.5)
+    for _ in range(20):
+      picture(speed=5., bearingDeg=180.)
+    south = picture(speed=0., bearingDeg=33.)  # at a standstill the GPS course means nothing
+    self.assertAlmostEqual(columns(south[1], 200).mean(), navinput.PX / 2 + lot, delta=1.5)
+    np.testing.assert_array_equal(picture(bearingDeg=300.), south)
+
+    loader.renderer_around.return_value = None  # the tiles are not there yet
+    self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+    self.assertFalse(len(self.map.update(self.sm, self.renderer, loader).navModelInput.picture))
+    vars(self.gps).update(longitude=0., speed=20., bearingDeg=0.)  # on the route again
+    self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+    loader.renderer_around.side_effect = ValueError
+    self.assertTrue(self.map.update(self.sm, self.renderer, loader).valid)
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.
@@ -140,6 +174,21 @@ class TestTileLoader(unittest.TestCase):
       loader.renderer, loader.job = renderer, (tracker, {12})
       loader.failed(error)
       self.assertIsNone(loader.renderer_at(62e3))
+
+  def test_tiles_off_the_route(self):
+    self.enterContext(patch.object(model_map, 'RemoteTiles'))
+    self.enterContext(patch.object(model_map, 'PMTiles'))
+    renderer = MagicMock(zoom=ZOOM)
+    self.enterContext(patch.object(model_map, 'MapRenderer', return_value=renderer))
+    loader = TileLoader()
+    loader.set_route(None)
+    far = (.2, .2)
+    self.assertIsNone(loader.renderer_around(far))
+    loader.step()
+    self.assertIs(loader.renderer_around(far), renderer)
+    self.assertIsNone(loader.renderer_around((.3, .2)))
+    loader.restart()
+    self.assertIsNone(loader.renderer_around(far))
 
   def test_route_end(self):
     """All tiles up to the end are enough, also on a route shorter than RETURN_M."""

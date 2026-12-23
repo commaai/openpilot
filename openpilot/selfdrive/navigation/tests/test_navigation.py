@@ -346,10 +346,59 @@ class TestRouteEngine(unittest.TestCase):
     self.assertIsNone(self.engine.route)
     self.assertNotIn('NavDestination', self.values)
 
-  def test_failed_request_clears_route(self):
+  def test_parked_off_the_road(self):
+    """One new route for a car that stands off the road, the next one after it drove some way."""
     self.load_route()
+    self.engine.last_position = (0.0005, 0.001)  # 111 m off the route
+    with patch('requests.get', return_value=self.response) as get:
+      for _ in range(60):
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 1)
+      self.engine.last_position = (0.0005, 0.0013)
+      for _ in range(5):
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 1)
+      self.engine.last_position = (0.0005, 0.0016)
+      self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 2)
+
+  def test_missed_turn(self):
+    """A car that drives on past its turn gets the new route in the same second as without the REROUTE_MOVED rule."""
+    def seconds(speed):
+      self.engine = route_engine(self.sm, self.pm, self.values)
+      self.engine.last_position = (0, 0)
+      with patch('requests.get', return_value=self.response) as get:
+        for t in range(60):
+          self.engine.last_position = (0, speed * t * METER)  # the route goes east, the car north
+          self.engine.recompute_route(gps_ok=True)
+          if get.call_count == 2:
+            return t
+    for speed in (6, 12, 30):
+      with_rule = seconds(speed)
+      with patch('openpilot.selfdrive.navigation.navd.REROUTE_MOVED', 0):
+        self.assertEqual(with_rule, seconds(speed))
+
+  def test_first_request_failed(self):
+    """No network at the start: the first route is asked for again while the car stands."""
+    self.engine.last_position = (0, 0)
+    with patch('requests.get', side_effect=requests.ConnectionError) as get:
+      for _ in range(40):
+        self.engine.recompute_route(gps_ok=True)
+      self.assertEqual(get.call_count, 4)
+    with patch('requests.get', return_value=self.response):
+      for _ in range(10):
+        self.engine.recompute_route(gps_ok=True)
+    self.assertIsNotNone(self.engine.route)
+
+  def test_failed_request(self):
+    self.load_route()
+    route = self.engine.route
     self.response.raise_for_status.side_effect = requests.HTTPError('test failure')
     self.load_route()
+    self.assertIs(self.engine.route, route)  # the old route stays
+    with patch('requests.get', return_value=self.response):  # but not for another destination
+      self.engine.calculate_route((0.003, 0))
+    self.engine.send_route()
     self.assertIsNone(self.engine.route)
     self.assertEqual(len(self.last_message('navRoute').navRoute.coordinates), 0)
     self.engine.send_instruction()
