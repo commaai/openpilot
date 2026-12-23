@@ -14,7 +14,7 @@ from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import EARTH_CIRCUMFERENCE, MapRenderer, mercator
 from openpilot.selfdrive.navigation.route import local_meters
-from openpilot.selfdrive.navigation.tiles import RemoteTiles
+from openpilot.selfdrive.navigation.tiles import ArchiveChanged, RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_roads
 
 PERIOD = 4  # mapsd updates (20 Hz) from one map input to the next
@@ -124,13 +124,19 @@ class TileLoader:
     done.add(k)
     return True
 
+  def failed(self, error):
+    # its text has no place and no address, see tiles.py
+    cloudlog.error(f"mapsd: map tiles failed: {type(error).__name__}: {error}")
+    # without network the loaded sections stay in use, any other error needs a new reader
+    if isinstance(error, ArchiveChanged) or not isinstance(error, OSError):
+      self.restart()
+
   def _run(self):
     while True:
       try:
         more = self.step()
-      except Exception as e:  # its text has no place and no address, see tiles.py
-        cloudlog.error(f"mapsd: map tiles failed: {type(e).__name__}: {e}")
-        self.renderer = None  # a changed archive needs a new reader
+      except Exception as e:
+        self.failed(e)
         time.sleep(RETRY_SECONDS)
         continue
       if not more:

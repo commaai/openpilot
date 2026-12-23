@@ -21,7 +21,7 @@ from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEN
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
 from openpilot.selfdrive.navigation.route import RouteTracker
-from openpilot.selfdrive.navigation.tiles import RemoteTiles
+from openpilot.selfdrive.navigation.tiles import ArchiveChanged, RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_lines, decode_roads
 
 METER = 1 / 111319.49079327358  # degrees of latitude
@@ -244,7 +244,7 @@ class TestRemoteTiles(TileServerCase):
   def test_failures(self):
     with closing(PMTiles(RemoteTiles())) as archive:
       self.server.etag = '"new-version"'
-      with self.assertRaisesRegex(OSError, '412'):  # the archive changed under an open reader
+      with self.assertRaisesRegex(ArchiveChanged, '412'):  # the archive changed under an open reader
         archive.get(0, 0, 0)
     with closing(PMTiles(RemoteTiles())) as archive:  # a new reader starts over on the new version
       self.assertEqual(archive.get(0, 0, 0), road_tile())

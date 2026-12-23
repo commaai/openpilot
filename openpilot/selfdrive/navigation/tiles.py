@@ -15,6 +15,10 @@ CACHE_LIMIT = 64 * 1024 * 1024
 MERGE_GAP = 256 * 1024  # tiles this close together in the archive are fetched in one range request
 
 
+class ArchiveChanged(OSError):
+  """There is a new archive: the offsets, and all tiles loaded before, are no longer valid."""
+
+
 class RemoteTiles:
   def __init__(self):
     self.cache = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'tiles'
@@ -48,6 +52,8 @@ class RemoteTiles:
       if self.etag is not None:
         headers['If-Match'] = self.etag
       with self.session.get(self.url, headers=headers, timeout=10, stream=True) as response:
+        if response.status_code == 412:  # the If-Match above
+          raise ArchiveChanged('Map archive changed (412)')
         if response.status_code != 206:
           raise OSError(f'Map tile range request failed ({response.status_code})')
         match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
@@ -56,7 +62,7 @@ class RemoteTiles:
         size = int(match[3])
         etag = response.headers.get('ETag')
         if not etag or (self.etag is not None and (etag != self.etag or size != self.size)):
-          raise OSError('Map archive changed during read')
+          raise ArchiveChanged('Map archive changed during read')
         data = bytearray()
         for chunk in response.iter_content(chunk_size=min(length + 1, 65536)):
           data.extend(chunk)

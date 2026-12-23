@@ -10,6 +10,7 @@ from openpilot.selfdrive.modeld.parallax import navinput
 from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.model_map import ModelMap, TileLoader, limits_at, tiles_around
 from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
+from openpilot.selfdrive.navigation.tiles import ArchiveChanged
 from openpilot.selfdrive.navigation.vector_tile import Road
 
 ZOOM = 15
@@ -119,8 +120,19 @@ class TestTileLoader(unittest.TestCase):
       steps += 1
     self.assertEqual(steps, 21)  # 100 km ahead, not the whole route
     make.assert_called_once()
-    loader.restart()
-    self.assertIsNone(loader.renderer_at(12e3))
+    # no network for the next sections: the loaded ones stay in use
+    tracker.project(0, 60e3 * NORTH)
+    renderer.archive.prefetch.side_effect = OSError
+    with self.assertRaises(OSError):
+      loader.step()
+    loader.failed(OSError())
+    self.assertIs(loader.renderer_at(60e3), renderer)
+    self.assertIsNone(loader.renderer_at(114.5e3))
+    make.assert_called_once()
+    for error in (ArchiveChanged(), ValueError()):
+      loader.renderer, loader.job = renderer, (tracker, {12})
+      loader.failed(error)
+      self.assertIsNone(loader.renderer_at(62e3))
 
 
 if __name__ == '__main__':
