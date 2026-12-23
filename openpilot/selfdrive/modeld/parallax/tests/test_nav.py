@@ -81,6 +81,34 @@ class TestHead(unittest.TestCase):
         np.testing.assert_allclose(model.predict(*inputs(case), nav=feature), expected, atol=.0002, rtol=.0001)
 
 
+class TestRoadsOnly(unittest.TestCase):
+  """The map without a route: the car is at its GPS place, up is its course."""
+  ROADS = np.array([[0., -100.], [0., 500.], [-300., 200.], [300., 200.]]), np.array([0, 2, 4]), np.array([135, 255], np.uint8)  # north; crossing it
+
+  def test_picture(self):
+    picture, numbers = navinput.roads_only((30., 0.), 0., 20., self.ROADS)
+    self.assertFalse(picture[1:].any() or numbers.any())
+    street = np.flatnonzero(picture[0, 180] > 60).mean()  # 30 m to the left
+    self.assertAlmostEqual(street, navinput.PX / 2 - 30 / navinput.M_PER_PX, delta=1)
+    crossing = np.flatnonzero(picture[0, :, 200] > 200).mean()  # 200 m - 20 m ahead
+    self.assertAlmostEqual(crossing, navinput.PX * navinput.CAR_AT - 180 / navinput.M_PER_PX, delta=1)
+    # the same place reached in reverse, facing east
+    picture, _ = navinput.roads_only((40., 20.), 90., -10., self.ROADS)
+    self.assertAlmostEqual(np.flatnonzero(picture[0, :, 100] > 60).mean(), navinput.PX * navinput.CAR_AT + 30 / navinput.M_PER_PX, delta=1)
+
+  def test_no_map(self):
+    self.assertIsNone(navinput.roads_only((0., 0.), None, 0., self.ROADS))
+    self.assertIsNone(navinput.roads_only((0., np.nan), 0., 0., self.ROADS))
+    self.assertIsNone(navinput.roads_only((5e3, 0.), 0., 0., self.ROADS))
+    self.assertIsNone(navinput.roads_only((0., 0.), 0., 0., (np.empty((0, 2)), np.array([0]), np.empty(0, np.uint8))))
+
+  def test_course(self):
+    self.assertIsNone(navinput.hold_course(None, 200., 0.))
+    self.assertEqual(navinput.hold_course(None, 200., 2.), 200.)
+    self.assertEqual(navinput.hold_course(40., 200., 1.5), 40.)
+    self.assertEqual(navinput.hold_course(40., 200., 2., reverse=True), 20.)
+
+
 class TestNavReader(unittest.TestCase):
   def setUp(self):
     self.params = MagicMock()

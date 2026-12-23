@@ -261,3 +261,29 @@ def read(p, ask, feature):
   g = lambda name: np.asarray(p['nav.'+name][0], np.float32)   # noqa: E731
   x = np.concatenate([np.broadcast_to(feature, (len(ask), FEATURE)), ask], 1)
   return np.maximum(x @ g('mix.weight').T+g('mix.bias'), 0) @ g('out.weight').T
+
+
+# ---------------------------------------------------------------- the map without a route: no destination, or the car is off the route
+COURSE_SPEED = 1.5   # m/s: at and below it a GPS course means nothing
+
+
+def hold_course(course, bearing, speed, reverse=False):
+  """degrees from north: where the front of the car points after a GPS fix with this bearing and speed. The car stands or creeps: the course before this
+  fix, None = it did not drive yet"""
+  return (bearing+180.*bool(reverse)) % 360 if speed > COURSE_SPEED else course
+
+
+def roads_only(fix, course, moved, roads):
+  """fix     (east, north) of the car's own GPS fix, NOT snapped to a road
+  course  hold_course after that fix
+  moved   m the car drove since the moment the fix measures, below 0 in reverse: the place is carried straight along the course
+  roads   as nav_input
+  (picture, numbers): only the roads, no route, no road change, no speed limit. None = no map: the course is not known, or no road is in the picture"""
+  if course is None or not np.isfinite([*fix, course, moved]).all():
+    return None
+  up = np.array([np.sin(np.radians(course)), np.cos(np.radians(course))])
+  xy, first, level = roads
+  picture = np.zeros((3, PX, PX), np.uint8)
+  if len(level):
+    picture[0] = draw(to_car(xy, np.asarray(fix, float)+moved*up, up), first, level)
+  return (picture, np.zeros(NUMBERS, np.float32)) if picture[0].any() else None
