@@ -393,6 +393,8 @@ class ModelMap:
       return msg, 'no car speed'
     if self.course is None:
       return msg, 'the course is not known'
+    if picture[1].any() and not picture[0].any():  # a route is on a road: without it the picture is not one the head was trained with
+      return msg, 'no roads at the route'
     msg.navModelInput.feature = mapinput.encode(self.params, picture, numbers).tolist()
     msg.navModelInput.numbers = numbers.tolist()
     msg.navModelInput.targetMonoTime = int((now + LEAD_S) * 1e9)

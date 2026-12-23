@@ -223,6 +223,19 @@ class TestModelMap(unittest.TestCase):
     self.assertEqual(update(horizontalAccuracy=2.)[:2], (False, None))
     self.assertEqual(self.map.reason, 'no tiles')
 
+  def test_own_place_without_the_roads(self):
+    """The head never gets the numbers of the route with a picture that has no roads."""
+    loader = MagicMock()
+    self.map.trained = 2
+    self.map.look(self.sm)
+    self.assertTrue(self.map.update(self.sm, self.renderer, loader).valid)
+    self.encode.reset_mock()
+    self.enterContext(patch.object(self.map, 'roads_around', lambda *args: None))
+    msg = self.map.update(self.sm, self.renderer, loader)
+    self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
+    self.assertTrue(len(msg.navModelInput.picture))  # the screen still shows the route
+    self.encode.assert_not_called()
+
   def test_moved_in_reverse(self):
     self.car.gearShifter = model_map.GearShifter.reverse
     for speed in (2., -2.):  # not every car gives a speed below 0
