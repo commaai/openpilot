@@ -1131,6 +1131,9 @@ struct ModelDataV2 {
   # selfdrived asks the driver to take control. No other model's action is used
   parallaxFallback @32 :Bool;
 
+  # the Parallax head read the map (navModelInput) for this frame
+  parallaxNav @33 :Bool;
+
   # the Parallax head's lane lines, road edges and leads (trained on the driving model's), for the UI only: no other process reads them
   parallaxScene @31 :ParallaxScene;
 
@@ -2557,6 +2560,14 @@ struct NavInstruction {
 
 struct NavRoute {
   coordinates @0 :List(Coordinate);
+  maneuvers @1 :List(Maneuver);
+  speedLimits @2 :List(UInt8);  # km/h from each coordinate to the next, 0 unknown
+
+  struct Maneuver {
+    index @0 :UInt32;  # of the coordinate where it starts
+    type @1 :Text;
+    modifier @2 :Text;
+  }
 
   struct Coordinate {
     latitude @0 :Float32;
@@ -2725,7 +2736,7 @@ struct Event {
     # DO change the name of the field and struct
     # DON'T change the ID (e.g. @107)
     # DON'T change which struct it points to
-    customReserved0 @107 :Custom.CustomReserved0;
+    navModelInput @107 :Custom.NavModelInput;
     customReserved1 @108 :Custom.CustomReserved1;
     customReserved2 @109 :Custom.CustomReserved2;
     customReserved3 @110 :Custom.CustomReserved3;

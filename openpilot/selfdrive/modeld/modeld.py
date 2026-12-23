@@ -55,6 +55,7 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_module
 from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head, weights as v4_weights
+from openpilot.selfdrive.modeld.parallax.navinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
@@ -218,6 +219,8 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s v3 warm-up
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
+NAV_SWITCH_PERIOD_S = .2  # the param NavigationEnabled is read this often
+NAV_STALE_S = .5  # a map input for a time farther away than this is not used
 SIDE_LOG_TIME = [-1e9]
 SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. On a comma four the cut takes 2.1 ms and the encode 4.4 ms (p99)
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
@@ -283,6 +286,30 @@ def prepare_driver(runner, client):
     if start - DRIVER_LOG_TIME[0] > 10.:
       DRIVER_LOG_TIME[0] = start
       cloudlog.exception('Parallax driver frame failed')
+
+
+class NavReader:
+  """The newest map input from mapsd for a head that reads one, None = no map: the switch is off, no usable route, or stale."""
+  def __init__(self, params):
+    self.params = params
+    self.sock = messaging.sub_sock('navModelInput', conflate=True)
+    self.on, self.read_t = False, -math.inf
+    self.feature, self.target_t = None, -math.inf
+
+  def update(self, t):
+    if t - self.read_t >= NAV_SWITCH_PERIOD_S:
+      self.read_t, self.on = t, self.params.get_bool("NavigationEnabled")
+    try:
+      msg = messaging.recv_one_or_none(self.sock)
+      if msg is not None:
+        self.feature = np.array(msg.navModelInput.feature, dtype=np.float32) if msg.valid else None
+        self.target_t = msg.navModelInput.targetMonoTime * 1e-9
+    except Exception:
+      self.feature = None
+      parallax_log_failure()
+    fresh = abs(t - self.target_t) < NAV_STALE_S
+    usable = self.on and fresh and self.feature is not None and self.feature.shape == (NAV_FEATURE,) and np.isfinite(self.feature).all()
+    return self.feature if usable else None
 
 
 def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid, audio=None):
@@ -846,6 +873,8 @@ def main(demo=False):
   lane_offset = FirstOrderFilter(0.0, 0.5, DT_MDL)
   lane_assist = LaneAssist()
   lane_switch = LaneAssistSwitch(params)
+  # only a head with map weights reads the map
+  nav_reader = NavReader(params) if shown is not None and getattr(shown.heads, 'has_nav', False) else None
   lane_x = np.array(ModelConstants.X_IDXS)
 
   DH = DesireHelper()
@@ -960,6 +989,8 @@ def main(demo=False):
     head_runner = head_n0 if n0_mode else model.parallax_runner
     if head_runner is not None:
       head_runner.context.rhd = is_rhd
+      if nav_reader is not None:
+        head_runner.nav = nav_reader.update(time.monotonic())
       parallax_valid = (use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
                         and extrinsics_calibration_seen and sm.all_checks(['carState', 'controlsState'])
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
@@ -1068,6 +1099,8 @@ def main(demo=False):
         parallax_drives = model.parallax_runner is not None and parallax_step(
           model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
           parallax_valid and modelv2_send.valid, audio_features(), early if model.parallax_runner is runner else None)
+      if nav_reader is not None and head_runner is not None:
+        modelv2_send.modelV2.parallaxNav = parallax_drives and head_runner.nav is not None
       # under N0 the fits never drive: they are not run
       fit_accel = long_fit.estimate() if fit_warm and not parallax_drives and not n0_mode else None
 

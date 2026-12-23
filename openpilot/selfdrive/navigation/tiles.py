@@ -66,9 +66,10 @@ class RemoteTiles:
           raise OSError('Truncated map tile range response')
         self.size, self.etag = size, etag
         return bytes(data)
-    except (requests.RequestException, ValueError, KeyError, TypeError, RuntimeError):
+    except (requests.RequestException, ValueError, KeyError, TypeError, RuntimeError) as e:
       # requests exceptions contain the signed URL; keep it out of logs.
-      raise OSError('Unable to fetch map tiles') from None
+      status = getattr(getattr(e, 'response', None), 'status_code', None)
+      raise OSError(f'Unable to fetch map tiles ({type(e).__name__}, status {status})') from None
 
   def _store(self, offset: int, data: bytes):
     (self.cache / f'{offset}-{len(data)}').write_bytes(data)

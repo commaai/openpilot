@@ -8,7 +8,9 @@ from msgq.visionipc import VisionIpcServer
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.modeld.parallax.heads.v4 import weights
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.model_map import PERIOD, ModelMap, TileLoader
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -18,7 +20,8 @@ RETRY_SECONDS = 10
 
 
 class MapsD:
-  def __init__(self):
+  def __init__(self, loader=None):
+    self.loader = loader  # loads the tiles beside this loop; without one they are fetched in it
     self.renderer = None
     self.tracker = None
     self.route = np.empty((0, 2))
@@ -33,10 +36,20 @@ class MapsD:
         self.route = route
         self.tracker = RouteTracker(route) if len(route) >= 2 else None  # progress along the route starts over
         self.prefetched = False
+        if self.loader is not None:
+          self.loader.set_route(self.tracker)
     now = time.monotonic()
     source = latest_gps_source(sm)
     try:
-      if self.tracker is not None and now >= self.retry_at:
+      if self.loader is not None:
+        if self.tracker is not None and source is not None:
+          pose = self.tracker.snap(sm[source].longitude, sm[source].latitude)
+          self.renderer = self.loader.renderer_at(self.tracker.progress)
+          if self.renderer is not None and now >= self.retry_at:
+            image, valid = self.renderer.render(*pose, self.route)
+            if valid:
+              return image, sm.logMonoTime[source]
+      elif self.tracker is not None and now >= self.retry_at:
         if self.renderer is None:
           self.renderer = MapRenderer(PMTiles(RemoteTiles()))
         if not self.prefetched:
@@ -57,7 +70,9 @@ class MapsD:
     return np.zeros((SIZE, SIZE), dtype=np.uint8), 0
 
   def close(self):
-    if self.renderer is not None:
+    if self.loader is not None:
+      self.loader.restart()
+    elif self.renderer is not None:
       self.renderer.archive.close()
     self.renderer = None
     self.prefetched = False
@@ -65,15 +80,26 @@ class MapsD:
 
 def main():
   rk = Ratekeeper(20.0)
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'])
+  params = weights()
+  # a head without map weights: no map input, and the carState socket and the tile loader are not made either
+  model_map = ModelMap(params) if 'nav.out.weight' in params else None
+  loader = TileLoader().start() if model_map is not None else None
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'] + (['carState'] if model_map is not None else []))
+  pm = messaging.PubMaster(['navModelInput']) if model_map is not None else None
   server = VisionIpcServer('mapsd')
   server.create_buffers_with_sizes(VisionStreamType.VISION_STREAM_MAP, 4, SIZE, SIZE, SIZE * SIZE, SIZE, SIZE * SIZE)
   server.start_listener()
-  mapsd = MapsD()
+  mapsd = MapsD(loader)
   try:
     while True:
       sm.update(0)
       image, timestamp = mapsd.update(sm)
+      if model_map is not None and pm is not None:
+        model_map.drive(time.monotonic(), sm['carState'].vEgo)
+        if model_map.tracker is not mapsd.tracker:
+          model_map.set_route(sm['navRoute'], mapsd.tracker)
+        if rk.frame % PERIOD == 0:
+          pm.send('navModelInput', model_map.update(sm, mapsd.renderer))
       server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
       rk.keep_time()
   finally:

@@ -6,6 +6,7 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.api import API_HOST, Api
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
@@ -33,6 +34,20 @@ def set_banner(instruction, banners, distance_to_maneuver):
     instruction.maneuverSecondaryText = banner['secondary']['text']
 
 
+def route_speed_limits(leg) -> list[int]:
+  """km/h from each coordinate of the steps to the next one, 0 where unknown. Empty when the service gives none that fit the steps."""
+  given = [round(m['speed'] * (CV.MPH_TO_KPH if m.get('unit') == 'mph' else 1)) if m and m.get('speed') else 0
+           for m in leg.get('annotation', {}).get('maxspeed') or []]
+  steps = [len(step['geometry']['coordinates']) for step in leg['steps']]
+  if len(given) != sum(n - 1 for n in steps[:-1]):  # the last step is the destination, a point
+    return []
+  limits, at = [], 0
+  for n in steps[:-1]:
+    limits += given[at:at + n - 1] + [0]  # a step starts at the last coordinate of the one before
+    at += n - 1
+  return [min(limit, 255) for limit in limits] + [0] * steps[-1]
+
+
 class RouteEngine:
   def __init__(self, sm, pm, params=None):
     self.sm = sm
@@ -46,6 +61,7 @@ class RouteEngine:
     self.step_idx = None
     self.route = None
     self.route_geometry = None  # an (n, 2) array of (longitude, latitude) per step
+    self.speed_limits: list[int] = []  # km/h, see route_speed_limits
 
     self.recompute_hold = 0
     self.reroute_counter = 0
@@ -94,7 +110,7 @@ class RouteEngine:
 
   def calculate_route(self, destination):
     assert self.last_position is not None
-    cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
+    cloudlog.warning("navd: calculating a route")
     self.nav_destination = destination
 
     lang = self.params.get('LanguageSetting')
@@ -120,22 +136,28 @@ class RouteEngine:
     coords_str = ';'.join(f'{lon},{lat}' for lon, lat in (self.last_position, destination))
     url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
     try:
-      resp = requests.get(url, params=params, timeout=10)
+      resp = requests.get(url, params=params | {'annotations': 'maxspeed'}, timeout=10)
+      if 400 <= resp.status_code < 500:  # the speed limits are extra: a route without them is better than none
+        cloudlog.warning(f"navd: route request with speed limits refused ({resp.status_code}), trying without")
+        resp = requests.get(url, params=params, timeout=10)
       if resp.status_code != 200:
-        cloudlog.event("API request failed", status_code=resp.status_code, text=resp.text, error=True)
+        cloudlog.event("API request failed", status_code=resp.status_code, error=True)
       resp.raise_for_status()
 
       r = resp.json()
       if len(r['routes']):
-        self.route = r['routes'][0]['legs'][0]['steps']
+        leg = r['routes'][0]['legs'][0]
+        self.route = leg['steps']
+        self.speed_limits = route_speed_limits(leg)
         self.route_geometry = [np.array(step['geometry']['coordinates'], dtype=np.float64).reshape((-1, 2)) for step in self.route]
         self.step_idx = 0
+        cloudlog.warning(f"navd: got a route, {len(self.route)} steps, speed limits {'yes' if any(self.speed_limits) else 'no'}")
       else:
         cloudlog.warning("Got empty route response")
         self.clear_route()
 
-    except requests.exceptions.RequestException:
-      cloudlog.exception("failed to get route")
+    except requests.exceptions.RequestException as e:  # its text has the address, with the place and the token
+      cloudlog.error(f"navd: failed to get route: {type(e).__name__}")
       self.clear_route()
 
   def send_instruction(self):
@@ -185,11 +207,18 @@ class RouteEngine:
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coords.tolist()]
+    if self.route is not None and self.route_geometry is not None:
+      starts = np.cumsum([0] + [len(path) for path in self.route_geometry[:-1]]).tolist()
+      maneuvers = [step.get('maneuver', {}) for step in self.route]
+      msg.navRoute.maneuvers = [{'index': start, 'type': m.get('type') or '', 'modifier': m.get('modifier') or ''}
+                                for start, m in zip(starts, maneuvers, strict=True)]
+      msg.navRoute.speedLimits = self.speed_limits
     self.pm.send('navRoute', msg)
 
   def clear_route(self):
     self.route = None
     self.route_geometry = None
+    self.speed_limits = []
     self.step_idx = None
     self.nav_destination = None
 
@@ -210,7 +239,16 @@ class RouteEngine:
     return self.reroute_counter > REROUTE_COUNTER_MIN
 
 
+def set_default_destination(params):
+  """Every drive starts with the default destination, if there is one, until another one is set."""
+  default = params.get("NavDefaultDestination")
+  if default is not None and params.get("NavDestination") is None:
+    params.put("NavDestination", default, block=True)
+
+
 def main():
+  set_default_destination(Params())
+
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
   sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
 

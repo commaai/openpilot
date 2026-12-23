@@ -17,7 +17,7 @@ import requests
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.navigation.mapsd import MapsD
-from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
+from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, route_speed_limits, set_banner, set_default_destination
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -252,7 +252,7 @@ class TestRemoteTiles(TileServerCase):
     with self.assertRaisesRegex(OSError, '200'):
       RemoteTiles()
     self.api.get.return_value.raise_for_status.side_effect = requests.HTTPError(self.url)
-    with self.assertRaisesRegex(OSError, '^Unable to fetch map tiles$'):  # the signed URL stays out of the error
+    with self.assertRaisesRegex(OSError, r'^Unable to fetch map tiles \(HTTPError, status None\)$'):  # the signed URL stays out of the error
       RemoteTiles()
 
 
@@ -370,6 +370,36 @@ class TestRouteEngine(unittest.TestCase):
       self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic() - 3)  # or stale
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))
+
+
+  def test_maneuvers_and_speed_limits_in_the_route(self):
+    leg = self.response.json.return_value['routes'][0]['legs'][0]
+    leg['steps'][0]['maneuver'] = {'type': 'depart'}
+    leg['steps'][1]['maneuver'] = {'type': 'arrive', 'modifier': 'right'}
+    leg['annotation'] = {'maxspeed': [{'speed': 25, 'unit': 'mph'}, {'unknown': True}]}
+    self.assertEqual(self.load_route().call_args.kwargs['params']['annotations'], 'maxspeed')
+    route = self.last_message('navRoute').navRoute
+    self.assertEqual([(m.index, m.type, m.modifier) for m in route.maneuvers], [(0, 'depart', ''), (3, 'arrive', 'right')])
+    self.assertEqual(list(route.speedLimits), [40, 0, 0, 0, 0])
+    leg['annotation']['maxspeed'].append({'speed': 25, 'unit': 'mph'})  # does not fit the steps: unknown, not shifted
+    self.assertEqual(route_speed_limits(leg), [])
+
+  def test_refused_speed_limits(self):
+    with patch('requests.get', side_effect=[MagicMock(status_code=422), self.response]) as get:
+      self.engine.calculate_route((0.002, 0))
+    self.assertNotIn('annotations', get.call_args.kwargs['params'])
+    self.assertIsNotNone(self.engine.route)
+
+  def test_default_destination(self):
+    values = {'NavDefaultDestination': {'latitude': 1, 'longitude': 2}}
+    params = MagicMock()
+    params.get.side_effect = values.get
+    params.put.side_effect = lambda key, value, block: values.__setitem__(key, value)
+    set_default_destination(params)
+    self.assertEqual(values['NavDestination'], {'latitude': 1, 'longitude': 2})
+    values['NavDestination'] = {'latitude': 3, 'longitude': 4}
+    set_default_destination(params)  # one that was set stays
+    self.assertEqual(values['NavDestination'], {'latitude': 3, 'longitude': 4})
 
 
 class TestTiles(unittest.TestCase):

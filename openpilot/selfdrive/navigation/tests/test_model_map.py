@@ -1,0 +1,127 @@
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+import openpilot.cereal.messaging as messaging
+from openpilot.selfdrive.modeld.parallax import navinput
+from openpilot.selfdrive.navigation import model_map
+from openpilot.selfdrive.navigation.model_map import ModelMap, TileLoader, limits_at, tiles_around
+from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
+from openpilot.selfdrive.navigation.vector_tile import Road
+
+ZOOM = 15
+NORTH = 1 / METERS_PER_DEGREE  # degrees of latitude for a meter; the route is on the equator, where east is the same
+
+
+class TestModelMap(unittest.TestCase):
+  """A route 1,500 m north, then right, on roads that every tile has: a street, a driveway across it and a footway."""
+
+  def setUp(self):
+    lines = [Road(np.array([[.02, 0.], [.02, 1.]]), 'minor_road', 'residential', False, False),
+             Road(np.array([[0., .9], [1., .9]]), 'minor_road', 'driveway', False, False),
+             Road(np.array([[0., .85], [1., .85]]), 'path', 'footway', False, False)]
+    self.enterContext(patch.object(model_map, 'decode_roads', return_value=lines))
+    self.renderer = SimpleNamespace(archive=MagicMock(), zoom=ZOOM)
+    self.map = ModelMap({'nav.x': 0, 'other': 0})
+    self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
+    coordinates = [(0, 0), (0, 1000 * NORTH), (0, 1500 * NORTH), (900 * NORTH, 1500 * NORTH)]
+    route = messaging.new_message('navRoute').navRoute
+    route.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coordinates]
+    route.maneuvers = [{'index': 0, 'type': 'depart'}, {'index': 2, 'type': 'turn', 'modifier': 'right'}, {'index': 3, 'type': 'arrive'}]
+    route.speedLimits = [50, 0, 80, 0]
+    self.map.set_route(route, RouteTracker(np.array(coordinates)))
+    self.gps = SimpleNamespace(longitude=0., latitude=1300 * NORTH, bearingDeg=0., speed=20., horizontalAccuracy=2., hasFix=True)
+    self.sm = MagicMock(valid={'gpsLocation': False, 'gpsLocationExternal': True}, alive={'carState': True},
+                        recv_time={'gpsLocationExternal': time.monotonic()}, logMonoTime={'gpsLocationExternal': 1})
+    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': SimpleNamespace(vEgo=20.)}.get
+    now = time.monotonic()
+    for i in range(20):
+      self.map.drive(now - 1 + i / 20, 20.)
+
+  def test_input(self):
+    with patch.object(navinput, 'nav_input', wraps=navinput.nav_input) as nav_input:
+      msg = self.map.update(self.sm, self.renderer)
+    self.assertTrue(msg.valid)
+    self.assertEqual(self.encode.call_args.args[0], {'nav.x': 0})
+    self.assertEqual(len(msg.navModelInput.feature), navinput.FEATURE)
+    line, s, changes, _, limit, next_limit, next_limit_m = nav_input.call_args.args
+    # the fix is .22 s old and the picture is for .1 s from now, at 20 m/s
+    before = changes[0][0] - s
+    self.assertAlmostEqual(before, 200 - 20 * (model_map.GPS_DELAY_S + model_map.LEAD_S), delta=1.5)
+    self.assertEqual(changes[0][1:], ('turn', 1))
+    self.assertEqual((limit, next_limit), (0, 80))
+    self.assertAlmostEqual(next_limit_m, before, delta=1)
+    self.assertAlmostEqual(navinput.along(line)[-1] - s, 1000, delta=2)
+    picture = navinput.nav_input(*nav_input.call_args.args)[0]
+    self.assertTrue(picture[1, 150, 128] and picture[2].any())
+    self.assertEqual((picture[0, :, 128].max(), picture[0].max()), (115, 135))  # ahead only the driveway, not the footway
+    self.assertEqual(len(np.unique(np.flatnonzero(picture[0, :, 100]) // 8)), 1)  # one crossing road
+
+  def test_no_map(self):
+    def reason(renderer=self.renderer):
+      msg = self.map.update(self.sm, renderer)
+      self.assertFalse(msg.valid or len(msg.navModelInput.feature))
+      return self.map.reason
+    self.assertEqual(reason(None), 'no tiles')
+    fixes = [({'longitude': 20 * NORTH}, 'off the route'), ({'bearingDeg': 90.}, 'off the route'), ({'horizontalAccuracy': 50.}, 'no GPS fix'),
+             ({'hasFix': False}, 'no GPS fix')]
+    for i, (change, expected) in enumerate(fixes):
+      before = dict(vars(self.gps))
+      vars(self.gps).update(change)
+      self.sm.recv_time['gpsLocationExternal'] += 1e-6 * (i + 1)  # a new fix
+      self.assertEqual(reason(), expected)
+      vars(self.gps).update(before)
+    self.sm.recv_time['gpsLocationExternal'] = time.monotonic() - 3
+    self.assertEqual(reason(), 'no GPS fix')
+    self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
+    self.assertTrue(self.map.update(self.sm, self.renderer).valid)
+    self.encode.side_effect = ValueError
+    self.assertEqual(reason(), 'error')  # and mapsd goes on
+    self.map.set_route(messaging.new_message('navRoute').navRoute, None)
+    self.assertEqual(reason(), 'no route')
+
+  def test_limits(self):
+    limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.
+    self.assertEqual(limits_at(limits, distance, 30.), (50, 70, 370))
+    self.assertEqual(limits_at(limits, distance, 250.), (0, 50, 50))
+    self.assertEqual(limits_at(limits, distance, 450.), (70, 0, 0))
+    self.assertEqual(limits_at(np.empty(0), distance, 30.), (0, 0, 0))
+
+
+class TestTileLoader(unittest.TestCase):
+  def test_sections(self):
+    renderer = MagicMock(zoom=ZOOM)
+    self.enterContext(patch.object(model_map, 'RemoteTiles'))
+    self.enterContext(patch.object(model_map, 'PMTiles'))
+    make = self.enterContext(patch.object(model_map, 'MapRenderer', return_value=renderer))
+    loader = TileLoader()
+    self.assertFalse(loader.step())  # no route
+    tracker = RouteTracker(np.array([(0, 0), (0, 300e3 * NORTH)]))
+    loader.set_route(tracker)
+    self.assertFalse(loader.step())  # no place on the route yet
+    tracker.project(0, 12e3 * NORTH)
+    self.assertIsNone(loader.renderer_at(12e3))
+    renderer.archive.prefetch.side_effect = OSError
+    with self.assertRaises(OSError):
+      loader.step()
+    self.assertIsNone(loader.renderer_at(12e3))
+    renderer.archive.prefetch.side_effect = None
+    self.assertTrue(loader.step())  # the car's section first
+    self.assertIs(loader.renderer_at(12e3), renderer)
+    self.assertIsNone(loader.renderer_at(14.5e3))
+    loaded = renderer.archive.prefetch.call_args.args[0]
+    self.assertTrue({(ZOOM, x, y) for x, y in tiles_around((0, 12e3 * NORTH), ZOOM)} <= loaded)
+    steps = 1
+    while loader.step():
+      steps += 1
+    self.assertEqual(steps, 21)  # 100 km ahead, not the whole route
+    make.assert_called_once()
+    loader.restart()
+    self.assertIsNone(loader.renderer_at(12e3))
+
+
+if __name__ == '__main__':
+  unittest.main()

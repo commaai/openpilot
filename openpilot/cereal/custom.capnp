@@ -10,7 +10,13 @@ $Cxx.namespace("cereal");
 # DO rename the structs
 # DON'T change the identifier (e.g. @0x81c2f05a394cf4af)
 
-struct CustomReserved0 @0x81c2f05a394cf4af {
+# the route as the Parallax head reads it, made by mapsd. Not valid = the head runs without a map
+struct NavModelInput @0x81c2f05a394cf4af {
+  feature @0 :List(Float32);  # what the head reads
+  numbers @1 :List(Float32);  # modeld/parallax/navinput.py numbers()
+  picture @2 :Data;  # modeld/parallax/navinput.py nav_input(), zlib
+  targetMonoTime @3 :UInt64;  # the time the car's place is calculated for
+  renderTime @4 :Float32;  # s
 }
 
 struct CustomReserved1 @0xaedffd8f31e7b55d {

@@ -1,10 +1,12 @@
 import itertools
+import zlib
 import numpy as np
 import raylib_nb as rl
 
 from msgq.visionipc import VisionIpcClient
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.constants import CV
+from openpilot.selfdrive.modeld.parallax.navinput import CAR_AT, PX
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.renderer import EGO, ROUTE_INTENSITY, SIZE
 from openpilot.selfdrive.ui.onroad.cameraview import CONNECTION_RETRY_INTERVAL
@@ -15,12 +17,25 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
 PANEL_WIDTH = 261
 STALE_SECONDS = 3
+MODEL_STALE_SECONDS = 1
 MARKER_MARGIN = 18  # pixels kept below the ego so its marker stays visible
 
 # Recolor the model's grayscale frame for people: dim the white roads and make the grey route pop. Only the route's
 # exact level (and its neighbors) is recolored, so antialiased road edges passing through that grey stay grey.
 MAP_COLORS = np.repeat(np.round(np.arange(256) * 0.45).astype(np.uint8)[:, None], 3, axis=1)
 MAP_COLORS[ROUTE_INTENSITY - 1:ROUTE_INTENSITY + 2] = (72, 235, 132)
+
+# What the driving model reads (navModelInput), in color: all roads grey, the route blue, the next road change yellow
+MODEL_ROADS = np.repeat(np.round(np.arange(256) * 0.55).astype(np.uint8)[:, None], 3, axis=1)
+MODEL_ROUTE, MODEL_CHANGE = (60, 140, 255), (255, 210, 0)
+
+
+def model_map_colors(picture: np.ndarray) -> np.ndarray:
+  """The model's uint8 [3, PX, PX] layers as RGB."""
+  image = MODEL_ROADS[picture[0]]
+  image[picture[1] > 127] = MODEL_ROUTE
+  image[picture[2] > 127] = MODEL_CHANGE
+  return image
 
 
 def format_distance(meters: float) -> str:
@@ -39,11 +54,26 @@ class NavigationPanel(Widget):
     self._last_connect = 0.0
     self._frame_time = 0.0
     self._texture = None
+    self._model_texture = None
+    self._model_time = 0.0
     self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE, scroll=True)
     self._accent = rl.Color(155, 230, 185, 255)
     self._muted = rl.Color(162, 175, 185, 255)
 
+  def _update_model_map(self):
+    if not ui_state.sm.updated['navModelInput']:
+      return
+    self._model_time = 0.0
+    if ui_state.sm.valid['navModelInput']:
+      if self._model_texture is None:
+        self._model_texture = rl.load_texture_from_image(rl.Image(None, PX, PX, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8))
+        rl.set_texture_filter(self._model_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+      picture = np.frombuffer(zlib.decompress(ui_state.sm['navModelInput'].picture), dtype=np.uint8).reshape(3, PX, PX)
+      rl.update_texture(self._model_texture, model_map_colors(picture))
+      self._model_time = rl.get_time()
+
   def _update_state(self):
+    self._update_model_map()
     if not self._client.is_connected():
       if rl.get_time() - self._last_connect < CONNECTION_RETRY_INTERVAL:
         return
@@ -67,6 +97,21 @@ class NavigationPanel(Widget):
   def map_ready(self):
     return self._texture is not None and 0 <= rl.get_time() - self._frame_time < STALE_SECONDS
 
+  @property
+  def model_map_ready(self):
+    return self._model_texture is not None and self._model_time > 0 and rl.get_time() - self._model_time < MODEL_STALE_SECONDS
+
+  def _draw_model_map(self, rect):
+    """The whole picture the model reads, behind the turn and the time left."""
+    size = min(rect.width, rect.height)
+    left, top = rect.x + (rect.width - size) / 2, rect.y + (rect.height - size) / 2
+    rl.draw_texture_pro(self._model_texture, rl.Rectangle(0, 0, PX, PX), rl.Rectangle(left, top, size, size), rl.Vector2(0, 0), 0, rl.WHITE)
+    car = rl.Vector2(left + size / 2, top + size * CAR_AT)
+    rl.draw_circle_v(car, 6, rl.BLACK)
+    rl.draw_circle_v(car, 4.5, rl.WHITE)
+    for strip in (rl.Rectangle(rect.x, rect.y, rect.width, 56), rl.Rectangle(rect.x, rect.y + rect.height - 44, rect.width, 44)):
+      rl.draw_rectangle_rec(strip, rl.Color(7, 13, 18, 170))
+
   def _draw_status(self, rect):
     """What the map is waiting on, in place of the map."""
     statuses = (
@@ -78,9 +123,23 @@ class NavigationPanel(Widget):
       gui_label(rl.Rectangle(rect.x + 10, rect.y + 12 + i * 28, rect.width - 20, 26), f'{name}: {"yes" if ok else "no"}', 22,
                 self._accent if ok else self._muted, FontWeight.MEDIUM, alignment_vertical=TextAlignmentVertical.TOP)
 
+  def _draw_map(self, map_rect):
+    rl.draw_rectangle_rec(map_rect, rl.BLACK)
+    if self._texture is not None and self.map_ready:
+      # A 1:1 crop of the model's frame, centered horizontally with the ego near the bottom.
+      width, height = min(map_rect.width, SIZE), min(map_rect.height, SIZE)
+      source = rl.Rectangle((SIZE - width) // 2, min(SIZE - height, max(0, EGO[1] + MARKER_MARGIN - height)), width, height)
+      target = rl.Rectangle(map_rect.x + (map_rect.width - width) / 2, map_rect.y + map_rect.height - height, width, height)
+      rl.draw_texture_pro(self._texture, source, target, rl.Vector2(0, 0), 0, rl.WHITE)
+    else:
+      self._draw_status(map_rect)
+
   def _render(self, rect):
     x, y = rect.x, rect.y
     rl.draw_rectangle_rec(rect, rl.Color(7, 13, 18, 255))
+    model_map = self.model_map_ready
+    if model_map:
+      self._draw_model_map(rect)
     instruction = ui_state.sm['navInstruction']
     if self.routing:
       direction = instruction.maneuverModifier
@@ -100,21 +159,18 @@ class NavigationPanel(Widget):
     else:
       gui_label(rl.Rectangle(x+12, y+18, rect.width-24, 30), 'Waiting for route', 26, rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
-    map_rect = rl.Rectangle(x+8, y+61, rect.width-16, rect.height-111)
-    rl.draw_rectangle_rec(map_rect, rl.BLACK)
-    if self._texture is not None and self.map_ready:
-      # A 1:1 crop of the model's frame, centered horizontally with the ego near the bottom.
-      width, height = min(map_rect.width, SIZE), min(map_rect.height, SIZE)
-      source = rl.Rectangle((SIZE - width) // 2, min(SIZE - height, max(0, EGO[1] + MARKER_MARGIN - height)), width, height)
-      target = rl.Rectangle(map_rect.x + (map_rect.width - width) / 2, map_rect.y + map_rect.height - height, width, height)
-      rl.draw_texture_pro(self._texture, source, target, rl.Vector2(0, 0), 0, rl.WHITE)
-    else:
-      self._draw_status(map_rect)
+    if not model_map:
+      self._draw_map(rl.Rectangle(x+8, y+61, rect.width-16, rect.height-111))
     if self.routing:
       seconds = max(0, instruction.timeRemaining)
       remaining = max(0, instruction.distanceRemaining)
       self._eta_label.set_text(f'{max(1, round(seconds / 60))} min / {format_distance(remaining)}')
       self._eta_label.render(rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40))
+
+  def _unload_model_texture(self):
+    if self._model_texture:
+      rl.unload_texture(self._model_texture)
+      self._model_texture = None
 
   def _unload_texture(self):
     if self._texture:
@@ -122,4 +178,5 @@ class NavigationPanel(Widget):
       self._texture = None
 
   def close(self):
+    self._unload_model_texture()
     self._unload_texture()

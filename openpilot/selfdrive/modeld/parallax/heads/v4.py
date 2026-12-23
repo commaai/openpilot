@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import navinput
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
@@ -141,6 +142,8 @@ class V4Head(Head):
     self._side_learned = {}   # id(tokens) -> (tokens, their learned side cells): see _slot_side_cells
     # microphone: present when the weights file carries audio.* weights; no audio (or every step masked) adds exactly 0
     self.has_audio = "audio.out.weight" in p
+    # map input: present when the weights file carries nav.* weights; no map (navinput.py feature None) adds nothing
+    self.has_nav = "nav.out.weight" in p
     # content read: present when the weights file carries read_* weights. Saliency heads over all cells plus a per-channel max over the
     # newest two slots, added to the root before the first decode
     self.has_read = "read_score.weight" in p
@@ -188,7 +191,7 @@ class V4Head(Head):
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-           lamp_history=None):
+           lamp_history=None, nav=None):
     fc = self._fc
     if self.lamp_hist:   # the blinker history columns at each lamp index; none = "no lamp seen yet", as in training
       extra = np.tile(LAMP_NEVER, self.lamp_hist // len(LAMP_NEVER)) if lamp_history is None else lamp_history
@@ -232,6 +235,8 @@ class V4Head(Head):
     root = motion + .12 * image + .10 * remote
     if self.has_audio and audio is not None and audio[1].any():
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
+    if self.has_nav and nav is not None:
+      root = root + navinput.read(self.params, ask[0], nav)[None]
     hidden = None
     have = np.array([t is not None for t in side_tokens]) if self.side is not None and side_tokens is not None else np.zeros(8, bool)
     # no slot with tokens: the head without side cells (exactly)
@@ -294,7 +299,7 @@ class V4Head(Head):
     return {k: v.astype(np.float32) for k, v in out.items()}
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-              lamp_history=None):
+              lamp_history=None, nav=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
     that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view."""
     if self.motion_mask is not None:
@@ -327,9 +332,13 @@ class V4Head(Head):
       lamp_history = np.asarray(lamp_history, dtype=np.float32)
       if not self.lamp_hist or lamp_history.shape != (self.lamp_hist,) or not np.isfinite(lamp_history).all():
         raise ValueError("Invalid Parallax V4 lamp history")
+    if nav is not None:
+      nav = np.asarray(nav, dtype=np.float32)
+      if not self.has_nav or nav.shape != (navinput.FEATURE,) or not np.isfinite(nav).all():
+        raise ValueError("Invalid Parallax V4 map input")
     with np.errstate(over="ignore"):   # for _silu
       return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                       lamp_history=lamp_history).mean(axis=0) * self.scale
+                       lamp_history=lamp_history, nav=nav).mean(axis=0) * self.scale
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

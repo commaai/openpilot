@@ -110,6 +110,7 @@ class ParallaxRunner:
     self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
     self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
     self.held = 0
+    self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
   def reset(self):
     self.context.reset()
@@ -196,6 +197,8 @@ class ParallaxRunner:
     kw = {}
     if audio is not None and getattr(self.heads, 'has_audio', False):
       kw['audio'] = audio
+    if self.nav is not None and getattr(self.heads, 'has_nav', False):
+      kw['nav'] = self.nav
     if getattr(self.heads, 'past', 0) and getattr(self.context, 'past_inputs', None) is not None:
       kw['past'] = self.context.past_inputs   # rich memory: the past grids and their validity
     if getattr(self.heads, 'lamp_hist', 0) and getattr(self.context, 'lamp_inputs', None) is not None:
