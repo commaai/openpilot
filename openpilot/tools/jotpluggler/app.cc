@@ -1822,11 +1822,13 @@ int run(const Options &options) {
   try {
   const fs::path layout_path = options.layout.empty() ? fs::path() : resolve_layout_path(options.layout);
   AppSession session = {
+    .cabana = options.cabana,
+    .start_time = options.start_time,
     .layout_path = layout_path,
     .autosave_path = layout_path.empty() ? fs::path() : autosave_path_for_layout(layout_path),
     .route_name = options.route_name,
     .data_dir = options.data_dir,
-    .dbc_override = {},
+    .dbc_override = options.dbc,
     .migrate = options.migrate,
     .stream_source = StreamSourceConfig{.kind = is_local_stream_address(options.stream_address)
                                                  ? StreamSourceKind::CerealLocal
@@ -1834,12 +1836,12 @@ int run(const Options &options) {
                                         .address = options.stream_address},
     .stream_buffer_seconds = options.stream_buffer_seconds,
     .data_mode = options.stream ? SessionDataMode::Stream : SessionDataMode::Route,
-    .route_id = options.stream ? RouteIdentifier{} : parse_route_identifier(options.route_name),
-    .layout = options.layout.empty() ? make_empty_layout() : load_sketch_layout(layout_path),
+    .route_id = options.stream ? PlotRouteIdentifier{} : parse_route_identifier(options.route_name),
+    .layout = options.layout.empty() ? make_empty_layout() : load_sketch_layout(layout_path, options.cabana),
   };
   UiState ui_state;
-  if (!layout_path.empty() && !session.autosave_path.empty() && fs::exists(session.autosave_path)) {
-    session.layout = load_sketch_layout(session.autosave_path);
+  if (!options.check_layout && !session.autosave_path.empty() && fs::exists(session.autosave_path)) {
+    session.layout = load_sketch_layout(session.autosave_path, options.cabana);
     ui_state.layout_dirty = true;
   }
   ui_state.undo.reset(session.layout);
@@ -1856,6 +1858,33 @@ int run(const Options &options) {
       route_progress.update(update);
     });
     route_progress.finish();
+  }
+
+  if (options.check_layout) {
+    int plots = 0, curves = 0, populated = 0, derived = 0, evaluated = 0, errors = 0;
+    for (const auto &tab : session.layout.tabs) {
+      for (const auto &pane : tab.panes) {
+        if (pane.kind != PaneKind::Plot) continue;
+        ++plots;
+        for (const auto &curve : pane.curves) {
+          ++curves;
+          if (curve.custom_python) {
+            ++derived;
+            evaluated += !curve.xs.empty();
+            populated += !curve.xs.empty();
+            if (!curve.runtime_error_message.empty()) {
+              std::cerr << curve.name << " - " << curve.runtime_error_message << "\n";
+              errors += !util::starts_with(curve.runtime_error_message, "Missing route series ");
+            }
+          } else if (const auto *series = app_find_route_series(session, curve.name)) {
+            populated += !series->times.empty();
+          }
+        }
+      }
+    }
+    std::cout << plots << " plots, " << curves << " curves, " << populated << " with samples, "
+              << evaluated << "/" << derived << " derived curves with samples\n";
+    return errors == 0 ? 0 : 1;
   }
 
   GlfwRuntime glfw_runtime(options);

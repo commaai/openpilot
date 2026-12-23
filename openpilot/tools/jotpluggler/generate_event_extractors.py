@@ -186,7 +186,9 @@ class Generator:
 
     elem_scalar = scalar_kind(elem_type)
     if elem_scalar is not None or elem_kind == "text":
-      self.emit(indent, f"if ({list_expr}.size() <= 16) {{")
+      # The tuning layout reads accels[0] from a 17-point longitudinal plan.
+      limit = 17 if path == "/longitudinalPlan/accels" else 16
+      self.emit(indent, f"if ({list_expr}.size() <= {limit}) {{")
       index_var = self.tmp("i")
       self.emit(indent + 2, f"for (uint {index_var} = 0; {index_var} < {list_expr}.size(); ++{index_var}) {{")
       item_series = self.tmp("item_series")
