@@ -1,4 +1,4 @@
-# ruff: noqa: C408, E501
+# ruff: noqa: C408
 """The map input of the driving model: ONE file, the same bytes in the training repo and on the car. numpy only.
 
   made = nav_input(fix, course, moved, roads, route)   (picture, numbers), or None = no map
