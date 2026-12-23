@@ -162,11 +162,14 @@ class TestDestination(unittest.TestCase):
     stored = {'name': 'a', 'address': 'street', 'latitude': 1., 'longitude': 0.}  # the distance is only true for the search
     self.wait('NavDestination', stored)
     self.wait('NavDefaultDestination', stored)
-    self.assertEqual([recent['name'] for recent in get_recents(self.params)], ['a', 'last destination'])
+    set_destination(self.params, place('b', 2.))  # another pick replaces both
+    self.wait('NavDestination', {'name': 'b', 'address': 'street', 'latitude': 2., 'longitude': 0.})
+    self.wait('NavDefaultDestination', {'name': 'b', 'address': 'street', 'latitude': 2., 'longitude': 0.})
+    self.assertEqual([recent['name'] for recent in get_recents(self.params)], ['b', 'a', 'last destination'])
     stop_navigation(self.params)
     self.assertIsNone(self.params.get('NavDestination'))
     self.assertIsNone(self.params.get('NavDefaultDestination'))
-    self.assertEqual(len(get_recents(self.params)), 2)
+    self.assertEqual(len(get_recents(self.params)), 3)
 
   def test_recents(self):
     for i in [*range(MAX_RECENTS + 3), 5]:

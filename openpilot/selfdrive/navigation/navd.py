@@ -20,7 +20,7 @@ ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route 
 REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
 POSITION_SAVE_PERIOD = 30  # updates (seconds); the place search needs a position while the car is off
-ARRIVED_DISTANCE = 200  # meters; a drive that starts this close to the last destination is not a trip to it
+ARRIVED_DISTANCE = 200  # meters; from here on the trip does not come back at the next start
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -212,6 +212,9 @@ class RouteEngine:
 
     self.pm.send('navInstruction', msg)
 
+    if msg.navInstruction.distanceRemaining < ARRIVED_DISTANCE:
+      self.forget_default()
+
     # Transition to next route segment
     if distance_to_maneuver_along_geometry < -MANEUVER_TRANSITION_THRESHOLD:
       if self.step_idx + 1 < len(self.route):
@@ -243,9 +246,14 @@ class RouteEngine:
     self.step_idx = None
     self.nav_destination = None
 
+  def forget_default(self):
+    """The next drive does not go there again. Another default than this destination stays."""
+    default = self.params.get("NavDefaultDestination")
+    if default is not None and default == self.params.get("NavDestination"):
+      self.params.remove("NavDefaultDestination")
+
   def finish_trip(self):
-    if self.params.get("NavDefaultDestination") == self.params.get("NavDestination"):
-      self.params.remove("NavDefaultDestination")  # else the next drive goes there again
+    self.forget_default()
     self.params.remove("NavDestination")
     self.clear_route()
 
