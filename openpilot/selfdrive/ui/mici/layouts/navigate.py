@@ -30,8 +30,13 @@ class PlaceButton(BigButton):
     # the name on one line, so that two lines are left for the distance and the address
     self._label = UnifiedLabel("", 36, FontWeight.BOLD, LABEL_COLOR, wrap_text=False)
     self._place: dict | None = None
+    self._on_place = on_place
     self.set_visible(lambda: self._place is not None)
-    self.set_click_callback(lambda: on_place(self._place))
+    self.set_click_callback(self._on_click)
+
+  def _on_click(self):
+    if self._place is not None:
+      self._on_place(self._place)
 
   def _get_label_font_size(self):
     return 36
