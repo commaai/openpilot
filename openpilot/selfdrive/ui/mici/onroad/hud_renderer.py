@@ -22,6 +22,7 @@ CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 WHEEL_SIZE = 52
+WHEEL_MARGIN = 10  # below the wheel
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
 WHEEL_ORANGE = rl.Color(255, 115, 0, 255)
@@ -222,7 +223,7 @@ class HudRenderer(Widget):
 
     # pos
     pos_x = int(rect.x + rect.width / 2)
-    pos_y = int(rect.y + rect.height - 10 - wheel_txt.height / 2)
+    pos_y = int(rect.y + rect.height - WHEEL_MARGIN - wheel_txt.height / 2)
     # ease between the live angle and rest on ignition changes; carState keeps its last angle once stopped
     rotation = -ui_state.sm['carState'].steeringAngleDeg * self._wheel_angle_filter.update(ui_state.started and ui_state.received_since_started('carState'))
 
