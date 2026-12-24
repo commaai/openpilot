@@ -10,7 +10,7 @@ msgstr " Direksiyon tork tepkisi kalibrasyonu tamamlandı."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid " Steering torque response calibration is {}% complete."
-msgstr " Direksiyon tork tepkisi kalibrasyonu {}% tamamlandı."
+msgstr " Direksiyon tork tepkisi kalibrasyonu %{} tamamlandı."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid " Your device is pointed {:.1f}° {} and {:.1f}° {}."
@@ -124,7 +124,7 @@ msgstr "BAĞLANIYOR..."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Cabin Camera"
-msgstr ""
+msgstr "Kabin Kamerası"
 
 #: openpilot/system/ui/widgets/confirm_dialog.py
 #: openpilot/system/ui/widgets/keyboard.py
@@ -143,7 +143,7 @@ msgstr "Dili Değiştir"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Changing this setting will restart openpilot if the car is powered on."
-msgstr " Bu ayarı değiştirmek, araç çalışıyorsa openpilot'u yeniden başlatacaktır."
+msgstr "Bu ayarı değiştirmek, araç çalışıyorsa openpilot'u yeniden başlatacaktır."
 
 #: openpilot/selfdrive/ui/widgets/pairing_dialog.py
 msgid "Click \"add new device\" and scan the QR code on the right"
@@ -328,7 +328,7 @@ msgstr "IP Adresi"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Initial Max Speed"
-msgstr ""
+msgstr "Başlangıç Maksimum Hızı"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "Install Update"
@@ -348,7 +348,7 @@ msgstr "LTE"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "Lateral Maneuver Mode"
-msgstr ""
+msgstr "Yanal Manevra Modu"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "Longitudinal Maneuver Mode"
@@ -389,7 +389,7 @@ msgstr "ÇEVRİMDIŞI"
 #: openpilot/system/ui/widgets/confirm_dialog.py
 #: openpilot/system/ui/widgets/html_render.py
 msgid "OK"
-msgstr "OK"
+msgstr "Tamam"
 
 #: openpilot/selfdrive/ui/layouts/sidebar.py
 msgid "ONLINE"
@@ -450,7 +450,7 @@ msgstr "Sayaçlı bir hücresel bağlantıdayken büyük veri yüklemelerini eng
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Preview the cabin camera to ensure that driver monitoring has good visibility. (vehicle must be off)"
-msgstr ""
+msgstr "Sürücü izlemenin iyi bir görüş açısına sahip olduğundan emin olmak için kabin kamerasını önizleyin. (araç kapalı olmalıdır)"
 
 #: openpilot/selfdrive/ui/widgets/pairing_dialog.py
 msgid "QR Code Error"
@@ -482,7 +482,7 @@ msgstr "Yeniden Başlat ve Güncelle"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Record and Upload Cabin Camera"
-msgstr ""
+msgstr "Kabin Kamerasını Kaydet ve Yükle"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Record and Upload Microphone Audio"
@@ -622,7 +622,7 @@ msgstr "Şimdi Yükselt"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr ""
+msgstr "Kabin kamerasından veri yükleyin ve sürücü izleme algoritmasının geliştirilmesine yardımcı olun."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"
@@ -760,7 +760,7 @@ msgstr "yukarı"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "up to date, last checked never"
-msgstr "güncel, son kontrol asla"
+msgstr "güncel, hiç kontrol edilmedi"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "up to date, last checked {}"
@@ -774,7 +774,7 @@ msgstr "güncelleme mevcut"
 msgid "{} ALERT"
 msgid_plural "{} ALERTS"
 msgstr[0] "{} UYARI"
-msgstr[1] "{} UYARILAR"
+msgstr[1] "{} UYARI"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "{} day ago"
@@ -797,4 +797,3 @@ msgstr[1] "{} dakika önce"
 #: openpilot/selfdrive/ui/widgets/prime.py
 msgid "✓ SUBSCRIBED"
 msgstr "✓ ABONE"
-
