@@ -61,6 +61,7 @@ from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.vision.sidetokens import SideProcess
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -772,6 +773,9 @@ def main(demo=False):
   if model is None:
     model = small_model
   assert model is not None
+  head = getattr(model.parallax_runner, 'heads', None)
+  if isinstance(head, V4Head) and head.side is not None:
+    model.parallax_runner.side_process = SideProcess()
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting{' (N0)' if n0_mode else ''}")
 

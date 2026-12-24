@@ -110,6 +110,7 @@ class ParallaxRunner:
     self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
     self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
     self.held = 0
+    self.side_process = None  # modeld: makes the side tokens of a frame before the next one needs them (vision/sidetokens.py)
     self.kept_row = None  # the Big row of the last frame, not in the context yet (finish_later)
     self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
@@ -251,6 +252,12 @@ class ParallaxRunner:
     self.context.add_strips(frame_id, strips)
     source = int(frame_id) - SOURCE_LAG
     pair = self.context.side_pair(source)
+    if self.side_process is not None:
+      done = self.side_process.collect()
+      self.side_process.enqueue(self.context.side_pair(frame_id), frame_id)
+      if done is not None and done[0] == source:
+        self.context.add_side_tokens(*done)
+        return
     if encode and pair is not None:
       self.context.add_side_tokens(source, self.heads.side.tokens(pair))
 
