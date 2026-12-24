@@ -6,7 +6,7 @@ import string
 import subprocess
 import time
 from collections.abc import Collection
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from openpilot.common.parameterized import parameterized
@@ -106,7 +106,7 @@ class TestLoggerd(OpenpilotTestCase):
 
     return sent_msgs
 
-  def _publish_camera_and_audio_messages(self, num_segs=1, segment_length=5):
+  def _publish_camera_and_audio_messages(self, num_segs=1, segment_length=5, wide_dropout=range(0), wide_lag=0):
     # Use small frame sizes for testing (width, height, size, stride, uv_offset)
     # NV12 format: size = stride * height * 1.5, uv_offset = stride * height
     w, h = 320, 240
@@ -136,12 +136,19 @@ class TestLoggerd(OpenpilotTestCase):
     for n in range(1, int(num_segs * segment_length * fps) + 1):
       # send video
       for stream_type, frame_spec, state in streams:
+        frame_id = n
+        if stream_type == VisionStreamType.VISION_STREAM_WIDE_ROAD:
+          if n in wide_dropout:
+            continue
+          if n >= wide_dropout.stop:
+            frame_id -= wide_lag
+
         dat = np.empty(frame_spec[2], dtype=np.uint8)
-        vipc_server.send(stream_type, dat[:].flatten().tobytes(), n, int(n / fps * 1e9), int(n / fps * 1e9))
+        vipc_server.send(stream_type, dat[:].flatten().tobytes(), frame_id, int(n / fps * 1e9), int(n / fps * 1e9))
 
         camera_state = messaging.new_message(state)
         frame = getattr(camera_state, state)
-        frame.frameId = n
+        frame.frameId = frame_id
         pm.send(state, camera_state)
 
       # send audio
@@ -213,6 +220,17 @@ class TestLoggerd(OpenpilotTestCase):
       logged = {f.name for f in p.iterdir() if f.is_file()}
       diff = logged ^ expected_files
       assert len(diff) == 0, f"didn't get all expected files. seg={n} {route_path=}, {diff=}\n{logged=} {expected_files=}"
+
+  @parameterized.expand([0, 660])  # the frame count runs on or stands still while the camera's gone
+  def test_rotation_camera_dropout(self, wide_lag):
+    length = 22  # over 20 seconds, so a camera can come back more than 10 seconds out of step either way
+    self._publish_camera_and_audio_messages(num_segs=4.2, segment_length=length, wide_dropout=range(300, 960), wide_lag=wide_lag)
+
+    route_path = str(self._get_latest_log_dir()).rsplit("--", 1)[0]
+    for n in range(4):
+      frames = Counter(m.which() for m in LogReader(f"{route_path}--{n}/rlog.zst"))
+      assert frames["narrowRoadEncodeIdx"] == frames["cabinEncodeIdx"] == length * 20, f"lost video in segment {n}"
+    assert frames["wideRoadEncodeIdx"] > length * 19, "the camera that came back isn't recorded"
 
   def test_bootlog(self):
     # generate bootlog with fake launch log
