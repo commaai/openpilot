@@ -121,6 +121,8 @@ class V4Head(Head):
     self.params = p
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items() if k.endswith(".weight") and v.ndim == 3}
     self.has_plan = "plan_head.1" in self.linear
+    # the gas / brake and steering requests are read from the plan, .25 s ahead: present when the weights file carries request_path.*
+    self.has_request_path = "request_path" in self.linear
     self.has_blinker = "blink_head.1" in self.linear
     self.has_reverse = "reverse_head.1" in self.linear
     self.has_scene = "lane_head.1" in self.linear and "lead_head.1" in self.linear
@@ -279,7 +281,10 @@ class V4Head(Head):
       raise ValueError("Nonfinite Parallax V4 forecast")
     unit = _unit(features)   # the output heads normalise the same features: do it once
     if self.has_plan:
-      self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features, unit))))[:, 0].mean(axis=0)
+      plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features, unit))))
+      self.plan = plan[:, 0].mean(axis=0)
+      if self.has_request_path:
+        out = np.concatenate((fc("request_path", plan), out[..., 2:]), axis=-1)
     if self.has_blinker:
       logits = fc("blink_head.3", _silu(fc("blink_head.1", self._norm("blink_head.0", features, unit))))[:, 0]
       self.blinker = (1. / (1. + np.exp(-logits))).mean(axis=0).reshape(len(BLINKER_HORIZONS), 2)

@@ -26,6 +26,12 @@ def motion_inputs(weights):
   raise ValueError('Unknown Parallax motion mask')
 
 
+def request_read(weights):
+  """which read of the plan the weights hold: 'index' (the accel .25 s ahead) or 'average' (the speed change over the next .5 s)"""
+  column = int(np.flatnonzero(np.asarray(weights['request_path.weight'])[0, 0])[0])
+  return {3: 'index', 7: 'average'}[column]
+
+
 def package_settings(weights):
   """the settings of a V4 package from its weights (heads/v4.weights()) and the index module"""
   out = {k: np.asarray(getattr(indexes, k)).tolist() for k in INDEX_KEYS}
@@ -40,4 +46,6 @@ def package_settings(weights):
              side_net='side_new.root.weight' in weights,
              audio=any(k.startswith('audio.') for k in weights),
              plan_horizons=np.asarray(weights['plan_horizons']).astype(float).tolist() if 'plan_horizons' in weights else [])
+  if 'request_path.weight' in weights:   # the requests are read from the plan; a head without it has two outputs of its own
+    out['request_path'] = request_read(weights)
   return out

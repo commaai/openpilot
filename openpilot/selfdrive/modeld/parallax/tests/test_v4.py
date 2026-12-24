@@ -12,6 +12,7 @@ from ..context.v4 import V4Context
 from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
+from ..settings import package_settings
 from ..vision.sidenet import SideNet, side_weights
 from .test_head import fixture
 
@@ -160,6 +161,29 @@ class TestV4Head(unittest.TestCase):
     self.assertEqual(plan.shape, (len(horizons), 6))
     self.assertTrue(np.isfinite(plan).all())
     np.testing.assert_allclose(plan[:, 0], horizons)
+
+  def test_request_from_plan(self):
+    """weights with request_path.* read the gas / brake and steering requests from their own plan; the other outputs and the plan stay"""
+    weights = {k: v for k, v in v4.weights().items() if not k.startswith("request_path.")}
+    n, sums = len(weights["plan_mean"]), ({3: 1.}, {4: -.5989, 9: 1.7104, 14: .3302, 19: -.0589, 24: .0131})   # the accel at .25 s; headings up to 2 s
+    weight, bias = np.zeros((1, 2, n), np.float32), np.zeros((1, 2), np.float32)
+    for row, columns in enumerate(sums):
+      for c, x in columns.items():
+        weight[0, row, c] = x * weights["plan_std"][c] / weights["scale"][row]
+        bias[0, row] += x * weights["plan_mean"][c] / weights["scale"][row]
+    with patch.object(v4, "weights", return_value=weights):
+      plain = V4Head()
+    with patch.object(v4, "weights", return_value=weights | {"request_path.weight": weight, "request_path.bias": bias}):
+      model = V4Head()
+    self.assertNotIn("request_path", package_settings(weights))
+    self.assertEqual(package_settings(weights | {"request_path.weight": weight})["request_path"], "index")
+    for case in range(3):
+      request, before = model.predict(*inputs(case)), plain.predict(*inputs(case))
+      plan = model.path(20.)
+      np.testing.assert_allclose(request[0], plan[0, 4], atol=1e-5)
+      np.testing.assert_allclose(request[1], plan[:5, 5] @ np.array(list(sums[1].values())), atol=1e-4)
+      np.testing.assert_array_equal(request[2:], before[2:])
+      np.testing.assert_array_equal(plan, plain.path(20.))
 
   def test_archive_damage(self):
     v4.weights.cache_clear()
