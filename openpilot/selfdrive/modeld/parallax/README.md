@@ -103,6 +103,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   these weights without that input.
 - V4.2.15: V4.2.14's recipe with the newest drives and takeovers added, the side view's own net for the newest slot (below; it is told which side it
   sees), and the gas / brake and steering requests read from the head's own plan (`request_path.*`).
+- V4.2.16: V4.2.15's recipe and data plus fleet moments with someone or something in the way in both training stages, and side pictures as raw pixels
+  (`side_new.raw`).
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
