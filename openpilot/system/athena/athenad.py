@@ -284,7 +284,8 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
     if retry:
       upload_queue.put_nowait(replace(item, retry_count=item.retry_count + increase_count, progress=0, current=False))
     cur_upload_items[tid] = None
-  UploadQueueCache.cache(upload_queue)
+  if increase_count or not retry:
+    UploadQueueCache.cache(upload_queue)
   if retry:
     end_event.wait(RETRY_DELAY)
 
