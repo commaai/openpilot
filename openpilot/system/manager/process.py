@@ -93,11 +93,13 @@ class ManagerProcess(ABC):
 
     # the leader can exit before the rest of its process group, so wait on the group too
     if self.process_group_alive():
-      if not block:
+      # start the group deadline once, so non-blocking polls share one 5s budget
+      if self.group_deadline is None:
+        self.group_deadline = time.monotonic() + 5
+      if not block and time.monotonic() < self.group_deadline:
         return None
 
-      t = time.monotonic()
-      while self.process_group_alive() and time.monotonic() - t < 5:
+      while block and self.process_group_alive() and time.monotonic() < self.group_deadline:
         time.sleep(0.01)
 
       pgid = self.pgid
@@ -106,6 +108,7 @@ class ManagerProcess(ABC):
         with contextlib.suppress(ProcessLookupError):
           os.killpg(pgid, signal.SIGKILL)
     self.pgid = None
+    self.group_deadline = None
 
     ret = self.proc.exitcode
     cloudlog.info(f"{self.name} is dead with {ret}")
@@ -166,6 +169,7 @@ class NativeProcess(ManagerProcess):
     self.should_run = should_run
     self.enabled = enabled
     self.launcher = nativelauncher
+    self.group_deadline: float | None = None
 
   def start(self) -> None:
     # In case we only tried a non blocking stop we need to stop it before restarting

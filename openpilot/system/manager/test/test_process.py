@@ -89,5 +89,22 @@ class TestManagerProcess(unittest.TestCase):
         os.kill(child_pid, signal.SIGKILL)
 
 
+  def test_nonblocking_stop_polls_share_group_deadline(self):
+    # ensure_running() polls stop(block=False) after the leader exits; the group must still be
+    # force-killed within the 5s budget, not left alive by polls that never reach the deadline
+    p = GroupLeaderProcess()
+    p.start()
+    child_pid = p.q.get(timeout=10)
+    try:
+      t = time.monotonic()
+      while pid_running(child_pid) and time.monotonic() - t < 10:
+        p.stop(block=False)
+        time.sleep(0.05)
+      assert not pid_running(child_pid), "non-blocking stop polls never cleared the process group"
+      assert time.monotonic() - t < 8, "group should clear within the shared 5s budget"
+    finally:
+      if pid_running(child_pid):
+        os.kill(child_pid, signal.SIGKILL)
+
 if __name__ == "__main__":
   unittest.main()
