@@ -13,6 +13,10 @@ from openpilot.system.ui.widgets import Widget
 
 HEADER_HEIGHT = 80
 HEAD_BUTTON_FONT_SIZE = 40
+HEAD_BUTTON_GAP = 20
+HEAD_BUTTON_PADDING = 12
+ALERT_BUTTON_MIN_WIDTH = 220
+UPDATE_BUTTON_MIN_WIDTH = 200
 CONTENT_MARGIN = 40
 SPACING = 25
 RIGHT_COLUMN_WIDTH = 750
@@ -50,8 +54,8 @@ class HomeLayout(Widget):
     self.left_column_rect = rl.Rectangle(0, 0, 0, 0)
     self.right_column_rect = rl.Rectangle(0, 0, 0, 0)
 
-    self.update_notif_rect = rl.Rectangle(0, 0, 200, HEADER_HEIGHT - 10)
-    self.alert_notif_rect = rl.Rectangle(0, 0, 220, HEADER_HEIGHT - 10)
+    self.update_notif_rect = rl.Rectangle(0, 0, 0, HEADER_HEIGHT - 10)
+    self.alert_notif_rect = rl.Rectangle(0, 0, 0, HEADER_HEIGHT - 10)
 
     self._prime_widget = PrimeWidget()
     self._setup_widget = SetupWidget()
@@ -116,8 +120,6 @@ class HomeLayout(Widget):
     self.update_notif_rect.x = self.header_rect.x
     self.update_notif_rect.y = self.header_rect.y + (self.header_rect.height - 60) // 2
 
-    notif_x = self.header_rect.x + (220 if self.update_available else 0)
-    self.alert_notif_rect.x = notif_x
     self.alert_notif_rect.y = self.header_rect.y + (self.header_rect.height - 60) // 2
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
@@ -135,28 +137,31 @@ class HomeLayout(Widget):
 
     # Update notification button
     if self.update_available:
+      text = tr("UPDATE")
+      text_size = measure_text_cached(font, text, HEAD_BUTTON_FONT_SIZE)
+      self.update_notif_rect.width = max(UPDATE_BUTTON_MIN_WIDTH, text_size.x + 2 * HEAD_BUTTON_PADDING)
       version_text_width -= self.update_notif_rect.width
 
       # Highlight if currently viewing updates
       highlight_color = rl.Color(75, 95, 255, 255) if self.current_state == HomeLayoutState.UPDATE else rl.Color(54, 77, 239, 255)
       rl.draw_rectangle_rounded(self.update_notif_rect, 0.3, 10, highlight_color)
 
-      text = tr("UPDATE")
-      text_size = measure_text_cached(font, text, HEAD_BUTTON_FONT_SIZE)
       text_x = self.update_notif_rect.x + (self.update_notif_rect.width - text_size.x) // 2
       text_y = self.update_notif_rect.y + (self.update_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
 
     # Alert notification button
     if self.alert_count > 0:
+      alert_text = trn("{} ALERT", "{} ALERTS", self.alert_count).format(self.alert_count)
+      text_size = measure_text_cached(font, alert_text, HEAD_BUTTON_FONT_SIZE)
+      self.alert_notif_rect.x = self.header_rect.x + (self.update_notif_rect.width + HEAD_BUTTON_GAP if self.update_available else 0)
+      self.alert_notif_rect.width = max(ALERT_BUTTON_MIN_WIDTH, text_size.x + 2 * HEAD_BUTTON_PADDING)
       version_text_width -= self.alert_notif_rect.width
 
       # Highlight if currently viewing alerts
       highlight_color = rl.Color(255, 70, 70, 255) if self.current_state == HomeLayoutState.ALERTS else rl.Color(226, 44, 44, 255)
       rl.draw_rectangle_rounded(self.alert_notif_rect, 0.3, 10, highlight_color)
 
-      alert_text = trn("{} ALERT", "{} ALERTS", self.alert_count).format(self.alert_count)
-      text_size = measure_text_cached(font, alert_text, HEAD_BUTTON_FONT_SIZE)
       text_x = self.alert_notif_rect.x + (self.alert_notif_rect.width - text_size.x) // 2
       text_y = self.alert_notif_rect.y + (self.alert_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
