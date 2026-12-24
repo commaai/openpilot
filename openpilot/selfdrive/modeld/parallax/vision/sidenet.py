@@ -1,6 +1,7 @@
 """The net of the side view at the newest history slot (weights side_new.*): four convs on three pictures of each side strip, SIDE_LOOKS
 frames apart, the left strip mirrored, so that one net serves both sides. It gives the head two things: a term of the root (a read of its
 own over the 2 x 100 cells) and the slot's 50 look cells. Same network as training (fov/fixed/side_eff.py 'conv10t', on raw pixels 'conv10r').
+Weights with enc.token ('conv10s') tell the net which side it sees: each conv adds the numbers of that side.
 
 SideNet is the net in NumPy (offline replay, tests), GpuSideNet the same on the comma's GPU, SideProcess runs GpuSideNet in a process of
 its own (n0worker.FrameWorker). modeld sends the pictures of frame f in frame f and reads the answer in frame f + 1, whose forecast
@@ -50,6 +51,11 @@ def answer_size(w):
   return w['root.weight'].shape[0] + LOOKS * CELL_OUT
 
 
+def side_numbers(w):
+  """what each conv adds per side and channel: 4 x float32 [2 sides, channels, 1, 1], None = weights that do not know the side"""
+  return [w[f'enc.token.{i}'] for i in range(len(CONVS))] if 'enc.token.0' in w else None
+
+
 class SideNet:
   """pictures uint8 [3 times, 2 sides, 80, 80] -> float32 [root term, then the look cells]. With enqueue / free / collect it takes the
   place of SideProcess where no process runs"""
@@ -59,7 +65,14 @@ class SideNet:
     for n, stride, pad in CONVS:
       self.convs.append(Conv(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride, pad, size))
       size = self.convs[-1].out_size
-    self.last = None
+    self.side, self.last = side_numbers(w), None
+
+  def conv(self, i):
+    """[2 sides, places, channels], in the conv's own buffer"""
+    out = self.convs[i]().reshape(2, -1, self.convs[i].out.shape[1])
+    if self.side is not None:
+      out += self.side[i][:, None, :, 0, 0]
+    return out
 
   def norm(self, name, x):
     y = x - x.mean(-1, keepdims=True)
@@ -70,10 +83,11 @@ class SideNet:
 
   def __call__(self, pictures):
     self.convs[0].inside[...] = scale(pictures, 'raw' in self.w).transpose(0, 2, 3, 1)
-    for conv, after in zip(self.convs, self.convs[1:], strict=False):
-      after.inside[...] = _silu(conv(), conv.scratch).reshape(after.inside.shape)
-    last = self.convs[-1]
-    cells = _silu(last(), last.scratch).reshape(2, CELLS, WIDTH)
+    for i, after in enumerate(self.convs[1:]):
+      x = self.conv(i)
+      after.inside[...] = _silu(x, self.convs[i].scratch.reshape(x.shape)).reshape(after.inside.shape)
+    x = self.conv(-1)
+    cells = _silu(x, self.convs[-1].scratch.reshape(x.shape))
     x = self.linear('read.inp.1', self.norm('read.inp.0', cells)) + self.w['read.where']
     x = _silu(x, np.empty_like(x))
     a = self.linear('read.score', x)
@@ -105,6 +119,7 @@ class GpuSideNet:
     from tinygrad import Tensor, TinyJit
     v4.use_package(path, path.with_suffix('.json'))   # checked against the manifest there
     w = {k: Tensor(np.array(v)).realize() for k, v in side_weights(v4.weights()).items()}
+    side = side_numbers(w)
 
     def norm(name, x):
       return x.layernorm() * w[name + '.weight'] + w[name + '.bias']
@@ -114,8 +129,9 @@ class GpuSideNet:
 
     @TinyJit
     def net(x):
-      for n, stride, pad in CONVS:
-        x = x.conv2d(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride=stride, padding=pad).silu()
+      for i, (n, stride, pad) in enumerate(CONVS):
+        x = x.conv2d(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride=stride, padding=pad)
+        x = (x if side is None else x + side[i]).silu()
       cells = x.flatten(2).transpose(1, 2)
       y = (linear('read.inp.1', norm('read.inp.0', cells)) + w['read.where']).silu()
       a = linear('read.score', y).softmax(1)

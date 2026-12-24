@@ -30,6 +30,12 @@ def side_params():
   return {f'side_new.{k}': (r.normal(0, .3 / max(1, np.prod(s[1:]))**.5, s) + ('norm' in k)).astype(np.float32)[None] for k, s in shapes.items()}
 
 
+def token_params():
+  """what each conv adds per side and channel (training: conv10s)"""
+  r = np.random.default_rng(6)
+  return {f'side_new.enc.token.{i}': r.normal(0, .3, (1, 2, c, 1, 1)).astype(np.float32) for i, c in enumerate((32, 48, 64, 64))}
+
+
 @pytest.fixture
 def with_net(monkeypatch):
   p = {k: v for k, v in v4.weights().items() if not k.startswith('side_new.')} | side_params()
@@ -42,12 +48,12 @@ def plain(w, pictures):
   x = pictures.astype(float)
   x = (x - 64) / 64 if 'raw' in w else (x - x.mean((-1, -2), keepdims=True)) / (x.std((-1, -2), keepdims=True, ddof=1) + 4.)
   x = np.stack([x[:, 0, :, ::-1], x[:, 1]])
-  for n, stride, pad in sidenet.CONVS:
+  for i, (n, stride, pad) in enumerate(sidenet.CONVS):
     weight = w[f'enc.net.{n}.weight'].astype(float)
     k, x = weight.shape[-1], np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
     size = (x.shape[-1] - k) // stride + 1
     x = sum(np.einsum('oc,schw->sohw', weight[:, :, a, b], x[:, :, a:a + stride * size:stride, b:b + stride * size:stride]) for a in range(k) for b in range(k))
-    x = x + w[f'enc.net.{n}.bias'][:, None, None]
+    x = x + w[f'enc.net.{n}.bias'][:, None, None] + (w[f'enc.token.{i}'] if 'enc.token.0' in w else 0)
     x = x / (1 + np.exp(-x))
 
   def norm(n, y):
@@ -69,14 +75,29 @@ def plain(w, pictures):
   return np.concatenate((root, (line('cell', small) + w['slot'][0]).ravel()))
 
 
-@pytest.mark.parametrize('raw', (False, True))
-def test_net_matches_its_definition(raw):
-  w = sidenet.side_weights(side_params() | ({'side_new.raw': np.ones((1, 1), np.float32)} if raw else {}))
+@pytest.mark.parametrize('raw, token', ((False, False), (True, False), (False, True)))
+def test_net_matches_its_definition(raw, token):
+  w = sidenet.side_weights(side_params() | ({'side_new.raw': np.ones((1, 1), np.float32)} if raw else {}) | (token_params() if token else {}))
   net, r = sidenet.SideNet(w), np.random.default_rng(1)
   for pictures in (r.integers(0, 256, sidenet.PICTURES, np.uint8), np.zeros(sidenet.PICTURES, np.uint8)):
     got = net(pictures)
     assert got.shape == (sidenet.answer_size(w),) and got.dtype == np.float32
     np.testing.assert_allclose(got, plain(w, pictures), atol=2e-5)
+
+
+@pytest.mark.parametrize('token', (False, True))
+def test_the_gpu_net_is_the_same(with_net, monkeypatch, token):
+  if token:
+    with_net.update(token_params())
+  monkeypatch.setattr(v4, 'use_package', lambda *_: None)
+  net, w = sidenet.GpuSideNet(Path('/none'), ''), sidenet.side_weights(with_net)
+  pictures = np.random.default_rng(2).integers(0, 256, sidenet.PICTURES, np.uint8)
+  np.testing.assert_allclose(net.run(pictures), plain(w, pictures), atol=1e-4)
+  # with the numbers the same picture on the other side is another answer
+  same = pictures.copy()
+  same[:, 1] = same[:, 0, :, ::-1]
+  cells = sidenet.SideNet(w)(same)[-sidenet.LOOKS * sidenet.CELL_OUT:].reshape(2, -1)
+  assert np.allclose(cells[0], cells[1], atol=1e-5) != token
 
 
 def test_raw_pixels(with_net):
