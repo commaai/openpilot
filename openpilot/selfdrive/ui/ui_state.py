@@ -314,6 +314,7 @@ class Device:
     self._interactive_timeout_callbacks: list[Callable] = []
     self._prev_timed_out = False
     self._awake: bool = True
+    self._logged_display: tuple[bool, str] | None = None
 
     self._offroad_brightness: int = BACKLIGHT_OFFROAD
     self._last_brightness: int = 0
@@ -354,6 +355,7 @@ class Device:
 
     self._update_brightness()
     self._update_wakefulness()
+    self._log_display()
 
   def _start_brightness_thread(self):
     if self._brightness_thread is None or not self._brightness_thread.is_alive():
@@ -419,9 +421,15 @@ class Device:
   def _set_awake(self, on: bool):
     if on != self._awake:
       self._awake = on
-      cloudlog.debug(f"setting display power {int(on)}")
       HARDWARE.set_display_power(on)
       gui_app.set_should_render(on)
+
+  def _log_display(self):
+    # only the page's name, what is typed or shown on it is private
+    display = self._awake, type(gui_app.get_active_widget()).__name__
+    if display != self._logged_display:
+      self._logged_display = display
+      cloudlog.info(f"display {'on' if self._awake else 'off'}, page {display[1]}")
 
 
 # Global instance
