@@ -56,6 +56,7 @@ def join_process(process: Process, timeout: float) -> None:
 
 
 class ManagerProcess(ABC):
+  group_deadline: float | None = None
   daemon = False
   should_run: Callable[[bool, Params, car.CarParams], bool]
   proc: Process | None = None
@@ -169,7 +170,6 @@ class NativeProcess(ManagerProcess):
     self.should_run = should_run
     self.enabled = enabled
     self.launcher = nativelauncher
-    self.group_deadline: float | None = None
 
   def start(self) -> None:
     # In case we only tried a non blocking stop we need to stop it before restarting
