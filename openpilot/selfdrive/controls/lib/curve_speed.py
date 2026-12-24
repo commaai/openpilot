@@ -14,6 +14,19 @@ STEER_LIMIT_TIME = 1.0  # s, time to slow down to the speed that fits the steeri
 STEER_LIMIT_ACCEL_TIME = 1.5  # s, speeding up must not reach the steering limit sooner than this
 
 
+def driven_plan(model):
+  """times, speed and yaw rate (right positive) of the path of the model that drives: the Parallax head's own plan when it drives, else the
+  plan of the stock model"""
+  t = np.array(model.position.t)
+  own = model.parallaxPlan
+  if len(own.t) == 0:
+    return t, np.array(model.velocity.x), np.array(model.orientationRate.z)
+  # the head's plan starts at its first point: at the car the heading is 0 and the speed is the first one
+  own_t = np.append(0.0, own.t)
+  yaw = np.radians(np.interp(t, own_t, np.append(0.0, own.heading)))
+  return t, np.interp(t, own.t, own.speed), np.gradient(yaw, t)
+
+
 class CurveSpeed:
   # slows down only as much as the model's plan is too fast for a curve
   def __init__(self, dt):
@@ -26,7 +39,7 @@ class CurveSpeed:
     self.correction = 0.0
 
   def update(self, model, roll, a_e2e, v_ego):
-    plan_t, plan_v, yaw_rate = (np.array(x) for x in (model.position.t, model.velocity.x, model.orientationRate.z))
+    plan_t, plan_v, yaw_rate = driven_plan(model)
     # controls clips the steering at this lateral accel. over it the car runs wide, so slow down to fit the curve
     curvature_now = model.action.desiredCurvature
     steer_limit = STEER_LIMIT_MARGIN * max(MAX_LATERAL_ACCEL_NO_ROLL + np.sign(curvature_now) * roll * ACCELERATION_DUE_TO_GRAVITY, 1.0)

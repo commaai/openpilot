@@ -396,7 +396,7 @@ def parallax_output(runner, model_v2, fallback):
   if runner is None or runner.last_action is None:
     return fallback
   if runner.last_plan is not None:
-    # only the UI reads this field
+    # the UI draws it and curve_speed slows down for its curves
     t, x, y, plan_speed, accel, heading = runner.last_plan.T.tolist()
     plan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
     if runner.last_distance_plan is not None:

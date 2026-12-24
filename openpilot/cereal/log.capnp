@@ -1093,7 +1093,7 @@ struct ModelDataV2 {
   # e2e lateral planner
   action @26: Action;
 
-  # Parallax head's own plan of the driver's path, for the UI only: nothing in controls or the planner reads it
+  # Parallax head's own plan of the driver's path: the UI draws it, the planner slows down for the curves in it (curve_speed.py)
   parallaxPlan @28 :ParallaxPlan;
 
   struct ParallaxPlan {
