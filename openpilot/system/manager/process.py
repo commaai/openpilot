@@ -61,6 +61,7 @@ class ManagerProcess(ABC):
   enabled = True
   name = ""
   shutting_down = False
+  dead_proc: Process | None = None  # the last one that ended without a stop
 
   @abstractmethod
   def start(self) -> None:
@@ -97,6 +98,14 @@ class ManagerProcess(ABC):
       self.proc = None
 
     return ret
+
+  def log_death(self) -> None:
+    """Once for a process that ended without a stop. A negative exit code is the signal that killed it."""
+    if self.proc is None or self.proc is self.dead_proc or self.shutting_down or self.proc.exitcode is None:
+      return
+
+    self.dead_proc = self.proc
+    cloudlog.error(f"{self.name} died, exit code {self.proc.exitcode}")
 
   def signal(self, sig: int) -> None:
     if self.proc is None:
@@ -231,5 +240,6 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
 
   for p in running:
     p.start()
+    p.log_death()
 
   return running
