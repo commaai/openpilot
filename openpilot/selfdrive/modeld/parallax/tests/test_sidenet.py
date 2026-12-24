@@ -10,7 +10,7 @@ import pytest
 
 from ..context.indexes import SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SOURCE_LAG
 from ..context.runtime import Context
-from ..heads import v4
+from ..heads import edge, v4
 from ..runner import ParallaxRunner
 from ..vision import sidenet
 from .test_v4 import side_inputs, strips
@@ -40,7 +40,7 @@ def with_net(monkeypatch):
 def plain(w, pictures):
   """the net from its definition, in float64 with direct sums"""
   x = pictures.astype(float)
-  x = (x - x.mean((-1, -2), keepdims=True)) / (x.std((-1, -2), keepdims=True, ddof=1) + 4.)
+  x = (x - 64) / 64 if 'raw' in w else (x - x.mean((-1, -2), keepdims=True)) / (x.std((-1, -2), keepdims=True, ddof=1) + 4.)
   x = np.stack([x[:, 0, :, ::-1], x[:, 1]])
   for n, stride, pad in sidenet.CONVS:
     weight = w[f'enc.net.{n}.weight'].astype(float)
@@ -69,13 +69,29 @@ def plain(w, pictures):
   return np.concatenate((root, (line('cell', small) + w['slot'][0]).ravel()))
 
 
-def test_net_matches_its_definition():
-  w = sidenet.side_weights(side_params())
+@pytest.mark.parametrize('raw', (False, True))
+def test_net_matches_its_definition(raw):
+  w = sidenet.side_weights(side_params() | ({'side_new.raw': np.ones((1, 1), np.float32)} if raw else {}))
   net, r = sidenet.SideNet(w), np.random.default_rng(1)
   for pictures in (r.integers(0, 256, sidenet.PICTURES, np.uint8), np.zeros(sidenet.PICTURES, np.uint8)):
     got = net(pictures)
     assert got.shape == (sidenet.answer_size(w),) and got.dtype == np.float32
     np.testing.assert_allclose(got, plain(w, pictures), atol=2e-5)
+
+
+def test_raw_pixels(with_net):
+  """the marker of the weights file turns both nets of the side view to (brightness - 64) / 64: a light at one edge of the picture does
+  not change the tokens far away from it"""
+  dark = np.random.default_rng(3).integers(0, 40, (2, 2, 80, 80), np.uint8)
+  light = dark.copy()
+  light[:, 1, :, 70:] = 255
+  assert np.array_equal(edge.scale(np.array([[[[0, 64, 128]]]], np.uint8), True), [[[[-1., 0., 1.]]]])
+  for raw in (False, True):
+    if raw:
+      with_net['side_new.raw'] = np.ones((1, 1), np.float32)
+    side = v4.V4Head().side
+    a, b = (side.tokens(x)[25:].reshape(5, 5, -1)[:, :2] for x in (dark, light))
+    assert np.allclose(a, b, atol=1e-6) == raw
 
 
 def test_pictures():

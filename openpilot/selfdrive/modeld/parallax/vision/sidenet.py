@@ -1,6 +1,6 @@
 """The net of the side view at the newest history slot (weights side_new.*): four convs on three pictures of each side strip, SIDE_LOOKS
 frames apart, the left strip mirrored, so that one net serves both sides. It gives the head two things: a term of the root (a read of its
-own over the 2 x 100 cells) and the slot's 50 look cells. Same network as training (fov/fixed/side_eff.py 'conv10t').
+own over the 2 x 100 cells) and the slot's 50 look cells. Same network as training (fov/fixed/side_eff.py 'conv10t', on raw pixels 'conv10r').
 
 SideNet is the net in NumPy (offline replay, tests), GpuSideNet the same on the comma's GPU, SideProcess runs GpuSideNet in a process of
 its own (n0worker.FrameWorker). modeld sends the pictures of frame f in frame f and reads the answer in frame f + 1, whose forecast
@@ -17,7 +17,7 @@ import numpy as np
 from openpilot.common.swaglog import cloudlog
 from .n0worker import FrameWorker, N0WorkerError
 from ..context.indexes import SIDE_LOOKS
-from ..heads import v4
+from ..heads import edge, v4
 from ..heads.edge import Conv, SIZE, _silu
 
 CONVS = ((0, 2, 2), (2, 2, 1), (4, 2, 1), (6, 1, 1))   # number in side_new.enc.net, stride, padding
@@ -30,14 +30,9 @@ GPU_ENV = {'DEV': 'QCOM', 'FLOAT16': '1', 'IMAGE': '1', 'NOLOCALS': '1', 'JIT_BA
 MODULE = 'openpilot.selfdrive.modeld.parallax.vision.sidenet'
 
 
-def scale(pictures):
-  """uint8 [times, 2 sides, 80, 80] -> float32 [2 sides, times, 80, 80], the left side mirrored; each picture by its own mean and
-  spread (training: side_eff.py normal)"""
-  x = pictures.reshape(-1, SIZE * SIZE).astype(np.float32)
-  x -= x.mean(axis=-1, keepdims=True)
-  var = np.array([row @ row for row in x], np.float32)[:, None] / (SIZE * SIZE - 1)
-  x /= np.sqrt(var) + 4.
-  x = x.reshape(pictures.shape)
+def scale(pictures, raw):
+  """uint8 [times, 2 sides, 80, 80] -> float32 [2 sides, times, 80, 80], the left side mirrored (raw: heads/edge.py scale)"""
+  x = edge.scale(pictures, raw)
   return np.ascontiguousarray(np.stack((x[:, 0, :, ::-1], x[:, 1])))
 
 
@@ -74,7 +69,7 @@ class SideNet:
     return x @ self.w[name + '.weight'].T + self.w[name + '.bias']
 
   def __call__(self, pictures):
-    self.convs[0].inside[...] = scale(pictures).transpose(0, 2, 3, 1)
+    self.convs[0].inside[...] = scale(pictures, 'raw' in self.w).transpose(0, 2, 3, 1)
     for conv, after in zip(self.convs, self.convs[1:], strict=False):
       after.inside[...] = _silu(conv(), conv.scratch).reshape(after.inside.shape)
     last = self.convs[-1]
@@ -129,12 +124,12 @@ class GpuSideNet:
       small = x.avg_pool2d(2).flatten(2).transpose(1, 2).reshape(LOOKS, WIDTH)
       return root.flatten().cat((linear('cell', small) + w['slot'][0]).flatten()).cast('float32').realize()
 
-    self.net, self.tensor = net, Tensor
+    self.net, self.tensor, self.raw = net, Tensor, 'raw' in w
     for _ in range(3):   # compile, capture, first run of the captured graph
       self.run(np.zeros(shape, np.uint8))
 
   def run(self, pictures):
-    out = self.net(self.tensor(scale(pictures)).realize()).numpy()
+    out = self.net(self.tensor(scale(pictures, self.raw)).realize()).numpy()
     if not np.isfinite(out).all():
       raise RuntimeError('side net output not finite')
     return out

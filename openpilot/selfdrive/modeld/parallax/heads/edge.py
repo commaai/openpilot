@@ -8,6 +8,21 @@ SIZE = 80
 LAYERS = ((5, 2, 2), (3, 2, 1), (3, 2, 1), (3, 2, 1))  # kernel, stride, padding of body.0 / 2 / 4 / 6
 
 
+def scale(pictures, raw=False):
+  """uint8 [times, 2 sides, SIZE, SIZE] -> float32, the same shape. raw: (brightness - 64) / 64, one rule for every picture; else each
+  picture by its own mean and spread. The weights say which one they were trained with (side_new.raw)"""
+  x = pictures.astype(np.float32)
+  if raw:
+    x -= 64.
+    x /= 64.
+    return x
+  x = x.reshape(-1, SIZE * SIZE)
+  x -= x.mean(axis=-1, keepdims=True)
+  var = np.array([row @ row for row in x], np.float32)[:, None] / (SIZE * SIZE - 1)  # torch.std is the unbiased one
+  x /= np.sqrt(var) + 4.
+  return x.reshape(pictures.shape)
+
+
 def _silu(x, half):
   """SiLU in place. half is scratch of the same shape. tanh has a NEON loop in NumPy, exp does not."""
   np.multiply(x, .5, out=half)
@@ -47,7 +62,8 @@ class Conv:
 
 class Encoder:
   """Weights: the '<prefix>.*' entries of a training state dict (float32), prefix 'side_enc' (arm C) or 'edge_enc'."""
-  def __init__(self, p, prefix="side_enc"):
+  def __init__(self, p, prefix="side_enc", raw=False):
+    self.raw = raw
     self.convs, size = [], SIZE
     for i, (_, stride, pad) in enumerate(LAYERS):
       self.convs.append(Conv(p[f"{prefix}.body.{2 * i}.weight"], p[f"{prefix}.body.{2 * i}.bias"], stride, pad, size))
@@ -56,11 +72,7 @@ class Encoder:
 
   def tokens(self, strips):
     """strips [2 times (now, 0.5 s before), 2 sides (left, right), 80, 80] uint8 -> new array [50, C]."""
-    x = strips.reshape(4, SIZE * SIZE).astype(np.float32)
-    x -= x.mean(axis=-1, keepdims=True)
-    var = np.array([row @ row for row in x], np.float32)[:, None] / (SIZE * SIZE - 1)  # torch.std is the unbiased one
-    x /= np.sqrt(var) + 4.
-    x = x.reshape(2, 2, SIZE, SIZE)
+    x = scale(strips, self.raw)
     first = self.convs[0].inside  # [2 sides, 80, 80, 2 times]
     for t in range(2):
       first[0, :, :, t] = x[t, 0, :, ::-1]  # left is mirrored
