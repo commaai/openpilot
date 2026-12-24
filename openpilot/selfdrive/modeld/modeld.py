@@ -61,6 +61,7 @@ from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess, has_net as has_side_net
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -739,6 +740,8 @@ def main(demo=False):
   n0_crops = N0Crops() if n0_mode else None   # the encoder's input: both cameras' crops, made on the CPU
   # a two-frame encoder's input: this frame's crops and the frame before's (crops are made for every valid frame)
   n0_pair = N0TwoFrames() if n0_mode and two_frame(v4_weights()) else None
+  # the side view's net on the comma's own GPU, in a process of its own: it makes its graph (17 s) while Big loads
+  side_process = SideProcess() if CHESTNUT and not n0_mode and has_side_net() else None
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -772,6 +775,11 @@ def main(demo=False):
   if model is None:
     model = small_model
   assert model is not None
+  if side_process is not None:
+    if model.parallax_runner is not None:
+      model.parallax_runner.side_net = side_process
+    else:
+      side_process.close()
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting{' (N0)' if n0_mode else ''}")
 

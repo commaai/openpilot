@@ -1,0 +1,199 @@
+"""The net of the side view at the newest history slot (weights side_new.*): four convs on three pictures of each side strip, SIDE_LOOKS
+frames apart, the left strip mirrored, so that one net serves both sides. It gives the head two things: a term of the root (a read of its
+own over the 2 x 100 cells) and the slot's 50 look cells. Same network as training (fov/fixed/side_eff.py 'conv10t').
+
+SideNet is the net in NumPy (offline replay, tests), GpuSideNet the same on the comma's GPU, SideProcess runs GpuSideNet in a process of
+its own (n0worker.FrameWorker). modeld sends the pictures of frame f in frame f and reads the answer in frame f + 1, whose forecast
+reads frame f (SOURCE_LAG), so the process has a whole frame of time and nothing is older than in training.
+
+An answer that is late, or a process that died: the head reads the last good one for SIDE_REUSE frames, then no side view at all, as
+the training rows without one. The process is started again once."""
+import os
+import threading
+from pathlib import Path
+
+import numpy as np
+
+from openpilot.common.swaglog import cloudlog
+from .n0worker import FrameWorker, N0WorkerError
+from ..context.indexes import SIDE_LOOKS
+from ..heads import v4
+from ..heads.edge import Conv, SIZE, _silu
+
+CONVS = ((0, 2, 2), (2, 2, 1), (4, 2, 1), (6, 1, 1))   # number in side_new.enc.net, stride, padding
+PICTURES = (len(SIDE_LOOKS), 2, SIZE, SIZE)
+GRID, CELLS, CELL_OUT, WIDTH, HEADS = 10, 100, 28, 64, 4
+LOOKS = CELLS // 2   # the slot's cells: the mean of 2 x 2, both sides
+CORES = (0, 1, 2, 3)   # the small cores: the work on the CPU is copies
+RESTARTS = 1
+GPU_ENV = {'DEV': 'QCOM', 'FLOAT16': '1', 'IMAGE': '1', 'NOLOCALS': '1', 'JIT_BATCH_SIZE': '0', 'OPENPILOT_HACKS': '1'}   # as SConscript
+MODULE = 'openpilot.selfdrive.modeld.parallax.vision.sidenet'
+
+
+def scale(pictures):
+  """uint8 [times, 2 sides, 80, 80] -> float32 [2 sides, times, 80, 80], the left side mirrored; each picture by its own mean and
+  spread (training: side_eff.py normal)"""
+  x = pictures.reshape(-1, SIZE * SIZE).astype(np.float32)
+  x -= x.mean(axis=-1, keepdims=True)
+  var = np.array([row @ row for row in x], np.float32)[:, None] / (SIZE * SIZE - 1)
+  x /= np.sqrt(var) + 4.
+  x = x.reshape(pictures.shape)
+  return np.ascontiguousarray(np.stack((x[:, 0, :, ::-1], x[:, 1])))
+
+
+def side_weights(p):
+  """the net's entries of the head's weights file, without the leading seed axis"""
+  return {k[len('side_new.'):]: v[0] for k, v in p.items() if k.startswith('side_new.')}
+
+
+def has_net():
+  """the head's weights file has the net"""
+  return 'side_new.root.weight' in v4.weights()
+
+
+def answer_size(w):
+  return w['root.weight'].shape[0] + LOOKS * CELL_OUT
+
+
+class SideNet:
+  """pictures uint8 [3 times, 2 sides, 80, 80] -> float32 [root term, then the look cells]. With enqueue / free / collect it takes the
+  place of SideProcess where no process runs"""
+  def __init__(self, w):
+    self.w, size = w, SIZE
+    self.convs = []
+    for n, stride, pad in CONVS:
+      self.convs.append(Conv(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride, pad, size))
+      size = self.convs[-1].out_size
+    self.last = None
+
+  def norm(self, name, x):
+    y = x - x.mean(-1, keepdims=True)
+    return y / np.sqrt((y * y).mean(-1, keepdims=True) + 1e-5) * self.w[name + '.weight'] + self.w[name + '.bias']
+
+  def linear(self, name, x):
+    return x @ self.w[name + '.weight'].T + self.w[name + '.bias']
+
+  def __call__(self, pictures):
+    self.convs[0].inside[...] = scale(pictures).transpose(0, 2, 3, 1)
+    for conv, after in zip(self.convs, self.convs[1:], strict=False):
+      after.inside[...] = _silu(conv(), conv.scratch).reshape(after.inside.shape)
+    last = self.convs[-1]
+    cells = _silu(last(), last.scratch).reshape(2, CELLS, WIDTH)
+    x = self.linear('read.inp.1', self.norm('read.inp.0', cells)) + self.w['read.where']
+    x = _silu(x, np.empty_like(x))
+    a = self.linear('read.score', x)
+    a = np.exp(a - a.max(1, keepdims=True))
+    a /= a.sum(1, keepdims=True)
+    y = np.concatenate(((a.transpose(0, 2, 1) @ x).reshape(2, -1), x.max(1)), 1).reshape(-1)
+    y = self.linear('read.out.1', self.norm('read.out.0', y))
+    root = _silu(y, np.empty_like(y)) @ self.w['root.weight'].T
+    small = cells.reshape(2, GRID // 2, 2, GRID // 2, 2, WIDTH).mean((2, 4)).reshape(LOOKS, WIDTH)
+    return np.concatenate((root, (self.linear('cell', small) + self.w['slot'][0]).ravel())).astype(np.float32)
+
+  def free(self):
+    return True
+
+  def enqueue(self, pictures, frame_id):
+    self.last = int(frame_id), self(pictures)
+
+  def collect(self, timeout=0.):
+    last, self.last = self.last, None
+    return last
+
+  def close(self):
+    pass
+
+
+class GpuSideNet:
+  """SideNet in tinygrad on the default device (GPU_ENV), made from the head's weights file: run(pictures) -> as SideNet"""
+  def __init__(self, path: Path, sha256: str, shape: tuple = PICTURES):
+    from tinygrad import Tensor, TinyJit
+    v4.use_package(path, path.with_suffix('.json'))   # checked against the manifest there
+    w = {k: Tensor(np.array(v)).realize() for k, v in side_weights(v4.weights()).items()}
+
+    def norm(name, x):
+      return x.layernorm() * w[name + '.weight'] + w[name + '.bias']
+
+    def linear(name, x):
+      return x @ w[name + '.weight'].T + w[name + '.bias']
+
+    @TinyJit
+    def net(x):
+      for n, stride, pad in CONVS:
+        x = x.conv2d(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride=stride, padding=pad).silu()
+      cells = x.flatten(2).transpose(1, 2)
+      y = (linear('read.inp.1', norm('read.inp.0', cells)) + w['read.where']).silu()
+      a = linear('read.score', y).softmax(1)
+      y = (a.transpose(1, 2) @ y).flatten(1).cat(y.max(1), dim=1).reshape(1, -1)
+      root = linear('read.out.1', norm('read.out.0', y)).silu() @ w['root.weight'].T
+      small = x.avg_pool2d(2).flatten(2).transpose(1, 2).reshape(LOOKS, WIDTH)
+      return root.flatten().cat((linear('cell', small) + w['slot'][0]).flatten()).cast('float32').realize()
+
+    self.net, self.tensor = net, Tensor
+    for _ in range(3):   # compile, capture, first run of the captured graph
+      self.run(np.zeros(shape, np.uint8))
+
+  def run(self, pictures):
+    out = self.net(self.tensor(scale(pictures)).realize()).numpy()
+    if not np.isfinite(out).all():
+      raise RuntimeError('side net output not finite')
+    return out
+
+
+class SideProcess:
+  """GpuSideNet in a process of its own; it never raises and never makes modeld wait"""
+  def __init__(self, net=MODULE + ':GpuSideNet', path=None, env=GPU_ENV):
+    self.args = Path(v4.WEIGHTS if path is None else path), '', net, PICTURES, (answer_size(side_weights(v4.weights())),), CORES, env
+    self.worker, self.starts = None, 0
+    self.start(None)
+
+  def start(self, old):
+    def run():
+      try:   # modeld's frame thread is realtime on a core of its own: the process must be an ordinary one
+        os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+        os.sched_setaffinity(0, CORES)
+      except OSError:
+        pass
+      if old is not None:
+        old.close()
+      if self.starts > RESTARTS:
+        return
+      self.starts += 1
+      try:
+        self.worker = FrameWorker(*self.args)
+      except Exception:
+        cloudlog.exception('side net process did not start')
+    self.thread = threading.Thread(target=run, daemon=True)
+    self.thread.start()
+
+  def failed(self, why):
+    cloudlog.error(f'side net process failed: {why}')
+    old, self.worker = self.worker, None
+    self.start(old)
+
+  def free(self):
+    try:
+      return self.worker is not None and self.worker.free()
+    except N0WorkerError as e:
+      self.failed(e)
+      return False
+
+  def enqueue(self, pictures, frame_id):
+    try:
+      self.worker.enqueue(pictures, frame_id)
+    except N0WorkerError as e:
+      self.failed(e)
+
+  def collect(self, timeout=0.):
+    try:
+      return None if self.worker is None else self.worker.collect(timeout)
+    except N0WorkerError as e:
+      self.failed(e)
+      return None
+
+  def close(self):
+    self.starts = RESTARTS + 1
+    self.thread.join()
+    if self.worker is not None:
+      self.worker.close()
+      self.worker = None

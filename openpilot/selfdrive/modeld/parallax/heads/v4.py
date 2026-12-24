@@ -139,6 +139,8 @@ class V4Head(Head):
     # side view: present when the weights file carries side_* weights. A slot without tokens (no wide camera, or a strip frame not
     # encoded in time) has its side cells masked, as in training, so without the wide camera the head runs without side cells.
     self.side = Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}) if "side_cell.weight" in p else None
+    # a net of its own for the newest slot (vision/sidenet.py), present with side_new.* weights: a root term and the slot's look cells
+    self.has_side_net = "side_new.root.weight" in p
     self.side_used = False
     self._side_learned = {}   # id(tokens) -> (tokens, their learned side cells): see _slot_side_cells
     # microphone: present when the weights file carries audio.* weights; no audio (or every step masked) adds exactly 0
@@ -171,8 +173,9 @@ class V4Head(Head):
     x[..., heads * 36:heads * 36 + len(peak)] = peak
     return self._fc("read_out.2", self._norm("read_out.0", x))
 
-  def _slot_side_cells(self, side_tokens, delta):
-    """side_cells of the 8 slots' tokens (None = black strips). A frame's tokens stay the same while the frame moves through the
+  def _slot_side_cells(self, side_tokens, delta, newest=None):
+    """side_cells of the 8 slots' tokens (None = black strips); newest = the look cells of slot 0 from its own net, in
+    place of its tokens. A frame's tokens stay the same while the frame moves through the
     slots, so the projection of each is kept from the step that first read it: the same per-slot matmul, so the same result."""
     kept, projected = {}, []
     for t in side_tokens:
@@ -184,6 +187,8 @@ class V4Head(Head):
       projected.append(hit[1])
     self._side_learned = kept
     learned = np.stack(projected) + self.params["side_slot"][0, 0]   # the slot term after the projection, as in side_cells
+    if newest is not None:
+      learned[0] = newest
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def side_cells(self, tokens, delta):
@@ -192,7 +197,7 @@ class V4Head(Head):
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-           lamp_history=None, nav=None):
+           lamp_history=None, nav=None, side_answer=None):
     fc = self._fc
     if self.lamp_hist:   # the blinker history columns at each lamp index; none = "no lamp seen yet", as in training
       extra = np.tile(LAMP_NEVER, self.lamp_hist // len(LAMP_NEVER)) if lamp_history is None else lamp_history
@@ -238,12 +243,20 @@ class V4Head(Head):
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
     if self.has_nav and nav is not None:
       root = root + mapinput.read(self.params, ask[0], nav)[None]
-    hidden = None
+    hidden = newest = None
+    if self.has_side_net and side_tokens is not None:
+      if side_answer is None:   # no answer of the newest slot's net: no side view at all, as the training rows without one
+        side_tokens = None
+      else:
+        width = root.shape[-1]
+        root = root + side_answer[:width]
+        newest = side_answer[width:].reshape(SIDE_CELLS, -1)
     have = np.array([t is not None for t in side_tokens]) if self.side is not None and side_tokens is not None else np.zeros(8, bool)
+    have[0] |= newest is not None
     # no slot with tokens: the head without side cells (exactly)
     self.side_used = bool(have.any())
     if self.side_used:
-      cells = np.concatenate((cells, self._slot_side_cells(side_tokens, delta)), axis=1)
+      cells = np.concatenate((cells, self._slot_side_cells(side_tokens, delta, newest)), axis=1)
       hidden = np.zeros((8, cells.shape[1]), bool)
       hidden[:, 128:] = ~have[:, None]
     per = cells.shape[1]
@@ -300,9 +313,10 @@ class V4Head(Head):
     return {k: v.astype(np.float32) for k, v in out.items()}
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-              lamp_history=None, nav=None):
+              lamp_history=None, nav=None, side_answer=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
-    that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view."""
+    that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view.
+    side_answer: vision/sidenet.py's array for the newest slot (None = none in time), for weights with that net."""
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
@@ -313,6 +327,10 @@ class V4Head(Head):
       if len(side_tokens) != 8:
         raise ValueError("Invalid Parallax V4 side tokens")
       delta = np.zeros((8, 4)) if delta is None else np.asarray(delta, np.float64).reshape(8, 4)
+    if side_answer is not None:
+      side_answer = np.asarray(side_answer, np.float32)
+      if not self.has_side_net or side_answer.shape != (self.params["side_new.root.weight"].shape[1] + SIDE_CELLS * 28,) or not np.isfinite(side_answer).all():
+        raise ValueError("Invalid Parallax V4 side answer")
     if audio is not None:
       mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
@@ -339,7 +357,7 @@ class V4Head(Head):
         raise ValueError("Invalid Parallax V4 map input")
     with np.errstate(over="ignore"):   # for _silu
       return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                       lamp_history=lamp_history, nav=nav).mean(axis=0) * self.scale
+                       lamp_history=lamp_history, nav=nav, side_answer=side_answer).mean(axis=0) * self.scale
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

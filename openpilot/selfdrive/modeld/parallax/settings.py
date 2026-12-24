@@ -37,6 +37,7 @@ def package_settings(weights):
              lamp_width=int(weights['signal.embed.weight'].shape[2]) - 5 if 'ctx.lamp_hist' in weights else 0,
              motion_inputs=motion_inputs(weights),
              side='side_cell.weight' in weights,
+             side_net='side_new.root.weight' in weights,
              audio=any(k.startswith('audio.') for k in weights),
              plan_horizons=np.asarray(weights['plan_horizons']).astype(float).tolist() if 'plan_horizons' in weights else [])
   return out

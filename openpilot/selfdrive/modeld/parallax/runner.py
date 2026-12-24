@@ -9,6 +9,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from .context.runtime import SOURCE_LAG, Context
 from .heads.head import Head
 from .plan_view import PlanView, head_views
+from .vision.sidenet import SideNet, side_weights
 from .vision.taps import WIDTH, unpack
 
 MIN_ACCEL = -3.5
@@ -110,6 +111,8 @@ class ParallaxRunner:
     self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
     self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
     self.held = 0
+    # the newest slot's own side net, for weights with one: in this thread here, in a process of its own in modeld (sidenet.SideProcess)
+    self.side_net = SideNet(side_weights(self.heads.params)) if getattr(self.heads, 'has_side_net', False) else None
     self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
   def reset(self):
@@ -206,6 +209,8 @@ class ParallaxRunner:
     if getattr(self.heads, 'side', None) is not None:
       # side view: the tokens prepare_side made for each slot frame (black strips where a slot frame has none)
       kw['side_tokens'], kw['delta'] = self.context.side_inputs
+      if self.side_net is not None:
+        kw['side_answer'] = self.context.side_answer
       if getattr(self.heads, 'dcam', None) is not None:
         kw['dcam_tokens'] = self.context.dcam_inputs
     prediction = self.heads.predict(*inputs, **kw)
@@ -236,6 +241,12 @@ class ParallaxRunner:
     if getattr(self.heads, 'side', None) is None:
       return
     self.context.add_strips(frame_id, strips)
+    if self.side_net is not None:
+      answer = self.side_net.collect()   # of the frame before: the source frame of this frame's forecast
+      if answer is not None:
+        self.context.add_side_answer(*answer)
+      if self.side_net.free():
+        self.side_net.enqueue(self.context.side_pictures(frame_id), frame_id)
     source = int(frame_id) - SOURCE_LAG
     pair = self.context.side_pair(source)
     if encode and pair is not None:

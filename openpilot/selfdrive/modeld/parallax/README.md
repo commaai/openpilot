@@ -102,6 +102,12 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   that lives: V4.2.13's gave the same feature for every picture, so that head read only the numbers. No map (Navigation Alpha off, no fix, no tiles) =
   these weights without that input.
 
+The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
+0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
+its own. modeld sends the pictures of a frame and reads the answer in the next frame, whose forecast reads that frame. Without an answer in time the
+head reads the last one for up to 0.2 s, then runs without a side view. The older slots keep the small encoder. Weights without `side_new.*` run as
+before.
+
 ## Quick start
 
 Use the openpilot Python environment from the repository root. The NumPy policy and its tests need no camera files. The CLI additionally imports ONNX Runtime. Reference checks used NumPy 2.4.3, ONNX 1.20.1 and ONNX Runtime 1.27.0.

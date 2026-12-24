@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .indexes import (DECISION_TICKS, DH_LAG, DH_WINDOW, DV_TICKS, MEMORY_PHASE, MEMORY_STEP, MEMORY_WARM, MOTION_TICKS, RATE,
-                      SIDE_KEEP, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
+                      SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
 from .bank import PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
@@ -125,6 +125,8 @@ class Context:
     self.side_tokens = OrderedDict()
     self.tick_frame = OrderedDict()
     self.side_inputs = None
+    self.side_answers = {}   # of the newest slot's own net (vision/sidenet.py), by frame ID
+    self.side_answer = None
     # driver camera: the resized frames of the recent frames and the tokens of each source frame, by frame ID
     self.driver = {}
     self.dcam_tokens = OrderedDict()
@@ -192,6 +194,27 @@ class Context:
     if now is None:
       return None
     return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
+
+  def side_pictures(self, frame_id):
+    """[3 times, 2 sides, 80, 80] of SIDE_LOOKS for the newest slot's own net, as in training: without the picture .5 s before, the
+    frame's own; without the one .2 s before, black. None without the frame's own strips."""
+    now = self.strips.get(int(frame_id))
+    if now is None:
+      return None
+    _, past, recent = SIDE_LOOKS
+    return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
+
+  def add_side_answer(self, frame_id, answer):
+    self.side_answers[int(frame_id)] = answer
+    for old in [f for f in self.side_answers if f < int(frame_id) - SIDE_KEEP]:
+      del self.side_answers[old]
+
+  def answer_of(self, frame_id):
+    """the side net's answer for the newest slot's frame, or the last one up to SIDE_REUSE frames before it, or None"""
+    for f in range(int(frame_id), int(frame_id) - SIDE_REUSE - 1, -1):
+      if f in self.side_answers:
+        return self.side_answers[f]
+    return None
 
   def slot_tokens(self, frame_id):
     """The tokens of a slot's frame. A frame whose encode was skipped (late or failed) takes the tokens of the newest frame up to

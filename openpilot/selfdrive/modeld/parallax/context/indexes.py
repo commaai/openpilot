@@ -36,6 +36,7 @@ CELL_SLOTS_S = (0.5, 1., 1.5, 3.)
 CELL_SLOTS_M = tuple(float(m) for m in SLOTS_M)
 SLOT_STRIDE = 4
 SIDE_PAST = 10  # the older side strip: frames before the slot frame (training: strips.PAST)
+SIDE_LOOKS = (0, SIDE_PAST, 4)  # the pictures of the newest slot's own net (vision/sidenet.py), frames before the slot frame
 SIDE_REUSE = 4  # frames: a slot frame without tokens reads the newest tokens up to 0.2 s older
 SIDE_KEEP = 24  # frames of strips kept: the source frame lags the newest by SOURCE_LAG, plus SIDE_PAST and a bridge
 

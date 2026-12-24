@@ -12,6 +12,7 @@ from ..context.v4 import V4Context
 from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
+from ..vision.sidenet import SideNet, side_weights
 from .test_head import fixture
 
 REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
@@ -33,6 +34,10 @@ def audio_input(seed=5):
 
 def strips(seed=4242):
   return np.random.RandomState(seed).randint(0, 256, size=(8, 2, 2, 80, 80)).astype(np.uint8)
+
+
+def older_picture(seed=4243):
+  return np.random.RandomState(seed).randint(0, 256, size=(2, 80, 80)).astype(np.uint8)
 
 
 def side_inputs(case):
@@ -83,25 +88,28 @@ class TestV4Head(unittest.TestCase):
       self.skipTest("weights without a side view")
     s = strips()
     tokens = [self.model.side.tokens(s[j]) for j in range(8)]
+    answer = SideNet(side_weights(self.model.params))(np.stack((*s[0], older_picture()))) if self.model.has_side_net else None
     for case, expected in enumerate(SIDE_REFERENCE):
       args, delta = side_inputs(case)
-      np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta), expected, atol=.0002, rtol=.0001)
+      np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer), expected, atol=.0002, rtol=.0001)
       # no tokens at any slot is the head without side cells (a car without the wide camera)
       plain = self.model.predict(*args)
       np.testing.assert_array_equal(self.model.predict(*args, side_tokens=[None] * 8, delta=delta), plain)
       np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
       # a slot without tokens masks that slot's side cells only: its strips have no influence
-      j = int(np.flatnonzero(args[8])[0])   # a slot the history mask keeps
+      j = int(np.flatnonzero(args[8])[-1])   # a slot the history mask keeps
+      if j == 0 and self.model.has_side_net:   # its cells come from the answer, not from tokens
+        continue
       partial = list(tokens)
       partial[j] = None
       other = list(tokens)
       other[j] = self.model.side.tokens(strips(7)[j])
-      self.assertFalse(np.array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
-                                      self.model.predict(*args, side_tokens=other, delta=delta)))
+      self.assertFalse(np.array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
+                                      self.model.predict(*args, side_tokens=other, delta=delta, side_answer=answer)))
       masked = list(other)
       masked[j] = None
-      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
-                                    self.model.predict(*args, side_tokens=masked, delta=delta))
+      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
+                                    self.model.predict(*args, side_tokens=masked, delta=delta, side_answer=answer))
 
   def test_audio(self):
     if not self.model.has_audio:
