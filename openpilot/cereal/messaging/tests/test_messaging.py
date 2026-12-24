@@ -47,6 +47,24 @@ def delayed_send(delay, sock, dat):
   threading.Timer(delay, send_func).start()
 
 
+class TestFrequencyTracker(OpenpilotTestCase):
+  def test_non_increasing_receive_times_are_not_frequency_samples(self):
+    tracker = messaging.FrequencyTracker(10.0, 10.0, False)
+
+    tracker.record_recv_time(1.0)
+    tracker.record_recv_time(1.0)
+    assert tracker.avg_dt.count == 0
+    assert not tracker.valid
+
+    tracker.record_recv_time(0.5)
+    assert tracker.avg_dt.count == 0
+    assert not tracker.valid
+
+    tracker.record_recv_time(0.6)
+    assert tracker.avg_dt.count == 1
+    assert tracker.valid
+
+
 class TestMessaging(OpenpilotTestCase):
   @parameterized.expand(events)
   def test_new_message(self, evt):
