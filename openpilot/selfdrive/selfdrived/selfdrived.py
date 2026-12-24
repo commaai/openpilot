@@ -204,6 +204,8 @@ class SelfdriveD:
       prime_type = self.params.get("PrimeType")
       paired = prime_type is not None and int(prime_type) >= 0
       self.events.add(EventName.userBookmark if paired else EventName.userBookmarkNotPaired)
+      # test only: disengage so controlsd cancels cruise
+      self.events.add(EventName.buttonCancel)
 
     # Don't add any more events while in dashcam mode
     if self.CP.passive:
