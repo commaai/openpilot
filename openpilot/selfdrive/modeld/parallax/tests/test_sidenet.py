@@ -149,8 +149,42 @@ def test_head_reads_the_answer(with_net):
     head.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer[1:])
 
 
+def test_the_process_makes_the_small_encoders_tokens(with_net, monkeypatch):
+  """the tokens of the older history slots from the process are those of the head's own encoder, bit for bit, for every source frame, and the
+  runner makes none itself"""
+  monkeypatch.setattr(v4, 'use_package', lambda *_: None)
+  here, there = (ParallaxRunner(context=Context(), heads=v4.V4Head()) for _ in range(2))
+  views = sidenet.SideViews(Path('/none'), '')
+
+  class InProcess(Net):
+    encodes = True
+    done = None
+
+    def enqueue(self, pictures, frame_id):
+      out, n = views.run(pictures), sidenet.answer_size(sidenet.side_weights(with_net))
+      self.done = frame_id, out[:n], out[n:].reshape(sidenet.LOOKS, edge.C)
+
+    def collect(self, timeout=0.):
+      return self.done
+
+  there.side_net = InProcess()
+  monkeypatch.setattr(there.heads.side, 'tokens', None)
+  r = np.random.default_rng(4)
+  for f in range(200, 216):
+    cut = r.integers(0, 256, (2, 80, 80), np.uint8)
+    here.prepare_side(f, cut)
+    there.prepare_side(f, cut)
+    want, got = here.context.slot_tokens(f - SOURCE_LAG), there.context.slot_tokens(f - SOURCE_LAG)
+    assert (want is None) == (got is None) == (f == 200)
+    if want is not None:
+      np.testing.assert_array_equal(want, got)
+      np.testing.assert_allclose(here.context.answer_of(f - SOURCE_LAG), there.context.answer_of(f - SOURCE_LAG), atol=1e-4)
+
+
 class Net:
   """answers in the next frame, the frames in late one frame later still"""
+  encodes = False
+
   def __init__(self):
     self.late, self.sent = [], []
 
@@ -164,7 +198,7 @@ class Net:
     done = [f for f in self.sent if f not in self.late]
     self.sent = [f for f in self.sent if f in self.late]
     self.late = [f for f in self.late if f not in self.sent]
-    return (done[-1], np.float32(done[-1])) if done else None
+    return (done[-1], np.float32(done[-1]), None) if done else None
 
 
 def test_the_answer_is_for_the_frame_of_the_forecast(with_net):
@@ -199,8 +233,9 @@ def test_process(with_net):
     wait(p.free)
     for f in range(3):
       p.enqueue(np.full(sidenet.PICTURES, f + 7, np.uint8), f)
-      frame, answer = p.collect(5.)
+      frame, answer, tokens = p.collect(5.)
       assert frame == f and (answer == f + 7).all()
+      assert len(answer) == p.size and tokens.shape == (sidenet.LOOKS, edge.C) and (tokens == f + 7).all()
     first = p.worker
     first.proc.kill()
     first.proc.wait()

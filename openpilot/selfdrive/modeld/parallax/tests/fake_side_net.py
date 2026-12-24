@@ -1,10 +1,11 @@
-"""A stand-in for GpuSideNet in the side net process tests (test_sidenet.py): the answer is the mean of the newest pictures, after a
+"""A stand-in for SideViews in the side net process tests (test_sidenet.py): the answer is the mean of the newest pictures, after a
 delay. The weights path's file name gives the delay in seconds ('0', '0.3'); 'fail' does not load, 'runfail' fails on every run."""
 import time
 
 import numpy as np
 
-from ..vision.sidenet import answer_size, side_weights
+from ..heads.edge import C
+from ..vision.sidenet import LOOKS, answer_size, side_weights
 from .test_sidenet import side_params
 
 
@@ -13,7 +14,7 @@ class FakeSideNet:
     if path.name == 'fail':
       raise ValueError('the fake net does not load')
     self.name, self.shape, self.runs = path.name, shape, 0
-    self.size = answer_size(side_weights(side_params()))
+    self.size = answer_size(side_weights(side_params())) + LOOKS * C
 
   def run(self, pictures):
     assert pictures.shape == self.shape

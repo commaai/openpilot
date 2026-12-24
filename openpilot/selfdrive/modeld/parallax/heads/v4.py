@@ -110,6 +110,11 @@ def weights():
   return p
 
 
+def side_encoder(p):
+  """the encoder of the side strips (heads/edge.py) from the head's weights file"""
+  return Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}, raw="side_new.raw" in p)
+
+
 class V4Head(Head):
   """heads.head.Head with V4's weights: the glimpse count, request width and look count come from the weight shapes."""
   name = NAME
@@ -140,7 +145,7 @@ class V4Head(Head):
     self.past_table = PastTable({**weights(), **p}) if self.past and "ctx.past_proj" in weights() else None
     # side view: present when the weights file carries side_* weights. A slot without tokens (no wide camera, or a strip frame not
     # encoded in time) has its side cells masked, as in training, so without the wide camera the head runs without side cells.
-    self.side = Encoder({k: v[0] for k, v in p.items() if k.startswith("side_enc.")}, raw="side_new.raw" in p) if "side_cell.weight" in p else None
+    self.side = side_encoder(p) if "side_cell.weight" in p else None
     # a net of its own for the newest slot (vision/sidenet.py), present with side_new.* weights: a root term and the slot's look cells
     self.has_side_net = "side_new.root.weight" in p
     self.side_used = False

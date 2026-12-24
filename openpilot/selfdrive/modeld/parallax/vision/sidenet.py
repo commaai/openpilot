@@ -5,7 +5,9 @@ Weights with enc.token ('conv10s') tell the net which side it sees: each conv ad
 
 SideNet is the net in NumPy (offline replay, tests), GpuSideNet the same on the comma's GPU, SideProcess runs GpuSideNet in a process of
 its own (n0worker.FrameWorker). modeld sends the pictures of frame f in frame f and reads the answer in frame f + 1, whose forecast
-reads frame f (SOURCE_LAG), so the process has a whole frame of time and nothing is older than in training.
+reads frame f (SOURCE_LAG), so the process has a whole frame of time and nothing is older than in training. The process also makes the
+frame's tokens of the head's small encoder (heads/edge.py, the older history slots), from two of the same pictures: work that modeld's
+own core has no time for (SideViews).
 
 An answer that is late, or a process that died: the head reads the last good one for SIDE_REUSE frames, then no side view at all, as
 the training rows without one. The process is started again once."""
@@ -59,6 +61,8 @@ def side_numbers(w):
 class SideNet:
   """pictures uint8 [3 times, 2 sides, 80, 80] -> float32 [root term, then the look cells]. With enqueue / free / collect it takes the
   place of SideProcess where no process runs"""
+  encodes = False   # the runner makes the tokens itself
+
   def __init__(self, w):
     self.w, size = w, SIZE
     self.convs = []
@@ -103,7 +107,7 @@ class SideNet:
     return True
 
   def enqueue(self, pictures, frame_id):
-    self.last = int(frame_id), self(pictures)
+    self.last = int(frame_id), self(pictures), None
 
   def collect(self, timeout=0.):
     last, self.last = self.last, None
@@ -151,10 +155,22 @@ class GpuSideNet:
     return out
 
 
+class SideViews:
+  """run(pictures) -> GpuSideNet's answer, then the tokens of the small encoder for the same frame, on the CPU as the head makes them"""
+  def __init__(self, path: Path, sha256: str, shape: tuple = PICTURES):
+    self.net, self.encoder = GpuSideNet(path, sha256, shape), v4.side_encoder(v4.weights())
+
+  def run(self, pictures):
+    return np.concatenate((self.net.run(pictures), self.encoder.tokens(pictures[:2]).ravel()))   # [:2]: the frame and the one .5 s before
+
+
 class SideProcess:
-  """GpuSideNet in a process of its own; it never raises and never makes modeld wait"""
-  def __init__(self, net=MODULE + ':GpuSideNet', path=None, env=GPU_ENV):
-    self.args = Path(v4.WEIGHTS if path is None else path), '', net, PICTURES, (answer_size(side_weights(v4.weights())),), CORES, env
+  """SideViews in a process of its own; it never raises and never makes modeld wait. collect() -> (frame id, answer, tokens) or None"""
+  encodes = True
+
+  def __init__(self, net=MODULE + ':SideViews', path=None, env=GPU_ENV):
+    self.size = answer_size(side_weights(v4.weights()))
+    self.args = Path(v4.WEIGHTS if path is None else path), '', net, PICTURES, (self.size + LOOKS * edge.C,), CORES, env
     self.worker, self.starts = None, 0
     self.start(None)
 
@@ -197,7 +213,8 @@ class SideProcess:
 
   def collect(self, timeout=0.):
     try:
-      return None if self.worker is None else self.worker.collect(timeout)
+      newest = None if self.worker is None else self.worker.collect(timeout)
+      return None if newest is None else (newest[0], newest[1][:self.size], newest[1][self.size:].reshape(LOOKS, edge.C))
     except N0WorkerError as e:
       self.failed(e)
       return None
