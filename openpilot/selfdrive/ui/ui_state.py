@@ -407,8 +407,11 @@ class Device:
 
     interaction_timeout = time.monotonic() > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:
+      timeout_time = self._interaction_time
       for callback in self._interactive_timeout_callbacks:
         callback()
+      # a page closed here ends its timeout override: that must not turn the screen on again
+      self._interaction_time = timeout_time
     self._prev_timed_out = interaction_timeout
 
     self._set_awake(ui_state.ignition or not interaction_timeout or PC)

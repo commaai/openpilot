@@ -311,6 +311,7 @@ def run_receiving(duration: int = 0):
         for msg in assist_messages:
           pigeon.send_with_ack(msg, ack=UBLOX_ASSIST_ACK)
         send_time(pigeon)
+        send_position(pigeon)  # not sent at the start when the clock was not valid yet
         cloudlog.warning("AssistNow messages sent")
       except Exception:
         cloudlog.warning("failed to send AssistNow messages")
