@@ -75,7 +75,7 @@ def plain(w, pictures):
   return np.concatenate((root, (line('cell', small) + w['slot'][0]).ravel()))
 
 
-@pytest.mark.parametrize('raw, token', ((False, False), (True, False), (False, True)))
+@pytest.mark.parametrize('raw, token', ((False, False), (True, False), (False, True), (True, True)))
 def test_net_matches_its_definition(raw, token):
   w = sidenet.side_weights(side_params() | ({'side_new.raw': np.ones((1, 1), np.float32)} if raw else {}) | (token_params() if token else {}))
   net, r = sidenet.SideNet(w), np.random.default_rng(1)

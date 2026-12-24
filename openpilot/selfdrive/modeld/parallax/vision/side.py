@@ -1,8 +1,8 @@
 """Side views for Parallax: two 80x80 luma strips cut from the wide road camera, 43 deg left and right of calibrated
 forward, 30 deg wide, with the same live calibration as the model warp (rpyCalib). Pixels outside the sensor are 0.
 
-NumPy only (no OpenCV on the device). Same steps as training (W/park54/fov/strips.py): the luma is halved with a 2x2 mean,
-then each strip pixel is sampled bilinearly through the inverse warp, with 0 outside the halved image.
+NumPy only (no OpenCV on the device). The pictures are those of training (fov/strips.py) bit for bit: every pixel goes to full range, the
+luma is halved with a 2x2 mean, then each strip pixel is sampled bilinearly through the inverse warp, with 0 outside the halved image.
 """
 import numpy as np
 
@@ -17,9 +17,10 @@ FL = SIZE / 2 / np.tan(np.radians(FOV / 2))
 # training decodes the wide video with PyAV as 'gray', which maps the limited-range luma to full range: (Y - 16) * 255 / 219, rounded
 # and clipped. The camera buffer holds the raw Y, so the same map is applied here before the strips are cut.
 FULL_RANGE = np.clip(np.round((np.arange(256) - 16) * 255 / 219.), 0, 255).astype(np.uint8)
-# the same map on the sum of a 2x2 block (0 to 1020): it gives the halved pixel in one lookup on the quarter-size image. Training
-# rounds after each step (map, then INTER_AREA mean); inside the limited range (16 to 235) this differs from it by at most 1 grey level.
-HALF_RANGE = np.clip(np.round((np.arange(1021) / 4. - 16) * 255 / 219.), 0, 255).astype(np.uint8)
+# two neighbours of one line in one lookup (the pair read as uint16): the sum of both after the map. Each step is rounded as in training: at
+# night a picture has a spread of a few grey levels, and the nets divide by it
+PAIR_SUM = np.add.outer(FULL_RANGE, FULL_RANGE, dtype=np.uint16).ravel()
+PARTS = 32  # training's warp (OpenCV) samples at 1/32 pixel, with integer weights
 PIXELS = np.stack([*np.mgrid[0:SIZE, 0:SIZE][::-1].reshape(2, -1), np.ones(SIZE * SIZE)])  # u, v, 1
 PIX_TO_RAY = np.array([[0., 0., 1.], [1 / FL, 0., -SIZE / 2 / FL], [0., 1 / FL, -CY / FL]])
 
@@ -61,17 +62,15 @@ class SideStrips:
     hh, hw = shape[0] // 2, shape[1] // 2
     table = []
     for x, y in self.grid.transpose(0, 2, 1):
-      x0, y0 = np.floor(x), np.floor(y)
-      fx, fy = x - x0, y - y0
-      x0, y0 = x0.astype(np.int64), y0.astype(np.int64)
+      (x0, fx), (y0, fy) = (np.divmod(np.rint(p * PARTS).astype(np.int64), PARTS) for p in (x, y))
       top, bottom = np.clip([y0.min(), y0.max() + 1], 0, hh - 1)
       left, right = np.clip([x0.min(), x0.max() + 1], 0, hw - 1)
       corners = []
-      for dy, dx, weight in ((0, 0, (1 - fx) * (1 - fy)), (0, 1, fx * (1 - fy)), (1, 0, (1 - fx) * fy), (1, 1, fx * fy)):
+      for dy, dx, weight in ((0, 0, (PARTS - fx) * (PARTS - fy)), (0, 1, fx * (PARTS - fy)), (1, 0, (PARTS - fx) * fy), (1, 1, fx * fy)):
         yi, xi = y0 + dy, x0 + dx
         ok = (xi >= 0) & (yi >= 0) & (xi < hw) & (yi < hh)
         index = (np.clip(yi, top, bottom) - top) * (right + 1 - left) + np.clip(xi, left, right) - left
-        corners.append((index, weight * ok))
+        corners.append((index, (weight * ok / PARTS**2).astype(np.float32)))  # float32 holds every product and sum exactly
       table.append((slice(2 * top, 2 * bottom + 2), slice(2 * left, 2 * right + 2), corners))
     self.table, self.table_shape = table, shape
 
@@ -83,11 +82,10 @@ class SideStrips:
       self._build(luma.shape)
     out = np.empty((2, SIZE * SIZE), np.uint8)
     for side, (rows, cols, corners) in enumerate(self.table):
-      # halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x) and map to full range in one lookup
-      box = luma[rows, cols]
-      half = np.add(box[::2], box[1::2], dtype=np.uint16)
-      half = HALF_RANGE[half[:, ::2] + half[:, 1::2]]
-      v = np.full(SIZE * SIZE, .5)
+      # full range, then halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x)
+      pairs = PAIR_SUM[luma[rows, cols].view(np.uint16)]
+      half = (pairs[::2] + pairs[1::2] + 2) >> 2
+      v = np.full(SIZE * SIZE, .5, np.float32)
       for index, weight in corners:
         v += half.take(index) * weight
       out[side] = v  # the cast rounds down, v is in [0.5, 255.5]

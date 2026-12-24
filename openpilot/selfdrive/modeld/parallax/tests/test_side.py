@@ -1,5 +1,6 @@
 """Side view (wide camera strips at the head's 8 history slots): the head against its PyTorch network, the per-frame token store,
 the strip sampler and modeld's side path."""
+import hashlib
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,7 +12,7 @@ from ..heads.edge import LAYERS
 from ..heads.geometry import from_grid, make_cells
 from ..heads.head import Head
 from ..runner import ParallaxRunner
-from ..vision.side import FULL_RANGE, HALF_RANGE, SIZE, SideStrips
+from ..vision.side import FULL_RANGE, SIZE, SideStrips
 from ..vision.taps import WIDTH
 from .test_head import fixture
 
@@ -93,31 +94,17 @@ def test_encoder_matches_plain_conv():
     np.testing.assert_allclose(enc.tokens(pair), x.reshape(50, -1) + enc.position, atol=1e-4)
 
 
-def test_strips_match_direct_sampling():
-  cam = DEVICE_CAMERAS[('mici', 'os04c10')].wide_road
-  side = SideStrips(cam.intrinsics)
-  luma = np.random.default_rng(7).integers(0, 256, (cam.height, cam.width), dtype=np.uint8)
-  half = HALF_RANGE[luma.reshape(cam.height // 2, 2, cam.width // 2, 2).astype(int).sum(axis=(1, 3))].astype(float)
-  padded = np.pad(half, 400)  # 0 outside the image
-  for rpy in ([0., 0., 0.], [.01, .06, -.05], [0., -.09, .08]):
-    side.calibrate(np.array(rpy))
-    x, y = side.grid[..., 0], side.grid[..., 1]
-    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
-    fx, fy = x - x0, y - y0
-    x0, y0 = x0 + 400, y0 + 400
-    expected = (padded[y0, x0] * (1 - fx) * (1 - fy) + padded[y0, x0 + 1] * fx * (1 - fy) +
-                padded[y0 + 1, x0] * (1 - fx) * fy + padded[y0 + 1, x0 + 1] * fx * fy)
-    np.testing.assert_array_equal(side.extract(luma), np.floor(expected + .5).reshape(2, SIZE, SIZE))
-
-
-def test_half_range_map():
-  # the halved pixel of a flat 2x2 block equals the full-range map of that value; a block inside the camera's limited range
-  # (16 to 235, where the map does not clip) is within 1 level of map-then-mean
-  rng = np.random.default_rng(1)
-  assert all(HALF_RANGE[4 * v] == FULL_RANGE[v] for v in range(256))
-  blocks = rng.integers(16, 236, (20000, 4))
-  exact = np.floor(FULL_RANGE[blocks].mean(axis=1) + .5)
-  assert np.abs(HALF_RANGE[blocks.sum(axis=1)] - exact).max() <= 1
+def test_strips_are_those_of_training():
+  """the hashes are of the training code's strips (OpenCV: full range, resize INTER_AREA, warpPerspective) of the same pictures. night: a picture
+  of a few grey levels, where one level of rounding is a large part of its spread"""
+  cam, rng = DEVICE_CAMERAS[('mici', 'os04c10')].wide_road, np.random.default_rng(7)
+  side, rpys = SideStrips(cam.intrinsics), ([0., 0., 0.], [.01, .06, -.05], [0., -.09, .08])
+  for levels, want in (((0, 256), ('ed9d02ab3fd5f1b8', '54a30e9492cdf94a', '50f28f4d2684d303')),
+                       ((14, 24), ('8ce8aa162a87dde9', '3d592a275cf5aeec', '1969551919d82894'))):
+    luma = rng.integers(*levels, (cam.height, cam.width), dtype=np.uint8)
+    for rpy, sha in zip(rpys, want, strict=True):
+      side.calibrate(np.array(rpy))
+      assert hashlib.sha256(side.extract(luma).tobytes()).hexdigest()[:16] == sha
 
 
 def test_full_range_map():
