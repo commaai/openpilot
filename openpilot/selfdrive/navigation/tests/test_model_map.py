@@ -19,6 +19,11 @@ ZOOM = 15
 NORTH = 1 / METERS_PER_DEGREE  # degrees of latitude for a meter; the route is on the equator, where east is the same
 
 
+def drawing(kind):
+  """the mark of a head's weights that says how its maps were drawn in training"""
+  return {'nav.roads_only': np.array([[kind]], np.float32)[0]}
+
+
 class TestModelMap(unittest.TestCase):
   """A route 1,500 m north, then right, on roads that every tile has: a street, a driveway across it and a footway."""
 
@@ -295,12 +300,13 @@ class TestModelMap(unittest.TestCase):
           self.map.look(self.sm)
       return self.map.course.degrees
 
+    self.map = ModelMap(drawing(3))
     self.sm.recv_time = source
     self.assertEqual(drive(1, 5., 0., bearingDeg=300.), 300.)
     self.assertAlmostEqual(drive(6, 1.2, 15.), 30., delta=1.)
     self.assertFalse(self.map.course.parked.exists())  # one write at a stop, not one for each update
     self.assertAlmostEqual(drive(60, 0., .3), 30., delta=1.)  # a sensor's offset does not turn a car that stands
-    self.map = ModelMap({})
+    self.map = ModelMap(drawing(3))
     vars(self.gps).update(speed=2.6, bearingDeg=170., horizontalAccuracy=90.)
     self.car.vEgo = 0.
     self.map.look(self.sm)
@@ -308,9 +314,40 @@ class TestModelMap(unittest.TestCase):
     self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 30., delta=1.)
     self.assertAlmostEqual(drive(3, 1., -20., horizontalAccuracy=90.), 330., delta=1.)  # no good fix: in a garage
     drive(1, 0., 0., horizontalAccuracy=2.)
-    self.map = ModelMap({})
+    self.map = ModelMap(drawing(3))
     self.assertIsNone(drive(3, 1., -20., horizontalAccuracy=90.))
     self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 270., delta=2.)  # it turned before the first good fix
+
+  def test_the_weights_choose_the_course_rule(self):
+    """A head from before the turning course (V4.2.14, drawing 2) gets exactly the course it was trained with; a head with drawing 3 the new one."""
+    held, gear, seen = None, (False, -np.inf), {2: [], 3: []}
+    random, before = np.random.default_rng(3), []
+    maps = {kind: ModelMap(drawing(kind)) for kind in seen}
+    for i in range(400):
+      now, reverse = 100. + i * .1, i % 90 > 70
+      gps = SimpleNamespace(longitude=1. + i, latitude=0., speed=float(random.choice([0., 1., 1.4, 1.6, 5.])), bearingDeg=float(random.uniform(0, 360)),
+                            horizontalAccuracy=float(random.choice([2., 30.])))
+      if reverse != gear[0]:   # the rule of V4.2.14 as it was written there
+        gear = reverse, now
+      if now - gear[1] > 1. and gps.speed > 1.5:
+        held = (gps.bearingDeg + 180. * reverse) % 360
+      before.append(held)
+      for kind, m in maps.items():
+        m.course.turn(gps, reverse, now, gps.speed, 20.)
+        seen[kind].append(m.course.degrees)
+    self.assertEqual(seen[2], before)
+    self.assertNotEqual(seen[3], before)
+
+  def test_a_head_of_a_newer_drawing(self):
+    with self.assertRaisesRegex(ValueError, 'map drawing 4'):
+      ModelMap(drawing(4))
+
+  def test_own_place_of_both_drawings(self):
+    for kind in (2, 3):
+      self.map = ModelMap(drawing(kind))
+      self.car.vEgo = self.gps.speed = 2.
+      self.map.look(self.sm)
+      self.assertTrue(self.map.update(self.sm, self.renderer, MagicMock(renderer_around=MagicMock(return_value=self.renderer))).valid)
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.

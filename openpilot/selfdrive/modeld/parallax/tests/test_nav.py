@@ -21,7 +21,7 @@ SHAPES = {'c1.weight': (16, 3, 4, 4), 'c1.bias': (16,), 'c2.weight': (32, 16, 3,
 
 
 def nav_case(side=1, own_place=False, joined=True):
-  """a made-up crossing: the route turns off 80 m ahead to the side (1 right, -1 left). own_place: for a head with nav.roads_only 2, the car is 3 m
+  """a made-up crossing: the route turns off 80 m ahead to the side (1 right, -1 left). own_place: for a head with nav.roads_only 2 or 3, the car is 3 m
   beside the route's line, or 40 m from its start when it did not join it yet"""
   line = np.array([[0., -60.], [0., 80.], [side * 900., 80.]])
   roads = np.array([[0., -500.], [0., 500.], [-500., 80.], [500., 80.]]), [0, 2, 4], [175, 135]
@@ -80,7 +80,7 @@ class TestHead(unittest.TestCase):
     if 'nav.out.weight' not in weights:
       self.skipTest('weights without a map input')
     assert reference is not None
-    own_place = 'nav.roads_only' in weights and weights['nav.roads_only'][0] == 2
+    own_place = 'nav.roads_only' in weights and weights['nav.roads_only'][0] >= 2
     model = V4Head()
     for case, cases in zip([(1, True), (-1, True), (1, False)] if own_place else [(1, False), (-1, False)], reference, strict=True):
       feature = mapinput.encode(weights, *nav_case(case[0], own_place, case[1]))
@@ -92,7 +92,7 @@ class TestPicture(unittest.TestCase):
   def test_the_picture_is_read(self):
     """The packaged weights must not ignore the picture: the V4.2.13 ones give the same feature for every picture."""
     weights = v4.weights()
-    if 'nav.roads_only' not in weights or weights['nav.roads_only'][0] != 2:
+    if 'nav.roads_only' not in weights or weights['nav.roads_only'][0] < 2:
       self.skipTest('weights of an older map head')
     north = np.array([[0., -100.], [0., 500.]]), np.array([0, 2]), np.array([255], np.uint8)
     features = [mapinput.encode(weights, *mapinput.nav_input((0., 0.), course, 0., north)) for course in (0., 20., 90., 180.)]

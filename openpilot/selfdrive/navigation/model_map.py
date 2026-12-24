@@ -25,6 +25,7 @@ MAX_FIX_AGE_S = 2.
 OFF_ROUTE_M, OFF_ROUTE_DEG = 15., 60.  # farther from the route's line, or driving another way = not on the route, as in training
 COURSE_SPEED = 3.  # m/s, the GPS course means nothing below it
 SCREEN_AHEAD_M = 2000.  # off the route: this much of the route is drawn on the screen
+NEWEST_DRAWING = 3  # of nav.roads_only in a head's weights, see ModelMap
 BEHIND_M, AHEAD_M = 60., 1000.  # the route's line given to navinput
 ROADS_M = 700.  # roads are read this far around the car: the corners of the picture are 500 m away
 JOINED_M = 30.  # the car joined a route when it was on its line this far from the line's start; off the line after that = it left the route
@@ -201,8 +202,11 @@ class ModelMap:
   def __init__(self, params):
     self.params = {k: v for k, v in params.items() if k.startswith('nav.')}
     # what the head was trained with. 0: the map only on a route, on the route's line and in its direction. 1: also the roads around the car without a
-    # route. 2: every map is at the car's own GPS place and in its course (mapinput.py)
+    # route. 2: every map is at the car's own GPS place and in its course (mapinput.py). 3: the same, and the held course turns with the car (course.py).
+    # The packer of the training repo writes it. The code before 3 has no map at all for such a head: the head's numbers do not fit its other drawing
     self.trained = int(params['nav.roads_only'][0]) if 'nav.roads_only' in params else 0
+    if self.trained > NEWEST_DRAWING:
+      raise ValueError(f'the head was trained with map drawing {self.trained}, this code knows up to {NEWEST_DRAWING}')
     self.tracker = None
     self.changes: list[tuple] = []
     self.limits = np.empty(0)
@@ -210,7 +214,7 @@ class ModelMap:
     self.progress = None  # (monotonic time of the last used fix, m along the route then)
     self.off_route = False
     self.around_failed = False
-    self.course = CarCourse(save=True)
+    self.course = CarCourse(save=True, turns=self.trained not in (0, 1, 2))
     self.roads_only = False
     self.joined = False
     self.reason = ''  # why there is no map input now, for the log
@@ -405,7 +409,7 @@ class ModelMap:
     """The navModelInput message; not valid when the head must run without a map, then with only a picture for the screen, if there can be one.
     An error in it never stops mapsd."""
     try:
-      if self.trained == 2:
+      if self.trained >= 2:
         msg, reason = self.make_own_place(sm, renderer, loader)
         self.log(reason)
         return msg
@@ -415,7 +419,7 @@ class ModelMap:
         self.reason = 'error'
         cloudlog.exception("mapsd: the model has no map: error")
       msg = messaging.new_message('navModelInput', valid=False)
-      if self.trained == 2:
+      if self.trained >= 2:
         return msg
     try:
       if not msg.valid:

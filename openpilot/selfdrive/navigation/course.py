@@ -23,7 +23,10 @@ PARKED_M = 50.  # the course at the end of a drive is the course at the start of
 
 
 class CarCourse:
-  def __init__(self, save=False):
+  """turns: the held course turns with the car, and a fix that is not good gives no course. False: the rule before that, for a head whose maps were drawn
+  with it in training (model_map.py)"""
+  def __init__(self, save=False, turns=True):
+    self.turns = turns
     self.degrees: float | None = None  # mapinput.hold_course, None = it did not drive yet
     self.gear = False, -np.inf  # (reverse, since when)
     self.last = -np.inf  # the last update
@@ -51,13 +54,13 @@ class CarCourse:
     if reverse != self.gear[0]:
       self.gear = reverse, now
     drives = speed > mapinput.STANDS
-    turned = float(yaw * elapsed) if drives and elapsed < MAX_GAP_S else 0.
+    turned = float(yaw * elapsed) if self.turns and drives and elapsed < MAX_GAP_S else 0.
     self.turned += turned
     bearing, gps_speed, accuracy = (gps.bearingDeg, gps.speed, gps.horizontalAccuracy) if gps is not None else (0., 0., np.inf)
     if now - self.gear[1] <= GEAR_S:
       gps_speed = 0.
-    self.degrees = mapinput.hold_course(self.degrees, bearing, gps_speed, reverse, accuracy, turned)
-    if accuracy > GPS_ACCURACY_M or drives:
+    self.degrees = mapinput.hold_course(self.degrees, bearing, gps_speed, reverse, accuracy if self.turns else 0., turned)
+    if accuracy > GPS_ACCURACY_M or (drives if self.turns else gps.speed > mapinput.COURSE_SPEED):
       return
     if self.degrees is None:
       if self.parked.exists():
