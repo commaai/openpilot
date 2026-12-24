@@ -11,7 +11,7 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized
 
 from openpilot.cereal import log as capnp_log
-from openpilot.tools.lib.logreader import _LogFileReader, LogsUnavailable, LogIterable, LogReader, parse_indirect, ReadMode
+from openpilot.tools.lib.logreader import _LogFileReader, LogsUnavailable, LogIterable, LogReader, parse_indirect, ReadMode, save_log
 from openpilot.tools.lib.file_sources import InternalUnavailableException
 from openpilot.tools.lib.route import FileName, SegmentRange
 from openpilot.tools.lib.url_file import URLFileException
@@ -73,6 +73,14 @@ class TestLogReader(OpenpilotTestCase):
 
     with open(path, "wb") as f:
       f.write(b"".join(events))
+
+  def test_empty_in_memory_log(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      path = os.path.join(tmpdir, "empty")
+      save_log(path, [], compress=False)
+      self.assertEqual(list(LogReader(path)), [])
+      with open(path, "rb") as f:
+        self.assertEqual(list(LogReader.from_bytes(f.read())), [])
 
   def local_source(self, sr, seg_idxs, fns):
     path = self.qlog_path if fns == FileName.QLOG else self.rlog_path
