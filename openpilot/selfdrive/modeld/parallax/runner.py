@@ -110,10 +110,12 @@ class ParallaxRunner:
     self.last_reverse = None  # the last forecast's Forecast.reverse, held with the controls
     self.last_scene = None  # the last forecast's Forecast.scene, held with the controls
     self.held = 0
+    self.kept_row = None  # the Big row of the last frame, not in the context yet (finish_later)
     self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
   def reset(self):
     self.context.reset()
+    self.kept_row = None
     self.last_action = None
     self.last_plan = None
     self.last_distance_plan = None
@@ -146,12 +148,23 @@ class ParallaxRunner:
     """The forecast of this frame before its Big outputs exist (a context with EARLY: V4), for modeld to run during the Big
     wait; finish() or finish_missing() must follow after Big. Equal to step() on the same frames."""
     try:
+      self._finish_kept()
       self._check(speed, curvature, left, right, False)
       inputs = self.context.begin(frame_id, timestamp_ns, speed, curvature, left, right)
       return None if inputs is None else self._forecast(inputs, speed, audio)
     except Exception:
       self.reset()
       raise
+
+  def finish_later(self, output):
+    """finish() for modeld: keep the row, the next begin() adds it first. No forecast reads the row before that, so every number is the
+    same, and the work is done while the GPU runs Big and not after it (a frame over 50 ms makes modeld late)."""
+    self.kept_row = output
+
+  def _finish_kept(self):
+    if self.kept_row is not None:
+      row, self.kept_row = self.kept_row, None
+      self.finish(row)
 
   def finish(self, output):
     """Add this frame's augmented Big row to the context begin() advanced."""

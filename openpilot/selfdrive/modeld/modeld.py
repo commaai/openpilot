@@ -357,7 +357,7 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
     if begun:
       try:
         if valid and row is not None:
-          runner.finish(row)
+          runner.finish_later(row)
           result = forecast
         else:
           # no Big row for this frame: it is held as a skipped frame and its forecast is not used
