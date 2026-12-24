@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 import re
 import struct
 import tempfile
@@ -238,6 +239,41 @@ class TestRemoteTiles(TileServerCase):
     with patch('openpilot.selfdrive.navigation.tiles.CACHE_LIMIT', 1), closing(RemoteTiles()) as source:
       source.read(1, 2)  # an uncached range is downloaded, then the cache is trimmed to the limit
     self.assertEqual([p.name for p in self.cache.iterdir()], ['version'])
+
+  def test_start_without_network(self):
+    self.api.get.side_effect = requests.ConnectionError(self.url)
+    with self.assertRaisesRegex(OSError, 'ConnectionError'):  # nothing on disk yet
+      RemoteTiles()
+    self.api.get.side_effect = None
+    with closing(PMTiles(RemoteTiles())) as archive:
+      self.assertEqual(archive.get(0, 0, 0), road_tile())
+
+    for error in (requests.ConnectionError, requests.ReadTimeout):
+      self.api.get.side_effect = error(self.url)
+      with closing(PMTiles(RemoteTiles())) as archive:
+        archive.prefetch([(0, 0, 0)])
+        self.assertEqual(archive.get(0, 0, 0), road_tile())  # from the disk
+        with self.assertRaisesRegex(OSError, error.__name__):
+          archive.source.read(1, 2)  # not on disk
+        self.assertTrue((self.cache / 'version').exists())
+
+    # the archive changed while there was no network: seen at the first fetch, a new reader starts over
+    self.server.etag = '"new-version"'
+    with closing(PMTiles(RemoteTiles())) as archive:
+      self.api.get.side_effect = None
+      with self.assertRaisesRegex(ArchiveChanged, '412'):
+        archive.source.read(1, 2)
+
+  def test_cache_keeps_what_is_in_use(self):
+    with closing(RemoteTiles()) as source:
+      for offset in (1, 11, 21):
+        source.read(offset, 10)
+        os.utime(self.cache / f'{offset}-10', (offset, offset))
+      source.read(1, 10)
+      size = sum(p.stat().st_size for p in self.cache.iterdir() if p.name != 'version')
+      with patch('openpilot.selfdrive.navigation.tiles.CACHE_LIMIT', size - 10):
+        source._trim()
+    self.assertEqual([(self.cache / f'{offset}-10').exists() for offset in (1, 11, 21)], [True, False, True])
 
   def test_prefetch_merges_nearby_ranges(self):
     with patch('openpilot.selfdrive.navigation.tiles.MERGE_GAP', 16), closing(RemoteTiles()) as source:
