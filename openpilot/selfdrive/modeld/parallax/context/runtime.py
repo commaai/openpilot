@@ -10,7 +10,7 @@ import numpy as np
 
 from .indexes import (DECISION_TICKS, DH_LAG, DH_WINDOW, DV_TICKS, MEMORY_PHASE, MEMORY_STEP, MEMORY_WARM, MOTION_TICKS, RATE,
                       SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
-from .bank import PoseBank
+from .bank import Places, PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
 STATS_SHA256 = '3b064a8db6e4f3130898155fdf47e7bbff0eda4968f5f50141498613b0cf8d0e'
@@ -47,7 +47,8 @@ def prune_front(store, bound):
 class History:
   def __init__(self):
     self.rows = deque()
-    self.distance = 0.
+    self.places, self.pruned = Places(), 0   # entry number = position in rows + the number of rows pruned
+    self.distance = 0.   # metres along the driven path: reverse takes them back
     self.tick = -1
 
   def update(self, speed, summary, frame_id):
@@ -59,24 +60,30 @@ class History:
     self.tick += 1
     self.now = self.tick / RATE
     self.station = self.distance
-    while self.rows and self.now - self.rows[0][0] > SLOTS_S[-1] + SLOT_SLACK_S and (
-        self.now - self.rows[0][0] > TTL or self.station - self.rows[0][1] > SLOTS_M[-1] + SLOT_SLACK_M):
+    # rows go by their age alone: a car that backs up needs a row again that was too far behind it a moment ago
+    while self.rows and self.now - self.rows[0][0] > TTL:
       self.rows.popleft()
-    self.distance += min(45., max(0., speed)) * .05
+      self.pruned += 1
+    self.places.prune(self.pruned)
+    self.distance += min(45., max(-45., speed)) * .05
 
   def add_row(self, summary, frame_id):
     # keep every 4th camera frame by frame ID, as the training taps (5 Hz), also after a restart
     if frame_id % MEMORY_STEP == MEMORY_PHASE:
       self.rows.append((self.now, self.station, self.tick + 1 >= MEMORY_WARM, self.project_row(summary)))
+      self.places.add(self.station, self.pruned + len(self.rows) - 1)
 
   def project_row(self, summary):
     return project(summary)
 
-  def context(self):
+  def find(self):
+    """the position in rows of each slot: the newest row at least 3 / 8 / 20 s old, or at least 15 / 40 / 80 m behind; negative = none"""
     # binary search on the rows: copying all of them every frame costs ~1 ms on the device after a few minutes stopped
-    rows = self.rows
-    index = np.array([bisect_right(rows, self.now - s, key=itemgetter(0)) for s in SLOTS_S] +
-                     [bisect_right(rows, self.station - s, key=itemgetter(1)) for s in SLOTS_M]) - 1
+    return np.array([bisect_right(self.rows, self.now - s, key=itemgetter(0)) - 1 for s in SLOTS_S] +
+                    [self.places.newest(self.station - s) - self.pruned for s in SLOTS_M])
+
+  def context(self):
+    rows, index = self.rows, self.find()
     idx = index.clip(min=0)
     t, m = np.array([rows[j][0] for j in idx]), np.array([rows[j][1] for j in idx])
     eligible, memory = [rows[j][2] for j in idx], [rows[j][3] for j in idx]
@@ -84,7 +91,7 @@ class History:
     valid = (index >= 0) & np.array(eligible) & (ages >= 2.) & (self.now - rows[-1][0] <= .215)
     valid[:3] &= ages[:3] <= SLOTS_S + SLOT_SLACK_S
     valid[3:] &= (ages[3:] <= TTL) & (distance[3:] <= SLOTS_M + SLOT_SLACK_M)
-    tags = np.column_stack((np.eye(6), np.log1p(ages) / 3., np.log1p(distance) / 5.))
+    tags = np.column_stack((np.eye(6), np.log1p(ages) / 3., np.log1p(distance.clip(min=0.)) / 5.))   # 0 m for a row ahead of the car
     older = np.column_stack((np.stack(memory), tags)).astype(np.float32)
     older[~valid] = 0.
     return older, valid
@@ -133,15 +140,16 @@ class Context:
     self.dcam_inputs = None
 
   def _observe(self, v, k, left, right, lanes, poly):
+    signed, v = v, max(0., v)   # the metres count reverse as negative; the head's speed and heading inputs read reverse as standing
     side = int(right) - int(left)
     if side and side == self.side:
       self.lamp_ticks += 1
-      self.lamp_distance += (self.previous_speed + max(0., v)) / (2 * RATE)
+      self.lamp_distance += (self.previous_speed + signed) / (2 * RATE)
     else:
       self.lamp_ticks = 0
       self.lamp_distance = 0.
-    self.side, self.previous_speed = side, max(0., v)
-    lamps = [side, float(side != 0), np.log1p(self.lamp_ticks / RATE), np.log1p(self.lamp_distance)]
+    self.side, self.previous_speed = side, signed
+    lamps = [side, float(side != 0), np.log1p(self.lamp_ticks / RATE), np.log1p(max(0., self.lamp_distance))]
     self.motion.append([v, k * v])
     motion = np.asarray(self.motion)
     velocity_change = v - motion[-DV_TICKS - 1, 0] if len(motion) > DV_TICKS else 0.
@@ -268,7 +276,7 @@ class Context:
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False):
     """Use frame IDs for continuity and the nominal 20 Hz step for all historical cutoffs.
 
-    Speed is in m/s. Curvature is positive right. Lane order is leftY, rightY, leftProb, rightProb.
+    Speed is in m/s, negative in reverse. Curvature is positive right. Lane order is leftY, rightY, leftProb, rightProb.
     Path holds the two drivingModelData polynomials in x then y order. Optional prefix advances
     visual and summary history before the ordinary 100-frame camera warmup.
     """
@@ -378,7 +386,7 @@ class Context:
     self.last_frame_id, self.timestamp_ns = frame_id, timestamp_ns
     self.history.advance(v)
     i = self.history.tick
-    item = self.snap.step(i, i / RATE, max(0., v), v * k, decision_t=(i + DECISION_TICKS) / RATE)
+    item = self.snap.step(i, i / RATE, v, v * k, decision_t=(i + DECISION_TICKS) / RATE)
     self.tick_frame[i] = frame_id
     self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
     return i, item

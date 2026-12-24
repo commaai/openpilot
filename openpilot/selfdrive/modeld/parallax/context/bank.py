@@ -1,6 +1,7 @@
 """Read old features by past travel and time. Unit conventions are FRD, radians and seconds."""
 from bisect import bisect_right
 from math import atan2, cos, isfinite, sin
+from operator import itemgetter
 
 import numpy as np
 
@@ -11,6 +12,7 @@ DISTANCES = CELL_SLOTS_M
 LABELS = ('now', '0.5s', '1s', '1.5s', '3s', '15m', '40m', '80m')
 MAX_AGE = 180.
 MAX_GAP = .65
+MARGIN = 1.e-6   # small margin: (i + 3) / 20 rounding must not push an exact step one frame further back
 
 
 def relative(old, now, age):
@@ -18,6 +20,28 @@ def relative(old, now, age):
   dx, dy, angle = old[0]-now[0], old[1]-now[1], old[2]-now[2]
   c, s = cos(now[2]), sin(now[2])
   return dx*c+dy*s, dy*c-dx*s, atan2(sin(angle), cos(angle)), age
+
+
+class Places:
+  """Finds the newest entry at or behind a place on the driven path. The car also drives backwards (a negative speed takes the metres
+  back), so the stations do not only rise. An entry with a newer one at the same place or further back can never be the answer
+  and is dropped: what stays rises in both numbers and is searched by halving."""
+  def __init__(self):
+    self.items = []   # (station, entry number)
+
+  def add(self, station, number):
+    while self.items and self.items[-1][0] >= station:
+      self.items.pop()
+    self.items.append((station, number))
+
+  def newest(self, station):
+    """the entry number, or -1"""
+    k = bisect_right(self.items, station, key=itemgetter(0)) - 1
+    return self.items[k][1] if k >= 0 else -1
+
+  def prune(self, oldest):
+    """forget the entries with a number below oldest"""
+    del self.items[:bisect_right(self.items, oldest - 1, key=itemgetter(1))]
 
 
 class PoseBank:
@@ -39,6 +63,7 @@ class PoseBank:
   def reset(self):
     self.times = []
     self.stations = []
+    self.places, self.pruned = Places(), 0   # entry number = position in the lists + the number of entries pruned
     self.decisions = []
     self.poses = []
     self.rows = []
@@ -46,8 +71,9 @@ class PoseBank:
     self.speed = self.yaw_rate = 0.
 
   def step(self, index, t, speed, yaw_rate, pose=None, station=None, decision_t=None):
-    """Use an absolute [x,y,yaw] if supplied, otherwise integrate right-positive yaw rate."""
-    if not (index >= 0 and all(map(isfinite, (t, speed, yaw_rate)))) or speed < 0:
+    """Use an absolute [x,y,yaw] if supplied, otherwise integrate right-positive yaw rate. A negative speed is reverse: the car
+    goes back along its path, so a distance slot reads the picture taken that far behind the place where the car is now."""
+    if not (index >= 0 and all(map(isfinite, (t, speed, yaw_rate)))):
       raise ValueError('Invalid source row or motion')
     if decision_t is None:
       decision_t = t
@@ -73,17 +99,18 @@ class PoseBank:
         pose = (0., 0., 0.)
     if len(pose) != 3 or not all(map(isfinite, pose)) or not isfinite(station):
       raise ValueError('Non-finite position')
-    if self.stations and station < self.stations[-1]:
-      raise ValueError('Path distance must not decrease')
     self.speed, self.yaw_rate = speed, yaw_rate
     # Prune in blocks to keep updates cheap even for recordings at 20 Hz.
     if self.times and self.times[0] < t-self.max_age-8.:
       n = bisect_right(self.times, t-self.max_age)
       for items in (self.times, self.stations, self.poses, self.rows, self.decisions):
         del items[:n]
+      self.pruned += n
+      self.places.prune(self.pruned)
     self.times.append(float(t))
     self.decisions.append(float(decision_t))
     self.stations.append(float(station))
+    self.places.add(self.stations[-1], self.pruned + len(self.stations) - 1)
     self.poses.append(tuple(pose))
     self.rows.append(int(index))
     return self.lookup()
@@ -99,11 +126,10 @@ class PoseBank:
     self.distance.fill(0.)
     used = {self.rows[-1]}
 
-    def add(slot, values, threshold, tolerance):
-      # small margin: (i + 3) / 20 rounding must not push an exact step one frame further back
-      pos = bisect_right(values, threshold + 1.e-6)-1
+    def add(slot, pos, values, threshold, tolerance):
       # The next older usable observation is legal only inside the tolerance.
-      while pos >= 0 and ((not self.reuse and self.rows[pos] in used) or (self.rows[-1] - self.rows[pos]) % self.stride):
+      while pos >= 0 and ((not self.reuse and self.rows[pos] in used) or (self.rows[-1] - self.rows[pos]) % self.stride
+                          or values[pos] > threshold + MARGIN):
         pos -= 1
       if pos < 0 or threshold-values[pos] > tolerance or t-self.times[pos] > self.max_age:
         return
@@ -115,7 +141,8 @@ class PoseBank:
       valid[slot] = True
 
     for slot, age in enumerate(TIMES, 1):
-      add(slot, self.decisions, self.decisions[-1]-age, .62)
+      threshold = self.decisions[-1]-age
+      add(slot, bisect_right(self.decisions, threshold + MARGIN)-1, self.decisions, threshold, .62)
     for slot, length in enumerate(DISTANCES, 1+len(TIMES)):
-      add(slot, self.stations, station-length, 8.)
+      add(slot, self.places.newest(station-length + MARGIN)-self.pruned, self.stations, station-length, 8.)
     return indices, valid, delta

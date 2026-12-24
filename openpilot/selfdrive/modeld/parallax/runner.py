@@ -99,7 +99,7 @@ def decode_plan(row):
 
 
 class ParallaxRunner:
-  """A single replay stream. Use measured speed, right-positive curvature and current switch states."""
+  """A single replay stream. Use measured speed (negative in reverse), right-positive curvature and current switch states."""
 
   def __init__(self, context=None, heads=None):
     self.context = Context() if context is None else context
@@ -190,12 +190,13 @@ class ParallaxRunner:
       raise
 
   def _check(self, speed, curvature, left, right, prefix):
-    if not np.isfinite([speed, curvature]).all() or speed < 0:
+    if not np.isfinite([speed, curvature]).all():
       raise ValueError('Invalid measured speed or curvature')
     if left not in (0, 1) or right not in (0, 1) or not isinstance(prefix, (bool, np.bool_)):
       raise ValueError('Invalid blinker or history prefix')
 
   def _forecast(self, inputs, speed, audio):
+    speed = max(0., speed)
     # extra inputs go only to a head that reads them; V4 and heads without audio / side weights run as before
     kw = {}
     if audio is not None and getattr(self.heads, 'has_audio', False):

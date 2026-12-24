@@ -115,7 +115,7 @@ class N0Offline:
       self.pair.planes(self.crops.planes(buffers, self.matrices), frame_id)
     self.features = self.encode(buffers, frame_id) if encode else (int(frame_id), np.zeros((32, 256), np.float32),
                                                                       np.zeros((128, 256), np.float32))
-    speed = max(0., float(v_ego))
+    speed = float(v_ego)   # negative in reverse, as modeld gives it
     begun, forecast = False, None
     if math.isfinite(speed) and math.isfinite(curvature):
       try:

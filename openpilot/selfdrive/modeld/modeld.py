@@ -333,7 +333,7 @@ def parallax_log_failure():
 def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid, audio=None):
   """For a head that reads no output of this frame's Big run (V4): its forecast during the Big wait. Returns
   (begun, forecast); parallax_step then adds the Big row (finish) or marks the frame missing."""
-  speed = max(0., car_state.vEgo)
+  speed = car_state.vEgo   # negative in reverse: the distance history counts it back
   if not (valid and math.isfinite(speed) and math.isfinite(curvature)):
     return False, None
   try:
@@ -351,8 +351,7 @@ def parallax_step(runner, model_v2, row, car_state, curvature, valid, audio=None
   # every frame tells which head runs, so a log never depends on when the ParallaxModelName param was written
   model_v2.parallaxHead = runner.heads.name
   result = None
-  # Tesla reports small negative speeds when stopped or rolling back
-  speed = max(0., car_state.vEgo)
+  speed = car_state.vEgo   # negative in reverse: the distance history counts it back
   if early is not None:
     begun, forecast = early
     if begun:
