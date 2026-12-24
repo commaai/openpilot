@@ -1,8 +1,8 @@
 {
-  "name": "V4.2.16",
-  "id": "8f575b5c80ad",
+  "name": "V4.2.17",
+  "id": "85c7b917daa9",
   "date": "2026-12-24",
-  "summary": "V4.2.15 plus fleet moments with something in the way, and raw side pictures",
+  "summary": "V4.2.16 plus fleet moments in parking lots, and a path that holds the car's real speeds",
   "sections": [
     {
       "title": "watch for",
