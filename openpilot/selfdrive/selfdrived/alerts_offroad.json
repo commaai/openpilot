@@ -6,7 +6,7 @@
   "Offroad_ConnectivityNeededPrompt": {
     "text": "Update check needed. Connect to the internet to check for updates. If you don't connect, openpilot won't engage in %1.",
     "severity": 0,
-    "_comment": "Set extra field to number of days"
+    "extras": ["1 hour", "2 hours", "3 hours", "4 hours"]
   },
   "Offroad_ConnectivityNeeded": {
     "text": "Connect to the internet. openpilot won't automatically start until it connects to the internet to check for updates.",
@@ -34,7 +34,13 @@
   },
   "Offroad_ChestnutPcieUnavailable": {
     "text": "%1",
-    "severity": 0
+    "severity": 0,
+    "extras": [
+      "Chestnut power restored. Restart the car to retry.",
+      "Chestnut power disconnected. Check the 12V connection, then restart the car.",
+      "Chestnut power lost. Check the 12V connection, then restart the car.",
+      "Chestnut GPU unavailable. Check the GPU is securely seated, then restart the car."
+    ]
   },
   "Offroad_ChestnutUpdateFailed": {
     "text": "Chestnut update failed. Check the USB cable.",
@@ -67,7 +73,7 @@
   "Offroad_ExcessiveActuation": {
     "text": "Excessive %1 actuation. This was detected on your last drive. Please contact comma.ai/support and share your device's Dongle ID for troubleshooting.",
     "severity": 1,
-    "_comment": "Set extra field to lateral or longitudinal."
+    "extras": ["lateral", "longitudinal"]
   },
   "Offroad_Pairing": {
     "text": "Finish setup. Pair your device with comma connect to view recent drives and bookmarked routes.",
