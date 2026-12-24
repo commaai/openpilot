@@ -249,7 +249,7 @@ class ParallaxRunner:
 
   def prepare_side(self, frame_id, strips, encode=True):
     """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),
-    so the encoder runs while the GPU runs Big (for weights with a side net: in that net's process). Each source frame is encoded once; its tokens stay for as long
+    so the encoder runs while the GPU runs Big (weights with a side net: in its process). Each source frame is encoded once; its tokens stay for as long
     as it can be a history slot. With encode off or after an error, that frame has no tokens (its slot reads black strips).
     Heads without a side view ignore this."""
     if getattr(self.heads, 'side', None) is None:
