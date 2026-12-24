@@ -1,8 +1,8 @@
 {
-  "name": "V4.2.14",
-  "id": "9d7d0728e778",
-  "date": "2026-12-23",
-  "summary": "Reads the map also in parking lots and without a destination",
+  "name": "V4.2.15",
+  "id": "58759fbda6fc",
+  "date": "2026-12-24",
+  "summary": "Your newest drives and takeovers added, new network for the side view",
   "sections": [
     {
       "title": "watch for",
