@@ -57,6 +57,9 @@ class MockWebsocket:
   def send(self, data, opcode):
     self.send_queue.put_nowait((data, opcode))
 
+  def settimeout(self, timeout):
+    self.sock.settimeout(timeout)
+
   def close(self):
     self.sock.close()
 

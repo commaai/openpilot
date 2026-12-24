@@ -789,7 +789,9 @@ def startLocalProxy(remote_ws_uri: str, local_port: int) -> dict[str, int]:
     ws = create_connection(remote_ws_uri,
                            cookie="jwt=" + identity_token,
                            redirect_limit=0,
-                           enable_multithread=True)
+                           enable_multithread=True,
+                           timeout=30)
+    ws.settimeout(None)  # only bound the handshake, the proxy threads block on the open connection
 
     # Set TOS to keep connection responsive while under load.
     assert ws.sock is not None
