@@ -5,6 +5,9 @@ A request turns on when its probability stays high, and clears when the driver d
 stays low, or after a timeout. After a request clears, it can come back only once its probability has been low again.
 The driver's blinker already tells where he goes: no blinker request starts while a blinker is on or was on in the
 last RECENT_BLINKER_TIME, and a blinker request clears when either blinker comes on.
+The model does not know the gear: its reverse probabilities stay high for some seconds after the driver leaves reverse. So a
+reverse request does not use the probability for now, and none starts in the RECENT_REVERSE_TIME after reverse, or before the
+probability has been low once since.
 To add a request: a probability list in ModelRequests, an event with its alert, and a row in REQUESTS."""
 import math
 from collections.abc import Callable
@@ -22,9 +25,10 @@ OFF_TIME = 1.0  # s, a request clears after its probability stays below half its
 MAX_TIME = 8.0  # s, a request clears after this even if the probability stays high
 BLINKER_HORIZON = 4.0  # s, the blinker requests look this far ahead
 BLINKER_ON_PROB = 0.10  # low, the model is rarely sure of a blinker. A higher value gives fewer requests
-REVERSE_HORIZON = 2.0  # s
-REVERSE_ON_PROB = 0.75
+REVERSE_HORIZON = 4.0  # s
+REVERSE_ON_PROB = 0.5
 RECENT_BLINKER_TIME = 10.0  # s, no blinker request starts this soon after either blinker was on
+RECENT_REVERSE_TIME = 5.0  # s, no reverse request starts this soon after the car was in reverse
 
 
 @dataclass(frozen=True)
@@ -35,26 +39,31 @@ class Request:
   blinker: bool  # a blinker request: quiet while a blinker is on or was on recently
   horizon: float  # s, the request uses the highest probability at the horizons up to this far ahead
   on_prob: float
+  now: bool = True  # also use the probability at horizon 0
 
 
 def any_blinker(CS: car.CarState) -> bool:
   return CS.leftBlinker or CS.rightBlinker
 
 
+def in_reverse(CS: car.CarState) -> bool:
+  return CS.gearShifter == GearShifter.reverse
+
+
 REQUESTS = (
   Request('leftBlinkerProbs', EventName.modelRequestLeftBlinker, any_blinker, True, BLINKER_HORIZON, BLINKER_ON_PROB),
   Request('rightBlinkerProbs', EventName.modelRequestRightBlinker, any_blinker, True, BLINKER_HORIZON, BLINKER_ON_PROB),
-  Request('reverseProbs', EventName.modelRequestReverse, lambda CS: CS.gearShifter == GearShifter.reverse, False, REVERSE_HORIZON, REVERSE_ON_PROB),
+  Request('reverseProbs', EventName.modelRequestReverse, in_reverse, False, REVERSE_HORIZON, REVERSE_ON_PROB, now=False),
 )
 
 
-def request_score(t, probs, max_horizon: float) -> float:
-  """Highest probability at the horizons up to max_horizon. 0 when the lists are empty or do not match."""
+def request_score(t, probs, max_horizon: float, now: bool = True) -> float:
+  """Highest probability at the horizons up to max_horizon, horizon 0 only with now. 0 when the lists are empty or do not match."""
   if len(t) == 0 or len(t) != len(probs):
     return 0.
   score = 0.
   for horizon, prob in zip(t, probs, strict=True):
-    if horizon <= max_horizon and math.isfinite(prob):
+    if horizon <= max_horizon and (now or horizon > 0.) and math.isfinite(prob):
       score = max(score, prob)
   return score
 
@@ -67,6 +76,13 @@ class RequestState:
     self.high_time = 0.
     self.low_time = 0.
     self.active_time = 0.
+
+  def restart(self):
+    """Forget the past: a request can start only after its probability has been low, then high."""
+    self.active = False
+    self.armed = False
+    self.high_time = 0.
+    self.low_time = 0.
 
   def update(self, score: float, done: bool, can_start: bool = True) -> bool:
     self.high_time = self.high_time + DT_CTRL if score > self.on_prob else 0.
@@ -92,18 +108,24 @@ class ModelRequests:
     self.states = [RequestState(request.on_prob) for request in REQUESTS]
     self.scores = [0.] * len(REQUESTS)
     self.blinker_off_time = float('inf')  # s since either blinker was last on
+    self.reverse_off_time = float('inf')  # s since the car was last in reverse
 
   def update(self, requests: log.ModelDataV2.ModelRequests, updated: bool, CS: car.CarState, enabled: bool = True) -> list[int]:
     """enabled: the driver's setting for the blinker requests (param ParallaxModelRequests). Off still follows them, it only
     shows nothing. The reverse request always shows."""
     if updated:
       t = list(requests.t)
-      self.scores = [request_score(t, list(getattr(requests, request.field)), request.horizon) for request in REQUESTS]
+      self.scores = [request_score(t, list(getattr(requests, request.field)), request.horizon, request.now)
+                     for request in REQUESTS]
     self.blinker_off_time = 0. if any_blinker(CS) else self.blinker_off_time + DT_CTRL
     blinker_quiet = self.blinker_off_time < RECENT_BLINKER_TIME
+    self.reverse_off_time = 0. if in_reverse(CS) else self.reverse_off_time + DT_CTRL
+    reverse_quiet = self.reverse_off_time < RECENT_REVERSE_TIME
 
     events = []
     for request, state, score in zip(REQUESTS, self.states, self.scores, strict=True):
-      if state.update(score, request.done(CS), not (request.blinker and blinker_quiet)) and (enabled or not request.blinker):
+      if not request.blinker and in_reverse(CS):
+        state.restart()
+      if state.update(score, request.done(CS), not (blinker_quiet if request.blinker else reverse_quiet)) and (enabled or not request.blinker):
         events.append(request.event)
     return events

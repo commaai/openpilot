@@ -3,7 +3,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET
 from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, MAX_TIME, OFF_TIME, ON_TIME, RECENT_BLINKER_TIME,
-                                                           REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
+                                                           RECENT_REVERSE_TIME, REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
 
 EventName = log.OnroadEvent.EventName
 GearShifter = car.CarState.GearShifter
@@ -143,6 +143,42 @@ def test_reverse():
   assert first_cycle(run(mr, msg, 1.), EventName.modelRequestReverse) is not None
   CS = car.CarState.new_message(gearShifter=GearShifter.reverse)
   assert all(EventName.modelRequestReverse not in e for e in run(mr, msg, 1., CS))
+
+
+def reverse_msg(prob, now=None):
+  msg = log.ModelDataV2.new_message().modelRequests
+  msg.t = HORIZONS
+  msg.reverseProbs = [prob if now is None else now] + [prob] * (len(HORIZONS) - 1)
+  return msg
+
+
+def test_leaving_reverse():
+  # the driver shifts out of reverse while the model still says reverse: no alert, however long the probability stays high
+  REVERSE = EventName.modelRequestReverse
+  for gear in (GearShifter.drive, GearShifter.park, GearShifter.neutral):
+    mr = ModelRequests()
+    out = car.CarState.new_message(gearShifter=gear)
+    # the shift into reverse came without a request: the model is sure only while the car is in reverse
+    assert first_cycle(run(mr, reverse_msg(0.), 2., out), REVERSE) is None
+    run(mr, reverse_msg(0.99), 5., car.CarState.new_message(gearShifter=GearShifter.reverse))
+    assert first_cycle(run(mr, reverse_msg(0.99), RECENT_REVERSE_TIME + 10., out), REVERSE) is None
+    # low once, then high again: a new request, as in a three-point turn
+    run(mr, reverse_msg(0.), OFF_TIME + 0.1, out)
+    assert first_cycle(run(mr, reverse_msg(0.9), 1., out), REVERSE) is not None
+
+
+def test_recent_reverse():
+  # low right after reverse and high again: still nothing in the RECENT_REVERSE_TIME after reverse
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 1., car.CarState.new_message(gearShifter=GearShifter.reverse))
+  run(mr, reverse_msg(0.), OFF_TIME + 0.1)
+  start = first_cycle(run(mr, reverse_msg(0.9), RECENT_REVERSE_TIME), EventName.modelRequestReverse)
+  assert start is not None and abs(start * DT_CTRL + OFF_TIME + 0.1 - RECENT_REVERSE_TIME) < 2 * DT_CTRL
+
+
+def test_reverse_now_ignored():
+  # the probability of being in reverse now is no forecast
+  assert first_cycle(run(ModelRequests(), reverse_msg(0., now=0.99), 3.), EventName.modelRequestReverse) is None
 
 
 def test_blinker_threshold():
