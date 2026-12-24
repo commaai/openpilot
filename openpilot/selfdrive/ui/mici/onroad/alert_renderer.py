@@ -86,6 +86,7 @@ class AlertRenderer(Widget):
     self._alert_text2_label = UnifiedLabel(text="", font_size=ALERT_FONT_SMALL, font_weight=FontWeight.ROMAN, line_height=0.86,
                                            letter_spacing=0.025)
 
+    self._background_rect: rl.Rectangle | None = None
     self._prev_alert: Alert | None = None
     self._text_gen_time = 0
     self._alert_text2_gen = ''
@@ -126,6 +127,10 @@ class AlertRenderer(Widget):
     }
     if is_png(REQUEST_REVERSE):
       self._txt_blinker_alerts['modelRequestReverse'] = gui_app.texture(REQUEST_REVERSE, 104, 96)
+
+  def set_background_rect(self, rect: rl.Rectangle | None):
+    """Set a background that is larger than the area of the text and icon."""
+    self._background_rect = rect
 
   def will_render(self) -> tuple[Alert | None, bool]:
     alert = self._alert_source()
@@ -252,13 +257,15 @@ class AlertRenderer(Widget):
                        rl.Color(255, 255, 255, int(icon_alpha * self._alpha_filter.x)))
 
   def _draw_background(self, alert: Alert) -> None:
+    rect = self._background_rect or self._rect
+
     # draw top gradient for alert text at top
     color = ALERT_COLORS.get(alert.status, ALERT_COLORS[AlertStatus.normal])
     color = rl.Color(color.r, color.g, color.b, int(255 * 0.90 * self._alpha_filter.x))
     translucent_color = rl.Color(color.r, color.g, color.b, int(0 * self._alpha_filter.x))
 
-    small_alert_height = round(self._rect.height * 0.583) # 140px at mici height
-    medium_alert_height = round(self._rect.height * 0.833) # 200px at mici height
+    small_alert_height = round(rect.height * 0.583) # 140px at mici height
+    medium_alert_height = round(rect.height * 0.833) # 200px at mici height
 
     # alert_type format is "EventName/eventType" (e.g., "preLaneChangeLeft/warning")
     event_name = alert.alert_type.split('/')[0] if alert.alert_type else ''
@@ -272,11 +279,11 @@ class AlertRenderer(Widget):
     elif event_name == 'laneChangeBlocked':
       bg_height = medium_alert_height
     else:
-      bg_height = int(self._rect.height)
+      bg_height = int(rect.height)
 
     solid_height = round(bg_height * 0.2)
-    rl.draw_rectangle(int(self._rect.x), int(self._rect.y), int(self._rect.width), solid_height, color)
-    rl.draw_rectangle_gradient_v(int(self._rect.x), int(self._rect.y + solid_height), int(self._rect.width),
+    rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), solid_height, color)
+    rl.draw_rectangle_gradient_v(int(rect.x), int(rect.y + solid_height), int(rect.width),
                                  int(bg_height - solid_height),
                                  color, translucent_color)
 

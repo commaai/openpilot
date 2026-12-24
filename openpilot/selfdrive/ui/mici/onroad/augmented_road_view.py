@@ -248,7 +248,7 @@ class AugmentedRoadView(CameraView):
     self._update_calibration()
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
-    show_navigation = ui_state.navigation_enabled and (ui_state.nav_destination_set or ui_state.nav_roads_only) and alert_to_render is None
+    show_navigation = ui_state.navigation_enabled and (ui_state.nav_destination_set or ui_state.nav_roads_only)
     self._navigation_shown = show_navigation
 
     # Create inner content area with border padding. Without navigation, the black side panel is on the left
@@ -284,11 +284,14 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.set_torque_bar_hidden(alert_to_render is not None and alert_to_render.status == log.SelfdriveState.AlertStatus.critical)
     showing = alert_to_render is not None and not not_animating_out
     event = alert_to_render.alert_type.split('/')[0] if showing else ''
-    warning = showing and event not in UNCOLORED_ALERTS and (alert_to_render.status != log.SelfdriveState.AlertStatus.normal or
-                                                             alert_to_render.visual_alert == VisualAlert.steerRequired)
+    # with navigation the icons are on the alert's own color, where orange can't be seen: they stay white or green
+    warning = showing and not show_navigation and event not in UNCOLORED_ALERTS and \
+              (alert_to_render.status != log.SelfdriveState.AlertStatus.normal or alert_to_render.visual_alert == VisualAlert.steerRequired)
     self._hud_renderer.set_wheel_critical_icon(warning and event not in DM_ALERTS)
     self._driver_state_renderer.set_warning(warning and event in DM_ALERTS and (ui_state.status != UIStatus.DISENGAGED or ui_state.always_on_dm))
-    self._alert_renderer.render(self._content_rect)
+    if not show_navigation:
+      self._alert_renderer.set_background_rect(None)
+      self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
@@ -300,12 +303,15 @@ class AugmentedRoadView(CameraView):
     # End clipping region
     rl.end_scissor_mode()
 
-    self._render_left_panel(show_navigation)
-
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
+      # alerts go over the camera and the map, with the text in the same place as without the map
+      self._alert_renderer.set_background_rect(self.rect)
+      self._alert_renderer.render(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
+
+    self._render_left_panel(show_navigation)
 
     self._bookmark_icon.render(self.rect)
 
@@ -331,7 +337,7 @@ class AugmentedRoadView(CameraView):
     # Grey out DMoji when disengaged unless AlwaysOnDM is enabled. In the side panel nothing overlaps it, otherwise it hides under the set speed
     self._driver_state_renderer.set_should_draw(not show_navigation or not self._hud_renderer.drawing_top_icons())
     self._driver_state_renderer.set_dimmed(1.0 if not ui_state.started else 0.0 if ui_state.always_on_dm else self._status.weight(UIStatus.DISENGAGED))
-    self._driver_state_renderer.set_show_under_alerts(not show_navigation)
+    self._driver_state_renderer.set_show_under_alerts(True)
     # the 52px cone is centered 36px from the top left
     dm_size = self._driver_state_renderer.rect.width
     self._driver_state_renderer.set_position(left_rect.x + (left_rect.width - dm_size) / 2, left_rect.y + 36 - dm_size / 2)
