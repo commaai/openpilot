@@ -1,10 +1,13 @@
 """The V4 head's forecast during the Big wait (Context.begin / finish) against the whole step after Big, and skipped frames:
 a skipped frame is never read as a new source frame, and every other input stays as if the frame had held the last one."""
 import numpy as np
+import pytest
 
 from ..context.runtime import SOURCE_LAG
 from ..context.v4 import V4Context
 from ..heads.v4 import HIDDEN_COLUMNS, V4Head
+from ..runner import ParallaxRunner
+from ..vision.taps import WIDTH
 
 N = 1000
 SKIPS = (200, 333, 334, 700)   # frames modeld missed: both contexts bridge them
@@ -47,6 +50,42 @@ def test_begin_finish_equals_step():
       compared += 1
     b.finish(f['lanes'], f['path'], f['visual'], f['early'], f['off_summary'])
   assert compared > N - 40 - len(SKIPS)
+
+
+def test_finish_later_equals_finish():
+  """modeld keeps the Big row for the next frame's begin(): every forecast is the same bit for bit, also over skipped frames, frames without
+  a Big row and a restart; a row kept before a restart is dropped, a bad one restarts the context."""
+  rng = np.random.default_rng(5)
+  now, later = (ParallaxRunner(V4Context(max_bridge=2), V4Head()) for _ in range(2))
+  compared = 0
+  for i, f in enumerate(frames(5, 700)):
+    if i in SKIPS:
+      continue
+    if i == 400:
+      now.reset()
+      later.reset()
+      assert later.kept_row is None
+    begin = f['frame_id'], f['timestamp_ns'], f['speed'], f['curvature'], f['left'], f['right']
+    want, got = now.begin(*begin), later.begin(*begin)
+    assert (want is None) == (got is None)
+    if want is not None:
+      for x, y in ((want.as_action(), got.as_action()), (want.ui_plan(), got.ui_plan()), (want.blinker, got.blinker)):
+        np.testing.assert_array_equal(np.array([x.desiredAcceleration, x.desiredCurvature]) if hasattr(x, 'desiredCurvature') else x,
+                                      np.array([y.desiredAcceleration, y.desiredCurvature]) if hasattr(y, 'desiredCurvature') else y)
+      compared += 1
+    if i % 90 == 7 and i > 8:
+      now.finish_missing()
+      later.finish_missing()
+    else:
+      row = rng.normal(size=WIDTH).astype(np.float32)
+      now.finish(row)
+      later.finish_later(row)
+  assert compared > 500
+  row[-1] = np.nan
+  later.finish_later(row)
+  with pytest.raises(ValueError):
+    later.begin(f['frame_id'] + 1, f['timestamp_ns'] + 50_000_000, f['speed'], f['curvature'], 0, 0)
+  assert later.kept_row is None and later.context.last_frame_id is None
 
 
 def test_skipped_frame_is_not_a_source():
