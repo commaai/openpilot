@@ -100,6 +100,40 @@ class TestPowerMonitoring(OpenpilotTestCase):
     estimated_capacity = 0 - ((1/3600) * POWER_DRAW * 1e6)
     assert abs(pm.get_car_battery_capacity() - estimated_capacity) < 10
 
+  def test_car_battery_capacity_only_written_on_change(self, mocker):
+    full = int(CAR_BATTERY_CAPACITY_uWh)
+    floor = int(CAR_BATTERY_CAPACITY_uWh / 10)
+    pm_patch(mocker, "HARDWARE.get_current_power_draw", 0)
+    for initial, ignition, expected in (
+      (None, False, [mocker.call("CarBatteryCapacity", floor)]),
+      (0, False, [mocker.call("CarBatteryCapacity", floor)]),
+      (floor - 1, False, [mocker.call("CarBatteryCapacity", floor)]),
+      (floor, False, []),
+      (full, False, []),
+      (full, True, []),
+      (full + 100, True, [mocker.call("CarBatteryCapacity", full)]),
+    ):
+      set_mock_time(0.)
+      if initial is None:
+        self.params.remove("CarBatteryCapacity")
+      else:
+        self.params.put("CarBatteryCapacity", initial, block=True)
+      pm = PowerMonitoring()
+      put = mocker.patch.object(pm.params, "put")
+      for _ in range(100):
+        pm.calculate(GOOD_VOLTAGE, ignition)
+      assert put.call_args_list == expected
+
+    pm_patch(mocker, "HARDWARE.get_current_power_draw", 4)
+    set_mock_time(0.)
+    self.params.put("CarBatteryCapacity", full, block=True)
+    pm = PowerMonitoring()
+    put = mocker.patch.object(pm.params, "put")
+    for _ in range(30):
+      pm.calculate(GOOD_VOLTAGE, False)
+    written = [call.args[1] for call in put.call_args_list]
+    assert len(written) == 3 and written[0] > written[1] > written[2]
+
   # Test to check policy of stopping charging after MAX_TIME_OFFROAD_S
   def test_max_time_offroad(self, mocker):
     MOCKED_MAX_OFFROAD_TIME = 3600

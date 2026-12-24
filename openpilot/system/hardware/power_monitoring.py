@@ -28,7 +28,9 @@ class PowerMonitoring:
     self.car_voltage_instant_mV = 12e3          # Last value of peripheralState voltage
     self.integration_lock = threading.Lock()
 
-    car_battery_capacity_uWh = self.params.get("CarBatteryCapacity") or 0
+    saved_capacity = self.params.get("CarBatteryCapacity")
+    self.last_saved_capacity: int | None = saved_capacity
+    car_battery_capacity_uWh = saved_capacity or 0
 
     # Reset capacity if it's low
     self.car_battery_capacity_uWh = max((CAR_BATTERY_CAPACITY_uWh / 10), car_battery_capacity_uWh)
@@ -54,7 +56,10 @@ class PowerMonitoring:
       self.car_battery_capacity_uWh = max(self.car_battery_capacity_uWh, 0)
       self.car_battery_capacity_uWh = min(self.car_battery_capacity_uWh, CAR_BATTERY_CAPACITY_uWh)
       if now - self.last_save_time >= 10:
-        self.params.put("CarBatteryCapacity", int(self.car_battery_capacity_uWh))
+        capacity = int(self.car_battery_capacity_uWh)
+        if capacity != self.last_saved_capacity:
+          self.params.put("CarBatteryCapacity", capacity)
+          self.last_saved_capacity = capacity
         self.last_save_time = now
 
       # First measurement, set integration time
