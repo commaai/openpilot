@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import struct
 import time
 
@@ -85,7 +86,7 @@ def put_last_position(age: float):
   msg.gpsLocationExternal.latitude = 12.5
   msg.gpsLocationExternal.longitude = -34.25
   msg.gpsLocationExternal.altitude = 10.
-  msg.gpsLocationExternal.unixTimestampMillis = int((time.time() - age) * 1000)
+  msg.gpsLocationExternal.unixTimestampMillis = int((datetime.now(UTC).timestamp() - age) * 1000)
   Params().put("LastGPSPosition", msg.to_bytes(), block=True)
 
 
