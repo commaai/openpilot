@@ -55,6 +55,7 @@ class SwaglogRotatingFileHandler(BaseRotatingHandler):
 
   def doRollover(self):
     if self.stream:
+      os.fsync(self.stream.fileno())
       self.stream.close()
     self.stream = self._open()
 

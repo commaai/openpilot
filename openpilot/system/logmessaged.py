@@ -1,18 +1,37 @@
 #!/usr/bin/env python3
+import logging
 import os
 import socket
+import threading
+import time
 from typing import NoReturn
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.logging_extra import SwagLogFileFormatter
 from openpilot.common.hardware.hw import Paths
-from openpilot.common.swaglog import SWAGLOG_MAX_SIZE, cloudlog, get_file_handler
+from openpilot.common.swaglog import SWAGLOG_MAX_SIZE, SwaglogRotatingFileHandler, cloudlog, get_file_handler
+
+SYNC_INTERVAL = 0.2  # seconds, so that many warnings in a row don't keep the disk busy
+
+
+def sync_thread(log_handler: SwaglogRotatingFileHandler, sync: threading.Event) -> NoReturn:
+  """Puts the log on the disk when it's asked to: the kernel does it seconds later, and a power loss takes those"""
+  while True:
+    sync.wait()
+    sync.clear()
+    try:
+      os.fsync(log_handler.stream.fileno())
+    except (AttributeError, OSError, ValueError):  # closed by a rollover, which syncs it, or at the end
+      pass
+    time.sleep(SYNC_INTERVAL)
 
 
 def main() -> NoReturn:
   log_handler = get_file_handler()
   log_handler.setFormatter(SwagLogFileFormatter(None))
   log_level = 20  # logging.INFO
+  sync = threading.Event()
+  threading.Thread(target=sync_thread, args=(log_handler, sync), daemon=True).start()
 
   path = Paths.swaglog_ipc()
   if os.path.exists(path):
@@ -41,6 +60,8 @@ def main() -> NoReturn:
       record = buf[1:n].decode("utf-8")
       if level >= log_level:
         log_handler.emit(record)
+      if level >= logging.WARNING:
+        sync.set()
 
       if len(record) > 2*1024*1024:
         print("WARNING: log too big to publish", len(record))

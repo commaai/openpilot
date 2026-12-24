@@ -4,6 +4,7 @@ import time
 import uuid
 
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.system import logmessaged
 import openpilot.cereal.messaging as messaging
 from openpilot.system.manager.process_config import managed_processes
 from openpilot.common.hardware.hw import Paths
@@ -14,6 +15,9 @@ TIMEOUT = 10.
 
 class TestLogmessaged(OpenpilotTestCase):
   def setup_method(self):
+    self._start()
+
+  def _start(self):
     managed_processes['logmessaged'].start()
     while not os.path.exists(Paths.swaglog_ipc()):
       time.sleep(0.01)
@@ -63,6 +67,36 @@ class TestLogmessaged(OpenpilotTestCase):
     m = self._drain()
     assert len(m) == len(msgs)
     assert len(self._get_log_files()) >= 1
+
+  def test_warning_is_synced(self, monkeypatch):
+    # what is in the file at each sync is safe from a power loss
+    managed_processes['logmessaged'].stop(block=True)
+    os.unlink(Paths.swaglog_ipc())
+    synced = os.path.join(Paths.swaglog_root(), "synced")
+
+    def fsync(fd):
+      with open(f"/proc/self/fd/{fd}") as log, open(synced, "a") as f:
+        f.write(log.read())
+
+    monkeypatch.setattr(logmessaged.os, "fsync", fsync)
+    self._start()
+    time.sleep(2 * logmessaged.SYNC_INTERVAL)
+    assert not os.path.exists(synced)
+
+    cloudlog.info("only info")
+    self._drain()
+    time.sleep(2 * logmessaged.SYNC_INTERVAL)
+    assert not os.path.exists(synced)
+
+    # the second one comes in the pause after the first sync
+    for msg in ("first warning", "second warning"):
+      cloudlog.warning(msg)
+      time.sleep(logmessaged.SYNC_INTERVAL / 4)
+    time.sleep(2 * logmessaged.SYNC_INTERVAL)
+    with open(synced) as f:
+      text = f.read()
+    for msg in ("only info", "first warning", "second warning"):
+      assert msg in text
 
   def test_big_log(self):
     n = 10
