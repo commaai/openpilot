@@ -293,6 +293,9 @@ class WifiManagerUI(Widget):
   def hide_event(self):
     super().hide_event()
     self._wifi_manager.set_active(False)
+    # _render would open the dialog again the next time this is shown
+    if self.state in (UIState.NEEDS_AUTH, UIState.SHOW_FORGET_CONFIRM):
+      self.state = UIState.IDLE
 
   def _load_icons(self):
     for icon in STRENGTH_ICONS + ["icons/checkmark.png", "icons/circled_slash.png", "icons/lock_closed.png"]:
