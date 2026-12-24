@@ -119,6 +119,9 @@ class URLFile:
     return self._length
 
   def read(self, ll: int | None = None) -> bytes:
+    if ll == 0:
+      return b""
+
     if self._force_download:
       return self.read_aux(ll=ll)
 
