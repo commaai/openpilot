@@ -13,6 +13,12 @@ def test_package_settings_of_the_shipped_weights():
     assert s['past_stride'] >= 1
 
 
+def test_path_speed():
+  weights = {k: v for k, v in v4.weights().items() if k != 'plan_own_speed'}
+  assert 'path_speed' not in package_settings(weights)
+  assert package_settings(weights | {'plan_own_speed': np.ones(1, np.float32)})['path_speed'] == 'own'
+
+
 def test_motion_inputs():
   mask = np.zeros((1, 4, 40), np.float32)
   assert motion_inputs({}) == 'all'
