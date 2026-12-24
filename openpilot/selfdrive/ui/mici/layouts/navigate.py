@@ -61,6 +61,7 @@ class SearchDialog(BigInputDialog):
     super()._update_state()
     if self._keyboard.text().strip() != self._search.query:
       self._search.set_text(self._keyboard.text(), car_position())
+    self._search.locate(car_position())
 
   def _preview_text(self) -> str:
     if len(self._search.query) < MIN_QUERY_LENGTH:
@@ -101,6 +102,7 @@ class ResultsPage(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+    self._search.locate(car_position())
     if self._search.result is not self._shown:
       self._show_result()
     result = self._search.result

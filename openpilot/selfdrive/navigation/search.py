@@ -117,6 +117,11 @@ class PlaceSearch:
   def retry(self, position: Position | None):
     self._start(self.query, position)
 
+  def locate(self, position: Position | None):
+    """The first GPS fix after a search without one: search again, near the car."""
+    if position is not None and self._request[1] is None and len(self.query) >= MIN_QUERY_LENGTH:
+      self.retry(position)
+
   def _start(self, query: str, position: Position | None):
     self.result = SearchResult()  # the car moved since an older answer to the same text
     self._request = query, position
@@ -143,7 +148,10 @@ class PlaceSearch:
       last = self._params.get("NavLastPosition")
       position = (last['longitude'], last['latitude']) if last is not None else None
     try:
-      result = SearchResult(query, self._search(query, position, self._params))
+      places = self._search(query, position, self._params)
+      if position is None:  # the service guesses a place, its distances are not from the car
+        places = [place | {'distance': None} for place in places]
+      result = SearchResult(query, places)
     except SearchError as e:
       result = SearchResult(query, error=str(e))
     if request is self._request:

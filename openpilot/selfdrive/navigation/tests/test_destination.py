@@ -136,6 +136,23 @@ class TestPlaceSearch(unittest.TestCase):
       self.wait(lambda: not places.searching)
     self.assertEqual(places.result.places[0]['name'], 'second')
 
+  def test_first_fix(self):
+    """Without a position the service guesses one: no distances then, and a new search at the first fix."""
+    lookup = MagicMock(side_effect=lambda *_: [place('a', 1.) | {'distance': 640.}])
+    places = PlaceSearch(params_with({}), lookup)
+    with patch.object(search, 'TYPING_PAUSE', 0.01):
+      places.set_text('pancakes', None)
+      self.wait(lambda: not places.searching)
+      self.assertIsNone(places.result.places[0]['distance'])
+      places.locate(None)
+      self.assertFalse(places.searching)
+      places.locate((3, 4))
+      self.wait(lambda: not places.searching)
+      self.assertEqual(places.result.places[0]['distance'], 640.)
+      places.locate((3, 5))
+      self.assertFalse(places.searching)
+    self.assertEqual([call.args[1] for call in lookup.call_args_list], [None, (3, 4)])
+
   def test_retry(self):
     lookup = MagicMock(side_effect=[SearchError('broken'), [place('a', 1.)]])
     places = PlaceSearch(params_with({}), lookup)

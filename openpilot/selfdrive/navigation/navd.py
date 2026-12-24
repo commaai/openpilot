@@ -10,12 +10,16 @@ from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.route import along_path, local_meters
+from openpilot.selfdrive.navigation.route import along_path, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
+WRONG_WAY_DEG = 120  # farther than this from the direction of the route = against it. A car that crosses it is not
+WRONG_WAY_SPEED = 3  # m/s
+UTURN_DISTANCE = 50  # meters from the end of a step: a car that drives back here along the next step made its U-turn
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
@@ -58,7 +62,8 @@ class RouteEngine:
     self.params = params if params is not None else Params()
 
     self.last_position = None  # (longitude, latitude)
-    self.last_bearing = None
+    self.last_speed = 0.
+    self.course = CarCourse()
 
     self.nav_destination = None
     self.wanted_destination = None  # the last one from the param, also when there is no route to it
@@ -82,7 +87,8 @@ class RouteEngine:
     if source is not None:
       gps = self.sm[source]
       first_position = self.last_position is None
-      self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      self.last_position, self.last_speed = (gps.longitude, gps.latitude), gps.speed
+      self.course.look(self.sm)
       if first_position:
         self.drop_reached_default()
       if self.sm.frame % POSITION_SAVE_PERIOD == 0:
@@ -149,8 +155,8 @@ class RouteEngine:
       'alternatives': 'false',
       'language': lang,
     }
-    if self.last_bearing is not None:
-      params['bearings'] = f"{(self.last_bearing + 360) % 360:.0f},90;"
+    if self.course.degrees is not None:  # else the car did not drive yet, and the route may begin either way
+      params['bearings'] = f"{self.course.degrees % 360:.0f},90;"
 
     coords_str = ';'.join(f'{lon},{lat}' for lon, lat in (self.last_position, destination))
     url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
@@ -264,6 +270,18 @@ class RouteEngine:
       if np.linalg.norm(local_meters(self.last_position, (default['longitude'], default['latitude']))) < ARRIVED_DISTANCE:
         self.finish_trip()
 
+  def wrong_way(self):
+    """The car drives against the current step. A step that comes back on the same road has a stretch in the direction of the car too."""
+    assert self.step_idx is not None and self.route_geometry is not None and self.last_position is not None
+    if self.course.degrees is None or self.last_speed < WRONG_WAY_SPEED:
+      return False
+    along = [goes_along(path, self.last_position, self.course.degrees, REROUTE_DISTANCE, WRONG_WAY_DEG)
+             for path in self.route_geometry[self.step_idx:self.step_idx + 2]]
+    if not along[0] and along[1] and np.linalg.norm(local_meters(self.last_position, self.route_geometry[self.step_idx][-1])) < UTURN_DISTANCE:
+      self.step_idx += 1  # a U-turn: the car never drives past the end of the step before it
+      return False
+    return not along[0]
+
   def should_recompute(self):
     if self.step_idx is None:
       return True
@@ -273,8 +291,7 @@ class RouteEngine:
     if self.step_idx == len(self.route) - 1:
       return False
 
-    # TODO: Check for going wrong way in segment
-    if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE:
+    if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE or self.wrong_way():
       self.reroute_counter += 1
     else:
       self.reroute_counter = 0
@@ -293,7 +310,7 @@ def main():
   set_default_destination(Params())
 
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState', 'deviceMotion'])
 
   rk = Ratekeeper(1.0)
   route_engine = RouteEngine(sm, pm)

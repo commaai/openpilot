@@ -9,7 +9,7 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.modeld.parallax import mapinput, navinput
-from openpilot.selfdrive.navigation import model_map
+from openpilot.selfdrive.navigation import course, model_map
 from openpilot.selfdrive.navigation.model_map import ModelMap, TileLoader, limits_at, tiles_around
 from openpilot.selfdrive.navigation.route import METERS_PER_DEGREE, RouteTracker
 from openpilot.selfdrive.navigation.tiles import ArchiveChanged
@@ -17,6 +17,11 @@ from openpilot.selfdrive.navigation.vector_tile import Road
 
 ZOOM = 15
 NORTH = 1 / METERS_PER_DEGREE  # degrees of latitude for a meter; the route is on the equator, where east is the same
+
+
+def drawing(kind):
+  """the mark of a head's weights that says how its maps were drawn in training"""
+  return {'nav.roads_only': np.array([[kind]], np.float32)[0]}
 
 
 class TestModelMap(unittest.TestCase):
@@ -29,7 +34,8 @@ class TestModelMap(unittest.TestCase):
     self.enterContext(patch.object(model_map, 'decode_roads', return_value=lines))
     self.renderer = SimpleNamespace(archive=MagicMock(), zoom=ZOOM)
     home = self.enterContext(tempfile.TemporaryDirectory())
-    self.enterContext(patch.object(model_map.Paths, 'comma_home', return_value=home))
+    self.enterContext(patch.object(course.Paths, 'comma_home', return_value=home))
+    self.enterContext(patch.object(course, 'PC', True))  # also on a device: never its own file
     self.map = ModelMap({'nav.x': 0, 'other': 0})
     self.encode = self.enterContext(patch.object(navinput, 'encode', return_value=np.ones(navinput.FEATURE, np.float32)))
     self.enterContext(patch.object(mapinput, 'encode', self.encode))
@@ -41,9 +47,10 @@ class TestModelMap(unittest.TestCase):
     self.map.set_route(route, RouteTracker(np.array(coordinates)))
     self.gps = SimpleNamespace(longitude=0., latitude=1300 * NORTH, bearingDeg=0., speed=20., horizontalAccuracy=2., hasFix=True)
     self.car = SimpleNamespace(vEgo=20., gearShifter='drive')
+    self.motion = SimpleNamespace(angularVelocityDevice=SimpleNamespace(valid=True, z=0.))
     self.sm = MagicMock(valid={'gpsLocation': False, 'gpsLocationExternal': True}, alive={'carState': True},
                         recv_time={'gpsLocationExternal': time.monotonic()}, logMonoTime={'gpsLocationExternal': 1})
-    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': self.car}.get
+    self.sm.__getitem__.side_effect = {'gpsLocationExternal': self.gps, 'carState': self.car, 'deviceMotion': self.motion}.get
     now = time.monotonic()
     for i in range(20):
       self.map.drive(now - 1 + i / 20, 20.)
@@ -102,7 +109,7 @@ class TestModelMap(unittest.TestCase):
       for i in range(20):
         self.map.drive(time.monotonic() - 1 + i / 20, self.gps.speed)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic(), self.gps.speed, 0.)
       msg = self.map.update(self.sm, self.renderer, loader)
       self.assertFalse(msg.valid or len(msg.navModelInput.feature) or len(msg.navModelInput.numbers))
       return np.frombuffer(zlib.decompress(msg.navModelInput.picture), np.uint8).reshape(3, navinput.PX, navinput.PX)
@@ -137,7 +144,7 @@ class TestModelMap(unittest.TestCase):
     def update(loader=loader, **change):
       vars(self.gps).update(change)
       self.sm.recv_time['gpsLocationExternal'] = time.monotonic()
-      self.map.turn(self.gps, False, time.monotonic())
+      self.map.course.turn(self.gps, False, time.monotonic(), self.gps.speed, 0.)
       msg = self.map.update(self.sm, self.renderer, loader)
       made = msg.navModelInput
       return msg.valid, made.roadsOnly, np.frombuffer(zlib.decompress(made.picture), np.uint8).reshape(3, navinput.PX, navinput.PX) if made.picture else None
@@ -164,7 +171,7 @@ class TestModelMap(unittest.TestCase):
     self.assertTrue(valid and roads_only and shown[1].any())  # the screen shows the route, the head does not read it
     self.assertFalse(self.encode.call_args.args[1][1:].any())
     self.assertEqual(update(longitude=0.)[:2], (True, False))
-    self.map.course = None
+    self.map.course.degrees = None
     self.assertFalse(update(longitude=60 * NORTH, speed=0.)[0])  # the car did not drive yet
 
   def test_own_place(self):
@@ -191,7 +198,7 @@ class TestModelMap(unittest.TestCase):
     valid, picture, args = update(longitude=-60 * NORTH, latitude=5 * NORTH, speed=0., bearingDeg=250.)
     self.assertFalse(valid)
     self.assertTrue(picture[1].any())
-    self.map.gear = False, -np.inf
+    self.map.course.gear = False, -np.inf
     self.car.vEgo = 2.
     valid, picture, args = update(speed=2., bearingDeg=90.)
     numbers = self.encode.call_args.args[2]
@@ -265,8 +272,8 @@ class TestModelMap(unittest.TestCase):
   def test_course(self):
     def turn(t, reverse=False, **change):
       vars(self.gps).update(change)
-      self.map.turn(self.gps, reverse, t)
-      return self.map.course
+      self.map.course.turn(self.gps, reverse, t, self.gps.speed, 0.)
+      return self.map.course.degrees
 
     self.assertIsNone(turn(10., speed=0.))
     self.assertEqual(turn(11., speed=5., bearingDeg=40.), 40.)
@@ -277,6 +284,70 @@ class TestModelMap(unittest.TestCase):
     self.map = ModelMap({})
     self.assertIsNone(turn(1., speed=0., longitude=80 * NORTH))
     self.assertEqual(turn(2., longitude=10 * NORTH), 50.)
+
+  def test_course_into_a_parking_space(self):
+    """Too slow for the GPS course, the car turns 90 deg to the right and stops. That is its course at the next start, also after a wrong first fix."""
+    source, now = {'gpsLocationExternal': 5.}, 5.
+
+    def drive(seconds, speed, yaw, **change):
+      nonlocal now
+      vars(self.gps).update(speed=speed, **change)
+      self.car.vEgo, self.motion.angularVelocityDevice.z = speed, np.radians(yaw)
+      for _ in range(round(seconds * 20)):
+        now += .05
+        source['gpsLocationExternal'] = now
+        with patch.object(time, 'monotonic', return_value=now):
+          self.map.look(self.sm)
+      return self.map.course.degrees
+
+    self.map = ModelMap(drawing(3))
+    self.sm.recv_time = source
+    self.assertEqual(drive(1, 5., 0., bearingDeg=300.), 300.)
+    self.assertAlmostEqual(drive(6, 1.2, 15.), 30., delta=1.)
+    self.assertFalse(self.map.course.parked.exists())  # one write at a stop, not one for each update
+    self.assertAlmostEqual(drive(60, 0., .3), 30., delta=1.)  # a sensor's offset does not turn a car that stands
+    self.map = ModelMap(drawing(3))
+    vars(self.gps).update(speed=2.6, bearingDeg=170., horizontalAccuracy=90.)
+    self.car.vEgo = 0.
+    self.map.look(self.sm)
+    self.assertIsNone(self.map.course.degrees)
+    self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 30., delta=1.)
+    self.assertAlmostEqual(drive(3, 1., -20., horizontalAccuracy=90.), 330., delta=1.)  # no good fix: in a garage
+    drive(1, 0., 0., horizontalAccuracy=2.)
+    self.map = ModelMap(drawing(3))
+    self.assertIsNone(drive(3, 1., -20., horizontalAccuracy=90.))
+    self.assertAlmostEqual(drive(1, 0., 0., horizontalAccuracy=2.), 270., delta=2.)  # it turned before the first good fix
+
+  def test_the_weights_choose_the_course_rule(self):
+    """A head from before the turning course (V4.2.14, drawing 2) gets exactly the course it was trained with; a head with drawing 3 the new one."""
+    held, gear, seen = None, (False, -np.inf), {2: [], 3: []}
+    random, before = np.random.default_rng(3), []
+    maps = {kind: ModelMap(drawing(kind)) for kind in seen}
+    for i in range(400):
+      now, reverse = 100. + i * .1, i % 90 > 70
+      gps = SimpleNamespace(longitude=1. + i, latitude=0., speed=float(random.choice([0., 1., 1.4, 1.6, 5.])), bearingDeg=float(random.uniform(0, 360)),
+                            horizontalAccuracy=float(random.choice([2., 30.])))
+      if reverse != gear[0]:   # the rule of V4.2.14 as it was written there
+        gear = reverse, now
+      if now - gear[1] > 1. and gps.speed > 1.5:
+        held = (gps.bearingDeg + 180. * reverse) % 360
+      before.append(held)
+      for kind, m in maps.items():
+        m.course.turn(gps, reverse, now, gps.speed, 20.)
+        seen[kind].append(m.course.degrees)
+    self.assertEqual(seen[2], before)
+    self.assertNotEqual(seen[3], before)
+
+  def test_a_head_of_a_newer_drawing(self):
+    with self.assertRaisesRegex(ValueError, 'map drawing 4'):
+      ModelMap(drawing(4))
+
+  def test_own_place_of_both_drawings(self):
+    for kind in (2, 3):
+      self.map = ModelMap(drawing(kind))
+      self.car.vEgo = self.gps.speed = 2.
+      self.map.look(self.sm)
+      self.assertTrue(self.map.update(self.sm, self.renderer, MagicMock(renderer_around=MagicMock(return_value=self.renderer))).valid)
 
   def test_limits(self):
     limits, distance = np.array([50, 50, 0, 50, 70, 0]), np.arange(6) * 100.
