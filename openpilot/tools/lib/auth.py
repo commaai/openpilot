@@ -39,6 +39,7 @@ class ClientRedirectServer(ThreadingHTTPServer):
   def __init__(self, *args, **kwargs):
     super().__init__(*args, **kwargs)
     self.query_params: dict[str, Any] = {}
+    self.expected_state: str | None = None
     self.result_lock = threading.Lock()
 
   def get_request(self):
@@ -56,6 +57,12 @@ class ClientRedirectHandler(BaseHTTPRequestHandler):
 
     query_parsed = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
     assert isinstance(self.server, ClientRedirectServer)
+    if 'code' in query_parsed or 'error' in query_parsed:
+      if self.server.expected_state is None or query_parsed.get('state') != [self.server.expected_state]:
+        self.send_response(400)
+        self.send_header('Content-type', 'text/plain')
+        self.end_headers()
+        return
     with self.server.result_lock:
       if not self.server.query_params and ('code' in query_parsed or 'error' in query_parsed):
         self.server.query_params = query_parsed
@@ -72,6 +79,10 @@ class ClientRedirectHandler(BaseHTTPRequestHandler):
     pass  # this prevent http server from dumping messages to stdout
 
 
+def auth_state(port):
+  return f'service,localhost:{port}'
+
+
 def auth_redirect_link(method, port):
   provider_id = {
     'google': 'g',
@@ -81,7 +92,7 @@ def auth_redirect_link(method, port):
 
   params = {
     'redirect_uri': f"https://api.comma.ai/v2/auth/{provider_id}/redirect/",
-    'state': f'service,localhost:{port}',
+    'state': auth_state(port),
   }
 
   if method == 'google':
@@ -115,6 +126,8 @@ def login(method, timeout=180):
   """Sign in through a browser and save the token, returning a success/error status."""
   try:
     with ClientRedirectServer(('localhost', 0), ClientRedirectHandler) as server:
+      expected_state = auth_state(server.server_port)
+      server.expected_state = expected_state
       url = auth_redirect_link(method, server.server_port)
       print(f'To sign in, use your browser and navigate to {url}', file=sys.stderr)
       browser = subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', url],
@@ -125,10 +138,12 @@ def login(method, timeout=180):
         server.handle_request()
         params = server.query_params
         if 'error' in params:
+          if params.get('state') != [expected_state]:
+            return {"error": "Invalid sign-in response. Please try again."}
           return {"error": "Sign-in was declined. Choose a provider to try again."}
         if 'code' in params:
           provider = {'google': 'g', 'apple': 'a', 'github': 'h'}[method]
-          if len(params['code']) != 1 or not params['code'][0].strip() or params.get('provider') != [provider]:
+          if params.get('state') != [expected_state] or len(params['code']) != 1 or not params['code'][0].strip() or params.get('provider') != [provider]:
             return {"error": "Invalid sign-in response. Please try again."}
           response = CommaApi().post('v2/auth/', data={'code': params['code'], 'provider': params['provider']}, timeout=30)
           token = response.get('access_token')
