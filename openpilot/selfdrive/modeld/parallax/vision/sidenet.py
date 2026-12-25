@@ -235,14 +235,15 @@ class SideViews:
     return np.concatenate((self.net.run(pictures), self.encoder.tokens(pair).ravel()))
 
 
-def cabin_job(frame_id, timestamp_sof, rpy, focal):
+def cabin_job(frame_id, rpy, focal):
   """what CabinViews needs for one frame, as bytes: numbers below 2^53 are exact in float64"""
-  return np.array([frame_id, timestamp_sof, *rpy, focal], np.float64).view(np.uint8)
+  return np.array([frame_id, *rpy, focal], np.float64).view(np.uint8)
 
 
-CABIN_JOB = (6 * 8,)
-CABIN_WAIT = .025   # s: how long the driver camera's picture of the frame may take after the job is there
-SAME_TIME = 10_000_000   # ns between the starts of two cameras' pictures of one frame, at most (modeld: the same for its two)
+CABIN_JOB = (5 * 8,)
+# s: how long the driver camera's picture may take after the job is there. The cameras take turns: the driver camera starts 25 ms after the road cameras
+# (its frame has the same number, as in the videos of the training), and its picture comes 28 to 33 ms after theirs
+CABIN_WAIT = .035
 
 
 class CabinViews:
@@ -251,25 +252,25 @@ class CabinViews:
     self.net, self.windows = GpuSideNet(path, sha256, cabin_weights), cabin.CabinWindows()
     self.client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, False) if client is None else client
     self.nothing = np.zeros(1 + answer_size(cabin_weights(v4.weights())), np.float32)
-    self.pictures, self.buf, self.sof = {}, None, 0
+    self.pictures, self.buf, self.number = {}, None, -1
 
-  def image(self, sof):
-    """the camera's buffer of the frame that starts at sof, or None. The camera's queue is read up to it; a newer one is kept for its own frame"""
+  def image(self, frame_id):
+    """the camera's buffer of this frame, or None. The camera's queue is read up to it; a newer one is kept for its own frame"""
     end = time.monotonic() + CABIN_WAIT
-    while self.buf is None or self.sof < sof - SAME_TIME:
+    while self.buf is None or not 0 <= self.number - frame_id < 20:   # far ahead: from before the cameras started again
       left = end - time.monotonic()
       if left <= 0 or not (self.client.is_connected() or self.client.connect(False)):
         return None
       buf = self.client.recv(max(1, int(left * 1e3)))
       if buf is not None:
-        self.buf, self.sof = buf, self.client.timestamp_sof
-    return self.buf if self.sof <= sof + SAME_TIME else None
+        self.buf, self.number = buf, self.client.frame_id
+    return self.buf if self.number == frame_id else None
 
   def run(self, job):
-    frame_id, sof, *rpy, focal = job.view(np.float64)
+    frame_id, *rpy, focal = job.view(np.float64)
     if not focal:   # the process's own warm-up
       return self.nothing
-    frame_id, buf = int(frame_id), self.image(int(sof))
+    frame_id, buf = int(frame_id), self.image(int(frame_id))
     # an older picture that is not there is black, as in training
     self.pictures = {f: x for f, x in self.pictures.items() if 0 < frame_id - f <= max(SIDE_LOOKS)}
     if buf is None:

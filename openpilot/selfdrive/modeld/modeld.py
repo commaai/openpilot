@@ -271,10 +271,10 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
       cloudlog.exception('Parallax side strips failed')
 
 
-def prepare_cabin(runner, frame_id, timestamp_sof, rpy, focal):
+def prepare_cabin(runner, frame_id, rpy, focal):
   """The driver camera's windows: their process reads the camera. After a failure the model runs without them."""
   try:
-    runner.prepare_cabin(frame_id, cabin_job(frame_id, timestamp_sof, rpy, focal))
+    runner.prepare_cabin(frame_id, cabin_job(frame_id, rpy, focal))
   except Exception:
     if time.monotonic() - DRIVER_LOG_TIME[0] > 10.:
       DRIVER_LOG_TIME[0] = time.monotonic()
@@ -1051,10 +1051,10 @@ def main(demo=False):
             send()
           prepare_side(runner, strips, rpy, buf, fid)
       if getattr(runner, 'cabin_net', None) is not None and extrinsics_calibration_seen:
-        def after(send=after, runner=runner, fid=meta_main.frame_id, sof=meta_main.timestamp_sof, rpy=device_from_calib_euler, focal=dc.cabin.focal_length):
+        def after(send=after, runner=runner, fid=meta_main.frame_id, rpy=device_from_calib_euler, focal=dc.cabin.focal_length):
           if send is not None:
             send()
-          prepare_cabin(runner, fid, sof, rpy, focal)
+          prepare_cabin(runner, fid, rpy, focal)
       if runner is not None and getattr(runner.heads, 'dcam', None) is not None:
         if driver_client is None:
           driver_client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_DRIVER, True)

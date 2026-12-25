@@ -128,7 +128,7 @@ class TestV4Head(unittest.TestCase):
     windows = [net(x) for x in pictures]
     for case, expected in enumerate(CABIN_REFERENCE):
       args, delta = side_inputs(case)
-      view = dict(side_tokens=tokens, delta=delta, side_answer=answer)
+      view = {'side_tokens': tokens, 'delta': delta, 'side_answer': answer}
       np.testing.assert_allclose(self.model.predict(*args, **view, cabin=windows), expected, atol=.0002, rtol=.0001)
       # no driver camera: the head with the side view alone
       np.testing.assert_allclose(self.model.predict(*args, **view, cabin=[None] * 8), SIDE_REFERENCE[case], atol=.0002, rtol=.0001)

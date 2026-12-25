@@ -79,7 +79,7 @@ def test_outside_of_the_image_is_black_and_the_tables_follow_the_calibration():
 class Camera:
   """a driver camera whose picture of frame f is full of grey f"""
   def __init__(self, frames, connects=True):
-    self.frames, self.connects, self.timestamp_sof = list(frames), connects, 0
+    self.frames, self.connects, self.frame_id = list(frames), connects, -1
 
   def is_connected(self):
     return self.connects
@@ -91,12 +91,8 @@ class Camera:
     if not self.frames:
       return None
     f = self.frames.pop(0)
-    self.timestamp_sof = sof(f) + 2_000_000
+    self.frame_id = f
     return SimpleNamespace(data=np.full(SHAPE[0] * 1408, f, np.uint8), stride=1408, width=SHAPE[1], height=SHAPE[0])
-
-
-def sof(frame):
-  return 1_000_000_000 + 50_000_000 * frame
 
 
 @pytest.fixture
@@ -114,23 +110,25 @@ def test_the_pictures_are_of_the_frame(views, with_cabin):
   views.client = Camera(range(98, 120))
   assert not views.run(np.zeros(sidenet.CABIN_JOB, np.uint8)).any() and len(views.client.frames) == 22   # the warm-up does not touch the camera
   for f in (100, 106, 107, 110):
-    out = views.run(sidenet.cabin_job(f, sof(f), RPY, FOCAL))
+    out = views.run(sidenet.cabin_job(f, RPY, FOCAL))
     assert out[0] == 1 and out.shape == (1 + sidenet.answer_size(sidenet.cabin_weights(with_cabin)),) and out.dtype == np.float32
   # the frame's own, the one 10 and the one 4 frames before, black where there is none
   assert views.seen == [[grey(100), 0, 0], [grey(106), 0, 0], [grey(107), 0, 0], [grey(110), grey(100), grey(106)]]
   # the camera is ahead: no picture of an old frame, and the newer one is kept for its own frame
-  assert not views.run(sidenet.cabin_job(109, sof(109), RPY, FOCAL)).any()
-  assert views.run(sidenet.cabin_job(111, sof(111), RPY, FOCAL))[0] == 1
+  assert not views.run(sidenet.cabin_job(109, RPY, FOCAL)).any()
+  assert views.run(sidenet.cabin_job(111, RPY, FOCAL))[0] == 1
   assert views.seen[-1] == [grey(111), 0, grey(107)]
 
 
 @pytest.mark.parametrize('camera', (Camera([]), Camera([], connects=False), Camera([1, 2, 3])), ids=('silent', 'away', 'behind'))
 def test_no_picture_no_answer(views, camera):
   views.client = camera
-  out = views.run(sidenet.cabin_job(50, sof(50), RPY, FOCAL))
+  out = views.run(sidenet.cabin_job(50, RPY, FOCAL))
   assert not out.any() and not views.seen
   views.client = Camera([51])   # it comes back
-  assert views.run(sidenet.cabin_job(51, sof(51), RPY, FOCAL))[0] == 1
+  assert views.run(sidenet.cabin_job(51, RPY, FOCAL))[0] == 1
+  views.client = Camera([0, 1, 2])   # the cameras start again: their numbers too
+  assert views.run(sidenet.cabin_job(2, RPY, FOCAL))[0] == 1
 
 
 def test_gpu_net_matches_its_definition(views, with_cabin):
@@ -186,7 +184,7 @@ def test_the_answers_are_for_the_frame_of_the_forecast():
   runner = ParallaxRunner(context=Context(), heads=SimpleNamespace(params={}))
   runner.cabin_net = Net()
   for f in range(10, 16):
-    runner.prepare_cabin(f, sidenet.cabin_job(f, sof(f), RPY, FOCAL))
+    runner.prepare_cabin(f, sidenet.cabin_job(f, RPY, FOCAL))
     want = f - SOURCE_LAG
     assert runner.context.last_of(runner.context.cabin_answers, want) == (None if f == 10 else 12 if want == 13 else want)
   assert runner.cabin_net.sent[0][0].view(np.float64)[0] == 10
