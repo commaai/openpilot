@@ -23,7 +23,12 @@ FULL_RANGE = np.clip(np.round((np.arange(256) - 16) * 255 / 219.), 0, 255).astyp
 # two neighbours of one line in one lookup (the pair read as uint16): the sum of both after the map. Each step is rounded as in training: at
 # night a picture has a spread of a few grey levels, and the nets divide by it
 PAIR_SUM = np.add.outer(FULL_RANGE, FULL_RANGE, dtype=np.uint16).ravel()
-PARTS = 32  # training's warp (OpenCV) samples at 1/32 pixel, with integer weights
+PART_BITS = 5
+PARTS = 1 << PART_BITS  # training's warp (OpenCV) samples at 1/32 pixel, with integer weights
+_FY, _FX = (p.ravel() for p in np.mgrid[0:PARTS, 0:PARTS])
+# of each part of a pixel (row, column) the weight of its 4 corners. float32 holds every product and sum exactly
+CORNERS = [((0, 0), (PARTS - _FX) * (PARTS - _FY)), ((0, 1), _FX * (PARTS - _FY)), ((1, 0), (PARTS - _FX) * _FY), ((1, 1), _FX * _FY)]
+CORNERS = [(corner, (weight / PARTS**2).astype(np.float32)) for corner, weight in CORNERS]
 PIXELS = np.stack([*np.mgrid[0:SIZE, 0:SIZE][::-1].reshape(2, -1), np.ones(SIZE * SIZE)])  # u, v, 1
 PIX_TO_RAY = np.array([[0., 0., 1.], [1 / FL, 0., -SIZE / 2 / FL], [0., 1 / FL, -CY / FL]])
 
@@ -70,29 +75,25 @@ class SideStrips:
     self.table = None
 
   def _build(self, shape, wide):
-    """Per picture: the box of the half-size image that it reads, and for each of the 4 corners of the bilinear
-    sample the flat index in that box and the weight (0 outside the image). With the wide picture all read one box."""
+    """The table of all pictures in one row: the lines of the camera image that they read, the number of the upper left corner of each
+    bilinear sample in the half-size image of these lines, and for each corner how much farther it lies and its weight (0 outside the
+    image). It runs in the frame that brings a new calibration (every 5 to 10 s of driving), so it must be fast too."""
     hh, hw = shape[0] // 2, shape[1] // 2
-    table, places, boxes, grids = [], [], [], list(self.grid)
+    grids = list(self.grid)
     if wide:
       p = camera_warp(self.rpy, self.intrinsics) @ WIDE_RAYS
       grids.append(np.stack([p[0] / p[2], p[1] / p[2]], axis=-1).astype(np.float32))   # float32: training's cv2.remap
-    for grid in grids:
-      (x0, fx), (y0, fy) = (np.divmod(np.rint(p * PARTS).astype(np.int64), PARTS) for p in grid.T)
-      places.append((x0, fx, y0, fy))
-      boxes.append((*np.clip([y0.min(), y0.max() + 1], 0, hh - 1), *np.clip([x0.min(), x0.max() + 1], 0, hw - 1)))
-    if wide:
-      top, bottom, left, right = zip(*boxes, strict=True)
-      boxes = [(min(top), max(bottom), min(left), max(right))] * len(boxes)
-    for (x0, fx, y0, fy), (top, bottom, left, right) in zip(places, boxes, strict=True):
-      corners = []
-      for dy, dx, weight in ((0, 0, (PARTS - fx) * (PARTS - fy)), (0, 1, fx * (PARTS - fy)), (1, 0, (PARTS - fx) * fy), (1, 1, fx * fy)):
-        yi, xi = y0 + dy, x0 + dx
-        ok = (xi >= 0) & (yi >= 0) & (xi < hw) & (yi < hh)
-        index = (np.clip(yi, top, bottom) - top) * (right + 1 - left) + np.clip(xi, left, right) - left
-        corners.append((index, (weight * ok / PARTS**2).astype(np.float32)))  # float32 holds every product and sum exactly
-      table.append((slice(2 * top, 2 * bottom + 2), slice(2 * left, 2 * right + 2), corners))
-    self.table, self.table_for = table, (shape, wide)
+    x, y = (np.concatenate([np.rint(grid[:, i] * PARTS).astype(np.int32) for grid in grids]) for i in (0, 1))
+    part = (y & PARTS - 1) * PARTS + (x & PARTS - 1)
+    x >>= PART_BITS
+    y >>= PART_BITS
+    top, bottom = np.clip([y.min(), y.max() + 1], 0, hh - 1)
+    inside = [[(p >= -d) & (p < size - d) for d in (0, 1)] for p, size in ((y, hh), (x, hw))]
+    first = (y - top) * hw + x
+    corners = [((first + dy * hw + dx).astype(np.intp), weight.take(part) * (inside[0][dy] & inside[1][dx])) for (dy, dx), weight in CORNERS]
+    pairs = np.empty((2 * (bottom - top + 1), hw), np.intp)
+    self.table = slice(2 * top, 2 * bottom + 2), corners, pairs, np.empty(pairs.shape, np.uint16), np.empty((len(pairs) // 2, hw), np.uint16)
+    self.table_for = shape, wide
 
   def extract(self, luma, wide=False):
     """luma [H, W] uint8 (W, H even) -> [2 sides, 80, 80] uint8, with wide also the wide picture [80, 304] uint8."""
@@ -100,15 +101,16 @@ class SideStrips:
       raise ValueError("Side strips need a calibration first")
     if self.table is None or self.table_for != (luma.shape, wide):
       self._build(luma.shape, wide)
-    out, half = [], None
-    for rows, cols, corners in self.table:
-      if half is None or not wide:
-        # full range, then halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x)
-        pairs = PAIR_SUM[luma[rows, cols].view(np.uint16)]
-        half = (pairs[::2] + pairs[1::2] + 2) >> 2
-      v = np.full(len(corners[0][0]), .5, np.float32)
-      for index, weight in corners:
-        v += half.take(index) * weight
-      out.append(v.astype(np.uint8))  # the cast rounds down, v is in [0.5, 255.5]
-    strips = np.stack(out[:2]).reshape(2, SIZE, SIZE)
-    return (strips, out[2].reshape(SIZE, WIDE_SIZE)) if wide else strips
+    lines, corners, pairs, sums, half = self.table
+    # full range, then halve by 2x2 mean (cv2.resize INTER_AREA at exactly 2x). clip: no check of the numbers, all are inside
+    pairs[:] = luma[lines].view(np.uint16)
+    PAIR_SUM.take(pairs, out=sums, mode='clip')
+    np.add(sums[::2], sums[1::2], out=half)
+    half += 2
+    half >>= 2
+    v = np.full(len(corners[0][0]), .5, np.float32)
+    for number, weight in corners:
+      v += half.take(number, mode='clip') * weight   # clip: a corner outside the image has weight 0
+    out = v.astype(np.uint8)  # the cast rounds down, v is in [0.5, 255.5]
+    strips = out[:2 * SIZE * SIZE].reshape(2, SIZE, SIZE)
+    return (strips, out[2 * SIZE * SIZE:].reshape(SIZE, WIDE_SIZE)) if wide else strips
