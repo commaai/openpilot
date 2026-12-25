@@ -83,6 +83,22 @@ void SegmentManager::manageSegmentCache() {
   }
 }
 
+void SegmentManager::EventData::appendEvents(const std::vector<Event> &segment_events) {
+  auto first = segment_events.begin();
+  if (first != segment_events.end() && first->which == cereal::Event::Which::INIT_DATA) ++first;
+  if (first == segment_events.end()) return;
+
+  const size_t previous_size = events.size();
+  events.insert(events.end(), first, segment_events.end());
+  const auto middle = events.begin() + previous_size;
+  if (middle == events.begin() || !(*middle < *std::prev(middle))) return;
+
+  // Only merge the overlap. Keep equal keys from earlier segments first.
+  const auto begin = std::upper_bound(events.begin(), middle, *middle);
+  const auto end = std::lower_bound(middle, events.end(), *std::prev(middle));
+  std::inplace_merge(begin, middle, end);
+}
+
 bool SegmentManager::mergeSegments(const SegmentMap::iterator &begin, const SegmentMap::iterator &end) {
   std::set<int> segments_to_merge;
   size_t total_event_count = 0;
@@ -97,8 +113,7 @@ bool SegmentManager::mergeSegments(const SegmentMap::iterator &begin, const Segm
   if (segments_to_merge == merged_segments_) return false;
 
   auto merged_event_data = std::make_shared<EventData>();
-  auto &merged_events = merged_event_data->events;
-  merged_events.reserve(total_event_count);
+  merged_event_data->events.reserve(total_event_count);
 
   std::string segments_str = join(segments_to_merge, ", ");
   rDebug("merging segments: %s", segments_str.c_str());
@@ -106,13 +121,7 @@ bool SegmentManager::mergeSegments(const SegmentMap::iterator &begin, const Segm
     const auto &events = segments_.at(n)->log->events;
     if (events.empty()) continue;
 
-    // Skip INIT_DATA if present
-    auto events_begin = (events.front().which == cereal::Event::Which::INIT_DATA) ? std::next(events.begin()) : events.begin();
-
-    size_t previous_size = merged_events.size();
-    merged_events.insert(merged_events.end(), events_begin, events.end());
-    std::inplace_merge(merged_events.begin(), merged_events.begin() + previous_size, merged_events.end());
-
+    merged_event_data->appendEvents(events);
     merged_event_data->segments[n] = segments_.at(n);
   }
 
