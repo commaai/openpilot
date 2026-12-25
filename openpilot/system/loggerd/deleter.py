@@ -11,7 +11,9 @@ from openpilot.system.loggerd.xattr_cache import getxattr
 MIN_BYTES = 5 * 1024 * 1024 * 1024
 MIN_PERCENT = 10
 
-DELETE_LAST = ['boot', 'crash']
+SEGMENT, PRESERVED = object(), object()  # not strings, so no directory name can match them
+# directories are deleted in this order, segments oldest first
+DELETE_ORDER = (SEGMENT, 'clips', PRESERVED, 'boot', 'crash')
 
 PRESERVE_ATTR_NAME = 'user.preserve'
 PRESERVE_ATTR_VALUE = b'1'
@@ -55,8 +57,13 @@ def deleter_step() -> tuple[bool, str | None]:
   dirs = listdir_by_creation(Paths.log_root())
   preserved_dirs = get_preserved_segments(dirs)
 
+  def delete_priority(d: str) -> int:
+    if d in preserved_dirs:
+      return DELETE_ORDER.index(PRESERVED)
+    return DELETE_ORDER.index(d if d in DELETE_ORDER else SEGMENT)
+
   # remove the earliest directory we can
-  for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):
+  for delete_dir in sorted(dirs, key=delete_priority):
     delete_path = os.path.join(Paths.log_root(), delete_dir)
 
     if any(name.endswith(".lock") for name in os.listdir(delete_path)):
