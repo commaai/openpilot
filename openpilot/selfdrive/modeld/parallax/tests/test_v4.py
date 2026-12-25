@@ -41,6 +41,10 @@ def older_picture(seed=4243):
   return np.random.RandomState(seed).randint(0, 256, size=(2, 80, 80)).astype(np.uint8)
 
 
+def wide_pictures(seed=4244):
+  return np.random.RandomState(seed).randint(0, 256, size=(3, 80, 304)).astype(np.uint8)
+
+
 def side_inputs(case):
   base, raw, early, delta = fixture(case)
   occ = np.stack([from_grid(grid) for grid in raw])
@@ -89,7 +93,8 @@ class TestV4Head(unittest.TestCase):
       self.skipTest("weights without a side view")
     s = strips()
     tokens = [self.model.side.tokens(s[j]) for j in range(8)]
-    answer = SideNet(side_weights(self.model.params))(np.stack((*s[0], older_picture()))) if self.model.has_side_net else None
+    pictures = wide_pictures() if self.model.wide else np.stack((*s[0], older_picture()))
+    answer = SideNet(side_weights(self.model.params))(pictures) if self.model.has_side_net else None
     for case, expected in enumerate(SIDE_REFERENCE):
       args, delta = side_inputs(case)
       np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer), expected, atol=.0002, rtol=.0001)

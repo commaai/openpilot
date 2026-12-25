@@ -14,7 +14,7 @@ class FakeSideNet:
     if path.name == 'fail':
       raise ValueError('the fake net does not load')
     self.name, self.shape, self.runs = path.name, shape, 0
-    self.size = answer_size(side_weights(side_params())) + LOOKS * C
+    self.size = answer_size(side_weights(side_params(wide=len(shape) == 1))) + LOOKS * C   # the wide pictures come as one row of bytes
 
   def run(self, pictures):
     assert pictures.shape == self.shape

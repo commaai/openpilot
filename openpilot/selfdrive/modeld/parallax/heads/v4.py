@@ -24,7 +24,7 @@ from .. import mapinput, navinput
 from ..audio import STEPS, read as audio_read
 from .edge import Encoder
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
-from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, _inputs, _silu, _softmax, _unit, side_geometry
+from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, WIDE_BEARING, WIDE_CELLS, WIDE_ROW, _inputs, _silu, _softmax, _unit, side_geometry
 
 # lane lines and road edges (lane_head): 4 lines x 5 points y, their log std, 2 edges x 5 y, their log std (standardised with lane_mean /
 # lane_std), then 4 line probability logits; points at LANE_X m ahead. leads (lead_head): 3 x (probability logit, then x / 50, y / 5,
@@ -148,6 +148,9 @@ class V4Head(Head):
     self.side = side_encoder(p) if "side_cell.weight" in p else None
     # a net of its own for the newest slot (vision/sidenet.py), present with side_new.* weights: a root term and the slot's look cells
     self.has_side_net = "side_new.root.weight" in p
+    # its look cells: 50 of two strips, or 95 of one wide picture (then the older slots, which read the strips, have 45 cells that no read sees)
+    self.wide = self.has_side_net and p["side_new.read.where"].shape[-2] > 2 * SIDE_CELLS
+    self.newest_cells = WIDE_CELLS if self.wide else SIDE_CELLS
     self.side_used = False
     self._side_learned = {}   # id(tokens) -> (tokens, their learned side cells): see _slot_side_cells
     # microphone: present when the weights file carries audio.* weights; no audio (or every step masked) adds exactly 0
@@ -172,8 +175,13 @@ class V4Head(Head):
     seen = (_softmax(score.reshape(self.n, heads, -1)) @ cells.reshape(-1, 36)).reshape(self.n, 1, heads * 36)
     new = np.where(ok[:2, :, None], cells[:2], -np.inf)
     half = SIDE_CELLS // 2
-    groups = [new[:, :128], new[:, 128:128 + half], new[:, 128 + half:]] if per > 128 else [new[:, :128]]
-    peak = np.concatenate([g.max(axis=(0, 1)) for g in groups])
+    if per > 128 and self.wide:   # slot 0: the left and the right half of the wide picture, the middle column in both; slot 1: the strips
+      left = np.arange(WIDE_CELLS) % 19 <= 9
+      groups = [new[:, :128].reshape(-1, 36)] + [np.concatenate((new[0, 128:][m], new[1, 128 + s:128 + s + half]))
+                                                 for m, s in ((left, 0), (left[::-1], half))]
+    else:
+      groups = [new[:, a:b].reshape(-1, 36) for a, b in ((0, 128), (128, 128 + half), (128 + half, 128 + 2 * half)) if a < per]
+    peak = np.concatenate([g.max(axis=0) for g in groups])
     peak = np.where(np.isfinite(peak), peak, np.float32(0.))
     x = np.zeros((self.n, 1, heads * 36 + 3 * 36), np.float32)   # a group not present stays 0
     x[..., :heads * 36] = seen
@@ -194,9 +202,16 @@ class V4Head(Head):
       projected.append(hit[1])
     self._side_learned = kept
     learned = np.stack(projected) + self.params["side_slot"][0, 0]   # the slot term after the projection, as in side_cells
+    delta = np.asarray(delta, np.float64)
+    geometry = side_geometry(delta)
+    if self.wide:
+      wide = np.zeros((2, 8, WIDE_CELLS, 28), np.float32)   # the learned channels and the geometry, 0 where an older slot has no cell
+      wide[0, 1:, :SIDE_CELLS], wide[1, 1:, :SIDE_CELLS, :8] = learned[1:], geometry[1:]
+      wide[0, 0], wide[1, 0, :, :8] = newest, side_geometry(delta[:1], WIDE_BEARING, WIDE_ROW)[0]
+      return np.concatenate((wide[0], wide[1, ..., :8]), axis=-1)
     if newest is not None:
       learned[0] = newest
-    return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
+    return np.concatenate((learned, geometry), axis=-1)
 
   def side_cells(self, tokens, delta):
     """tokens [8 slots, 50, C], delta [8, 4] -> [8, 50, 36] cells appended to the slots' Big cells."""
@@ -257,7 +272,7 @@ class V4Head(Head):
       else:
         width = root.shape[-1]
         root = root + side_answer[:width]
-        newest = side_answer[width:].reshape(SIDE_CELLS, -1)
+        newest = side_answer[width:].reshape(self.newest_cells, -1)
     have = np.array([t is not None for t in side_tokens]) if self.side is not None and side_tokens is not None else np.zeros(8, bool)
     have[0] |= newest is not None
     # no slot with tokens: the head without side cells (exactly)
@@ -266,6 +281,7 @@ class V4Head(Head):
       cells = np.concatenate((cells, self._slot_side_cells(side_tokens, delta, newest)), axis=1)
       hidden = np.zeros((8, cells.shape[1]), bool)
       hidden[:, 128:] = ~have[:, None]
+      hidden[1:, 128 + SIDE_CELLS:] = True
     per = cells.shape[1]
     spatial = cells.reshape(8 * per, 36)
     missing = ~history
@@ -339,7 +355,8 @@ class V4Head(Head):
       delta = np.zeros((8, 4)) if delta is None else np.asarray(delta, np.float64).reshape(8, 4)
     if side_answer is not None:
       side_answer = np.asarray(side_answer, np.float32)
-      if not self.has_side_net or side_answer.shape != (self.params["side_new.root.weight"].shape[1] + SIDE_CELLS * 28,) or not np.isfinite(side_answer).all():
+      size = self.params["side_new.root.weight"].shape[1] + self.newest_cells * 28 if self.has_side_net else 0
+      if side_answer.shape != (size,) or not np.isfinite(side_answer).all():
         raise ValueError("Invalid Parallax V4 side answer")
     if audio is not None:
       mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)

@@ -107,6 +107,20 @@ def test_strips_are_those_of_training():
       assert hashlib.sha256(side.extract(luma).tobytes()).hexdigest()[:16] == sha
 
 
+def test_the_wide_picture_is_that_of_training():
+  """as above, against training's fov/widestrip.py (cv2.remap). The strips cut beside it stay the same"""
+  cam, rng = DEVICE_CAMERAS[('mici', 'os04c10')].wide_road, np.random.default_rng(7)
+  side, rpys = SideStrips(cam.intrinsics), ([0., 0., 0.], [.01, .06, -.05], [0., -.09, .08])
+  for levels, want in (((0, 256), ('36ac9987be416f31', '3deda402e7f26ab7', '21da0dfb33e85f91')),
+                       ((14, 24), ('abfcd971bd9470eb', 'd90e42b5257a6c3f', '25ff8fddff371dc3'))):
+    luma = rng.integers(*levels, (cam.height, cam.width), dtype=np.uint8)
+    for rpy, sha in zip(rpys, want, strict=True):
+      side.calibrate(np.array(rpy))
+      strips, wide = side.extract(luma, wide=True)
+      assert wide.shape == (SIZE, 304) and hashlib.sha256(wide.tobytes()).hexdigest()[:16] == sha
+      assert np.array_equal(strips, side.extract(luma))
+
+
 def test_full_range_map():
   # PyAV 'gray' (training) on limited-range luma: (Y - 16) * 255 / 219, rounded and clipped
   assert FULL_RANGE[16] == 0 and FULL_RANGE[235] == 255 and FULL_RANGE[0] == 0 and FULL_RANGE[255] == 255 and FULL_RANGE[126] == 128

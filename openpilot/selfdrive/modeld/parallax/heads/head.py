@@ -41,6 +41,10 @@ _COLUMN = (np.arange(5) + .5) / 5 * SIDE_FOV - SIDE_FOV / 2
 # bearing (rad, + = right) and row of each token; the encoder mirrors the left strip, so its columns run outward on both sides
 SIDE_BEARING = np.radians(np.repeat(np.concatenate([-(SIDE_YAW + _COLUMN), SIDE_YAW + _COLUMN]).reshape(2, 1, 5), 5, 1).reshape(-1))
 SIDE_ROW = np.tile(np.repeat(np.arange(5), 5), 2) / 2. - 1.
+# the look cells of a wide picture (vision/side.py), 5 rows x 19 columns, 16 px each, 58 deg left to 58 deg right
+WIDE_CELLS = 5 * 19
+WIDE_BEARING = np.tile(((np.arange(19) + .5) * 16 - 152) / (40 / np.tan(np.radians(SIDE_FOV / 2))), 5).astype(np.float32)
+WIDE_ROW = np.repeat(np.arange(5), 19) / 2. - 1.
 
 
 def distance_driven(horizons, speeds, heading):

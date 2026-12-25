@@ -25,7 +25,7 @@ from openpilot.cereal import log
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.modeld import modeld
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops, TwoFrames
-from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.vision.side import SIZE, WIDE_SIZE, SideStrips
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
 BLANKS = (None, 'narrow_outer', 'wide', 'both')
@@ -107,7 +107,8 @@ class N0Offline:
         self.side.calibrate(self.rpy)
         wide = buffers[1]
         luma = np.frombuffer(wide.data, dtype=np.uint8, count=wide.stride * wide.height).reshape(wide.height, wide.stride)
-        runner.prepare_side(frame_id, np.zeros_like(self.side.extract(luma[:, :wide.width])))
+        black = np.zeros((SIZE, WIDE_SIZE), np.uint8) if runner.side_wide else None
+        runner.prepare_side(frame_id, np.zeros_like(self.side.extract(luma[:, :wide.width])), wide=black)
       else:
         modeld.prepare_side(runner, self.side, self.rpy, buffers[1], frame_id)
     carried = modeld.n0_carry(runner, self.features)

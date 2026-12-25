@@ -129,6 +129,7 @@ class Context:
     self.last_inputs = None
     # side view: the strips of the recent frames, the tokens of each source frame and the frame ID of each tick, by frame ID
     self.strips = {}
+    self.wides = {}   # the wide pictures, for weights with a wide side net
     self.side_tokens = OrderedDict()
     self.tick_frame = OrderedDict()
     self.side_inputs = None
@@ -189,11 +190,14 @@ class Context:
         return view[:5]
     return self.views[-1 - SOURCE_LAG][:5]
 
-  def add_strips(self, frame_id, strips):
-    """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame)."""
+  def add_strips(self, frame_id, strips, wide=None):
+    """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame), and its wide picture [80, 304], if any."""
     self.strips[int(frame_id)] = strips
-    for old in [f for f in self.strips if f < int(frame_id) - SIDE_KEEP]:
-      del self.strips[old]
+    if wide is not None:
+      self.wides[int(frame_id)] = wide
+    for kept in (self.strips, self.wides):
+      for old in [f for f in kept if f < int(frame_id) - SIDE_KEEP]:
+        del kept[old]
 
   def side_pair(self, frame_id):
     """[2 times (the frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the frame's strips are missing.
@@ -211,6 +215,13 @@ class Context:
       return None
     _, past, recent = SIDE_LOOKS
     return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
+
+  def wide_pictures(self, frame_id):
+    """[3 times, 80, 304] of SIDE_LOOKS for a wide side net; as in training a missing older one is black. None without the frame's own"""
+    now = self.wides.get(int(frame_id))
+    if now is None:
+      return None
+    return np.stack([self.wides.get(int(frame_id) - back, np.zeros_like(now)) for back in SIDE_LOOKS])
 
   def add_side_answer(self, frame_id, answer):
     self.side_answers[int(frame_id)] = answer

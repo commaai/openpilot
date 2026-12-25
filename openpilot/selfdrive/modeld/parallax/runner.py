@@ -9,7 +9,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from .context.runtime import SOURCE_LAG, Context
 from .heads.head import Head
 from .plan_view import PlanView, head_views
-from .vision.sidenet import SideNet, side_weights
+from .vision.sidenet import SideNet, side_weights, together
 from .vision.taps import WIDTH, unpack
 
 MIN_ACCEL = -3.5
@@ -247,14 +247,19 @@ class ParallaxRunner:
     return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
                     self.context.source_frame, self.context.source_timestamp_ns, plan, blinker, distance_plan, reverse, scene)
 
-  def prepare_side(self, frame_id, strips, encode=True):
+  @property
+  def side_wide(self):
+    """the side net reads a wide picture: prepare_side takes it too (vision/side.py)"""
+    return getattr(self.heads, 'wide', False)
+
+  def prepare_side(self, frame_id, strips, encode=True, wide=None):
     """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),
     so the encoder runs while the GPU runs Big (weights with a side net: in its process). Each source frame is encoded once; its tokens stay for as long
     as it can be a history slot. With encode off or after an error, that frame has no tokens (its slot reads black strips).
     Heads without a side view ignore this."""
     if getattr(self.heads, 'side', None) is None:
       return
-    self.context.add_strips(frame_id, strips)
+    self.context.add_strips(frame_id, strips, wide)
     if self.side_net is not None:
       answer = self.side_net.collect()   # of the frame before: the source frame of this frame's forecast
       if answer is not None:
@@ -263,13 +268,19 @@ class ParallaxRunner:
         if tokens is not None:
           self.context.add_side_tokens(source, tokens)
       if self.side_net.free():
-        self.side_net.enqueue(self.context.side_pictures(frame_id), frame_id)
+        self.side_net.enqueue(self.side_net_input(frame_id), frame_id)
       if self.side_net.encodes:   # its process makes the tokens too
         return
     source = int(frame_id) - SOURCE_LAG
     pair = self.context.side_pair(source)
     if encode and pair is not None:
       self.context.add_side_tokens(source, self.heads.side.tokens(pair))
+
+  def side_net_input(self, frame_id):
+    if not self.side_wide:
+      return self.context.side_pictures(frame_id)
+    wide = self.context.wide_pictures(frame_id)
+    return together(wide, self.context.side_pair(frame_id)) if self.side_net.encodes else wide
 
   def prepare_driver(self, frame_id, frame, encode=True):
     """Store a resized driver-camera frame [96, 160] and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),
