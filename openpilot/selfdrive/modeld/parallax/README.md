@@ -110,6 +110,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.2.18: V4.2.17's recipe plus recovery labels: in the 3 s before a steering takeover the path leaves the car's line at once and comes back
   gently onto the line driven after it; in bends these labels ask on average for no more and no less turn than the model did without them.
   The weights are the mean of the last 150 updates of the fine-tune.
+- V4.2.20: trained from the start on data with the wrong rows out. Its fine-tune: the path recovery of V4.2.18 with the bends made even left and right
+  against the road's own turn, 8 rows of each batch in a normal lane change (V4.2.19), the mean of the weights of the last 150 updates.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

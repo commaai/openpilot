@@ -1,15 +1,22 @@
 {
-  "name": "V4.2.18",
-  "id": "11129292a978",
+  "name": "V4.2.20",
+  "id": "d3f1eaee3628",
   "date": "2026-12-24",
-  "summary": "V4.2.17 plus early, gentle corrections back to the lane, learned from steering takeovers",
+  "summary": "Trained on the corrected data, path recovery even to both sides",
   "sections": [
+    {
+      "title": "better",
+      "items": [
+        "Slow left curves: less wide",
+        "Your normal lane changes"
+      ]
+    },
     {
       "title": "watch for",
       "items": [
-        "Back road left bends: may run wide",
-        "Steers less in lane changes",
-        "May change lanes or turn by itself",
+        "Fast bends can still run wide",
+        "Moves over less than you do",
+        "May turn by itself",
         "Still does not stop for walkers"
       ]
     }
