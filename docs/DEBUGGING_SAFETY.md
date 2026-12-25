@@ -12,7 +12,7 @@
 * ⚠️ Attach quickly, or `replay_drive` will start consuming messages.
 
 > [!TIP]
-> Add a Python breakpoint at the start of `replay_drive.py` to pause execution and give yourself time to attach LLDB.
+> Add a Python breakpoint at the start of the replay script to pause execution and give yourself time to attach LLDB.
 
 ## 3. Set breakpoints in VS Code
 Breakpoints can be set directly in `modes/xxx.h` (or any C file).
