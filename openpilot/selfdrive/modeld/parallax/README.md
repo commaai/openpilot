@@ -107,6 +107,9 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   (`side_new.raw`).
 - V4.2.17: V4.2.16's recipe plus fleet moments in parking lots in both training stages, and a path that holds the car's real speeds
   (`plan_own_speed`); the car takes the plan's own error at now off again.
+- V4.2.18: V4.2.17's recipe plus recovery labels: in the 3 s before a steering takeover the path leaves the car's line at once and comes back
+  gently onto the line driven after it; in bends these labels ask on average for no more and no less turn than the model did without them.
+  The weights are the mean of the last 150 updates of the fine-tune.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

@@ -1,15 +1,15 @@
 {
-  "name": "V4.2.17",
-  "id": "85c7b917daa9",
+  "name": "V4.2.18",
+  "id": "11129292a978",
   "date": "2026-12-24",
-  "summary": "V4.2.16 plus fleet moments in parking lots, and a path that holds the car's real speeds",
+  "summary": "V4.2.17 plus early, gentle corrections back to the lane, learned from steering takeovers",
   "sections": [
     {
       "title": "watch for",
       "items": [
+        "Back road left bends: may run wide",
+        "Steers less in lane changes",
         "May change lanes or turn by itself",
-        "Takes the exit from a wrong lane",
-        "Highway lane wander",
         "Still does not stop for walkers"
       ]
     }
