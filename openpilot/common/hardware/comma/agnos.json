@@ -67,17 +67,17 @@
   },
   {
     "name": "system",
-    "url": "https://commadist.azureedge.net/agnosupdate/system-51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f.img.xz",
-    "hash": "a78a1e21136f1aa8ccb8ae927e981bbb27aaa5e647548f6964493e76e8ef8e61",
-    "hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
+    "url": "https://commadist.azureedge.net/agnosupdate-staging/system-61269e0a0e8acc7cf30b433b416f21a5e1af28a6c10ddaf41ff7c9b30d9df57d.img.xz",
+    "hash": "19a0eb9789de2af41b2f486a563f9c625bb92667ce12fa415d7b5aedb5e22a5d",
+    "hash_raw": "61269e0a0e8acc7cf30b433b416f21a5e1af28a6c10ddaf41ff7c9b30d9df57d",
     "size": 2147483648,
     "sparse": true,
     "full_check": false,
     "has_ab": true,
-    "ondevice_hash": "25e8cc857e6c0e7724acf968311781a77acf9163ecf7b3b6c359d0b213da5a3e",
+    "ondevice_hash": "313d33bf5b97b9a482d835da3691954cdd7b88569e427497097b5e7b85493cd4",
     "alt": {
-      "hash": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
-      "url": "https://commadist.azureedge.net/agnosupdate/system-51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f.img",
+      "hash": "61269e0a0e8acc7cf30b433b416f21a5e1af28a6c10ddaf41ff7c9b30d9df57d",
+      "url": "https://commadist.azureedge.net/agnosupdate-staging/system-61269e0a0e8acc7cf30b433b416f21a5e1af28a6c10ddaf41ff7c9b30d9df57d.img",
       "size": 2147483648
     }
   }
