@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import requests
 import shutil
+import socket
 import time
 import threading
 import queue
@@ -16,7 +17,7 @@ from websocket._exceptions import WebSocketConnectionClosedException
 
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.cereal import messaging
+from openpilot.cereal import log, messaging
 
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
@@ -564,3 +565,95 @@ class TestAthenadMethods(OpenpilotTestCase):
     # ensure the list is all logs except most recent
     sl = athenad.get_logs_to_send_sorted()
     assert sl == fl[:-1]
+
+
+class TestAthenadSleep(OpenpilotTestCase):
+  def setup_method(self):
+    athenad.Api = MockApi  # ty: ignore[invalid-assignment]  # test double
+    self.params = Params()
+    self.params.put("DongleId", "0000000000000000", block=True)
+    self._reset()
+    def modem_state():
+      self.seen.append(self.params.get("ModemDoorbell"))
+      return dict(self.modem)
+    for name, fn in (("get_modem_state", modem_state), ("get_network_type", lambda: self.network_type),
+                     ("get_network_metered", lambda _: self.metered)):
+      patcher = mock.patch.object(athenad.HARDWARE, name, side_effect=fn)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+  def _reset(self):  # everything allows sleep
+    self.params.put_bool("IsOffroad", True, block=True)
+    self.params.remove("IsLiveStreaming")
+    self.params.remove("ModemDoorbell")
+    self.modem = {"doorbell": True, "doorbell_rings": 0}
+    self.network_type, self.metered, self.seen = log.DeviceState.NetworkType.cell4G, True, []
+    athenad.upload_queue = queue.PriorityQueue()
+    athenad.cur_upload_items.clear()
+    self.sleep_rings = multiprocessing.Value('q', -1)
+
+  def test_can_sleep(self):
+    item = athenad.UploadItem(path='', url='', headers={}, created_at=0, id='')
+    blockers = {
+      "onroad": lambda: self.params.put_bool("IsOffroad", False, block=True),
+      "wifi": lambda: setattr(self, "network_type", log.DeviceState.NetworkType.wifi),
+      "ssh": lambda: threading.Thread(target=proxy_end.wait, name="ws_proxy", daemon=True).start(),
+      "livestream": lambda: self.params.put_bool("IsLiveStreaming", True, block=True),
+      "uploading": lambda: athenad.cur_upload_items.update({0: item}),
+      "cellular upload queued": lambda: athenad.upload_queue.put(replace(item, allow_cellular=True)),
+      "upload queued, unmetered": lambda: (athenad.upload_queue.put(item), setattr(self, "metered", False)),
+    }
+    athenad.upload_queue.put(item)  # can wait for wifi
+    assert athenad.can_sleep()
+    for name, block in blockers.items():
+      with self.subTest(name):
+        self._reset()
+        proxy_end = threading.Event()
+        block()
+        assert not athenad.can_sleep()
+        proxy_end.set()
+
+  def test_hang_up_to_sleep(self, mocker):
+    mocker.patch.object(athenad, "SLEEP_IDLE_S", 0)
+    self.modem["doorbell_rings"] = 3
+    server = socket.create_server(("127.0.0.1", 0))
+    sock = socket.create_connection(server.getsockname())
+    athena, _ = server.accept()
+    athena.settimeout(5)
+    try:
+      end_event = threading.Event()
+      athenad.ws_manage(mock.Mock(sock=sock), end_event, self.sleep_rings)
+      assert athena.recv(1) == b''  # hung up
+      assert end_event.is_set() and self.sleep_rings.value == 3
+      assert self.params.get("ModemDoorbell") == f"{athenad.ATHENA_HOST}/ws/v2/0000000000000000/doorbell fake-token"
+    finally:
+      for s in (server, sock, athena):
+        s.close()
+
+  def test_sleep_until_ring(self):
+    self.params.remove("LastAthenaPingTime")
+    thread = threading.Thread(target=athenad.sleep_until_woken, args=(0, threading.Event()))
+    thread.start()
+    with Timeout(5, "asleep is not offline"):
+      while self.params.get("LastAthenaPingTime") is None:
+        time.sleep(0.1)
+    assert thread.is_alive()
+    self.modem["doorbell_rings"] = 1
+    thread.join(5)
+    assert not thread.is_alive()
+
+  def test_doorbell_fails(self, mocker):
+    mocker.patch.object(athenad, "SLEEP_IDLE_S", 0)
+    mocker.patch.object(athenad, "DOORBELL_WAIT_S", 1)
+    self.modem["doorbell"] = False
+    ws, end_event = mock.Mock(), threading.Event()
+    thread = threading.Thread(target=athenad.ws_manage, args=(ws, end_event, self.sleep_rings))
+    thread.start()
+    with Timeout(5, "never asked for the doorbell"):
+      while not any(self.seen):
+        time.sleep(0.01)
+    time.sleep(1.5)
+    end_event.set()
+    thread.join()
+    assert self.params.get("ModemDoorbell") is None and self.sleep_rings.value == -1
+    ws.sock.shutdown.assert_not_called()
