@@ -4,10 +4,6 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.utils import atomic_write
 
 
-class MissingAuthConfigError(Exception):
-  pass
-
-
 def get_token():
   try:
     with open(os.path.join(Paths.config_root(), 'auth.json')) as f:

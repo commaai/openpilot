@@ -24,4 +24,4 @@ class TestModeldPublishesTheFailure(unittest.TestCase):
     active_at = modeld.index('params.put_bool("ChestnutActive", active)')
     cycle_at = modeld.index('params.put_bool("OnroadCycleRequested", True)')
     self.assertLess(active_at, cycle_at)
-    self.assertIn("chestnut_after_load(", modeld)
+    assert "chestnut_after_load(" in modeld
