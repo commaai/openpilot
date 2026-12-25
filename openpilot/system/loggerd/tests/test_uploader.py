@@ -163,6 +163,18 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
+  def test_too_large_files_not_uploaded(self, mocker):
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    do_upload = mocker.patch.object(uploader, "do_upload", wraps=uploader.do_upload)
+
+    for name, max_size_mb in (("qlog.zst", 25), ("qcamera.ts", 5)):
+      for size_mb, should_upload in ((max_size_mb - 2, True), (max_size_mb + 2, False)):
+        do_upload.reset_mock()
+        f_path = self.make_file_with_data(self.seg_dir, name, size_mb)
+        assert uploader.step(0, False)
+        assert do_upload.called == should_upload, f"{name} {size_mb} MB"
+        f_path.unlink()
+
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
     locks_cleared = threading.Event()
