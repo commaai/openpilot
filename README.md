@@ -30,7 +30,7 @@ Quick start: `bash <(curl -fsSL openpilot.comma.ai)`
 </div>
 
 <div align="center">
-  <a href="https://youtu.be/nO-Zst9sWQY" title="Introducing openpilot 1.0"><img src="docs/assets/openpilot-1.0-video.jpg" alt="Introducing openpilot 1.0" width="100%"></a>
+  <a href="https://youtu.be/nO-Zst9sWQY" title="Introducing openpilot 1.0"><img src="https://github.com/user-attachments/assets/927ba440-652b-4237-815d-94bccb292748" alt="Introducing openpilot 1.0" width="100%"></a>
 </div>
 
 
