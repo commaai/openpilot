@@ -166,20 +166,23 @@ class V4Head(Head):
     # content read: present when the weights file carries read_* weights. Saliency heads over all cells plus a per-channel max over the
     # newest two slots, added to the root before the first decode
     self.has_read = "read_score.weight" in p
+    self._read_where = None, None   # the cells read last -> their slot / position terms
     self.dcam = None
 
-  def content_read(self, cells, ok):
-    """cells [8, per, 36], ok [8, per] (True = the cell is read) -> the root term [n, 1, H]. Saliency: one linear score per cell and
-    head plus a slot / position term, softmax at READ_T over the cells; peak: the per-channel max over the cells of the newest two
-    slots (forward, left strip, right strip; a group without cells is 0)."""
+  def content_read(self, cells, ok, read, spatial):
+    """cells [8, per, 36], ok [8, per] (True = the cell is read), read = the places of these cells in the flat list, spatial = these cells
+    [m, 36] -> the root term [n, 1, H]. Saliency: one linear score per cell and head plus a slot / position term, softmax at READ_T over the
+    cells; peak: the per-channel max over the cells of the newest two slots (forward, left strip, right strip; a group without cells is 0)."""
     per = cells.shape[1]
     where = self.params["read_where"][:, :, :, :per]
     heads = where.shape[1]
-    score = self._fc("read_score", cells.reshape(1, -1, 36)).reshape(self.n, 8, per, heads).transpose(0, 3, 1, 2)
-    score = (score + where) / np.float32(READ_T)
-    score[:, :, ~ok] = -np.inf
-    seen = (_softmax(score.reshape(self.n, heads, -1)) @ cells.reshape(-1, 36)).reshape(self.n, 1, heads * 36)
-    new = np.where(ok[:2, :, None], cells[:2], -np.inf)
+    key = ok.tobytes()
+    if self._read_where[0] != key:   # the same cells are read on nearly every frame
+      self._read_where = key, where.reshape(self.n, heads, -1)[..., read]
+    score = np.ascontiguousarray(self._fc("read_score", spatial[None]).swapaxes(-1, -2))   # one head's scores beside each other: a faster softmax
+    score = (score + self._read_where[1]) / np.float32(READ_T)
+    seen = (_softmax(score) @ spatial).reshape(self.n, 1, heads * 36)
+    new = np.where(ok[:2, :, None], cells[:2], np.float32(-np.inf))
     half = SIDE_CELLS // 2
     if per > 128 and self.wide:   # slot 0: the left and the right half of the wide picture, the middle column in both; slot 1: the strips
       left = np.arange(WIDE_CELLS) % 19 <= 9
@@ -197,38 +200,35 @@ class V4Head(Head):
     x[..., heads * 36:heads * 36 + len(peak)] = peak
     return self._fc("read_out.2", self._norm("read_out.0", x))
 
-  def _slot_side_cells(self, side_tokens, delta, newest=None):
-    """side_cells of the 8 slots' tokens (None = black strips); newest = the look cells of slot 0 from its own net, in
-    place of its tokens. A frame's tokens stay the same while the frame moves through the
+  def _slot_side_cells(self, out, side_tokens, delta, newest=None):
+    """side_cells of the 8 slots' tokens (None = black strips), written into out [8, newest_cells, 36] (zeros); newest = the look cells of slot 0
+    from its own net, in place of its tokens. A frame's tokens stay the same while the frame moves through the
     slots, so the projection of each is kept from the step that first read it: the same per-slot matmul, so the same result."""
-    kept, projected = {}, []
-    for t in side_tokens:
+    kept, first = {}, 0 if newest is None else 1
+    for j, t in enumerate(side_tokens):
       hit = self._side_learned.get(id(t))
       if hit is None or hit[0] is not t:
         x = np.zeros((SIDE_CELLS, 32), np.float32) if t is None else np.asarray(t, np.float32).reshape(SIDE_CELLS, -1)
         hit = (t, self._fc("side_cell", x[None, None])[0, 0])
       kept[id(t)] = hit   # the entry keeps t, so its id is not used again by another array while it is kept
-      projected.append(hit[1])
+      if j >= first:   # the slot term after the projection, as in side_cells
+        np.add(hit[1], self.params["side_slot"][0, 0, j], out=out[j, :SIDE_CELLS, :28])
     self._side_learned = kept
-    learned = np.stack(projected) + self.params["side_slot"][0, 0]   # the slot term after the projection, as in side_cells
-    delta = np.asarray(delta, np.float64)
-    geometry = side_geometry(delta)
-    if self.wide:
-      wide = np.zeros((2, 8, WIDE_CELLS, 28), np.float32)   # the learned channels and the geometry, 0 where an older slot has no cell
-      wide[0, 1:, :SIDE_CELLS], wide[1, 1:, :SIDE_CELLS, :8] = learned[1:], geometry[1:]
-      wide[0, 0], wide[1, 0, :, :8] = newest, side_geometry(delta[:1], WIDE_BEARING, WIDE_ROW)[0]
-      return np.concatenate((wide[0], wide[1, ..., :8]), axis=-1)
     if newest is not None:
-      learned[0] = newest
-    return np.concatenate((learned, geometry), axis=-1)
+      out[0, :, :28] = newest
+    if self.wide:   # an older slot has 45 cells that no read sees
+      side_geometry(delta[1:], out=out[1:, :SIDE_CELLS, 28:])
+      side_geometry(delta[:1], WIDE_BEARING, WIDE_ROW, out=out[:1, :, 28:])
+    else:
+      side_geometry(delta, out=out[:, :, 28:])
 
-  def _cabin_cells(self, answers, delta):
-    """the look cells [8, 120, 36] of the driver camera's windows: answers = of each slot the net's look cells [120, 28], None = 0"""
-    learned = np.zeros((8, CABIN_CELLS, 28), np.float32)
+  def _cabin_cells(self, out, answers, delta):
+    """the look cells of the driver camera's windows, written into out [8, 120, 36] (zeros): answers = of each slot the net's look cells
+    [120, 28] (None = no picture of that frame, its cells are not read)"""
     for j, cells in enumerate(answers):
       if cells is not None:
-        learned[j] = cells + self.cabin_slot[j]
-    return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64), CABIN_BEARING, CABIN_ROW)), axis=-1)
+        np.add(cells, self.cabin_slot[j], out=out[j, :, :28])
+    side_geometry(delta, CABIN_BEARING, CABIN_ROW, out=out[..., 28:])
 
   def side_cells(self, tokens, delta):
     """tokens [8 slots, 50, C], delta [8, 4] -> [8, 50, 36] cells appended to the slots' Big cells."""
@@ -282,7 +282,7 @@ class V4Head(Head):
       root = root + .10 * audio_read(self.params, "audio.", ask, audio[0], audio[1])
     if self.has_nav and nav is not None:
       root = root + mapinput.read(self.params, ask[0], nav)[None]
-    hidden = newest = None
+    newest = None
     if self.has_side_net and side_tokens is not None:
       if side_answer is None:   # no answer of the newest slot's net: no side view at all, as the training rows without one
         side_tokens = None
@@ -294,31 +294,32 @@ class V4Head(Head):
     have[0] |= newest is not None
     # no slot with tokens: the head without side cells (exactly)
     self.side_used = bool(have.any())
+    ok = np.repeat(history[:, None], 128, axis=1)   # which cells of which slot are read
     if self.side_used or cabin is not None:
-      side = self._slot_side_cells(side_tokens, delta, newest) if self.side_used else np.zeros((8, self.newest_cells, 36), np.float32)
-      cells = np.concatenate((cells, side), axis=1)
-      hidden = np.zeros((8, cells.shape[1]), bool)
-      hidden[:, 128:] = ~have[:, None]
-      hidden[1:, 128 + SIDE_CELLS:] = True
-    if cabin is not None:
-      width = root.shape[-1]
-      root = root + cabin[0][:width]
-      cells = np.concatenate((cells, self._cabin_cells([None if a is None else a[width:].reshape(CABIN_CELLS, -1) for a in cabin], delta)), axis=1)
-      hidden = np.concatenate((hidden, np.repeat([[a is None] for a in cabin], CABIN_CELLS, axis=1)), axis=1)
-    per = cells.shape[1]
-    spatial = cells.reshape(8 * per, 36)
-    missing = ~history
+      delta, first = np.asarray(delta, np.float64), 128 + self.newest_cells
+      main, cells = cells, np.zeros((8, first + (0 if cabin is None else CABIN_CELLS), 36), np.float32)
+      cells[:, :128] = main
+      ok = np.zeros(cells.shape[:2], bool)
+      ok[:, :128] = True
+      if self.side_used:
+        self._slot_side_cells(cells[:, 128:first], side_tokens, delta, newest)
+        ok[:, 128:128 + SIDE_CELLS] = have[:, None]
+        ok[0, 128:first] = have[0]
+      if cabin is not None:
+        width = root.shape[-1]
+        root = root + cabin[0][:width]
+        self._cabin_cells(cells[:, first:], [None if a is None else a[width:].reshape(CABIN_CELLS, -1) for a in cabin], delta)
+        ok[:, first:] = [[a is not None] for a in cabin]
+      ok &= history[:, None]
+    read = np.flatnonzero(ok)   # a cell that is not read is left out: the same as a score of -inf
+    spatial = cells.reshape(-1, 36)[read]
     if self.has_read:
-      read_ok = history[:, None] & (np.ones((8, per), bool) if hidden is None else ~hidden)
-      root = root + self.content_read(cells, read_ok)
+      root = root + self.content_read(cells, ok, read, spatial)
     features, out = self._decode(root, signal)
     for _ in range(2):
       query = _silu(fc("query.1", self._norm("query.0", features))) + fc("path", out)
       rays = fc("look", query).reshape(self.n, self.looks, 36)
-      scores = (rays @ spatial.T) / 6.
-      scores.reshape(self.n, self.looks, 8, per)[:, :, missing, :] = -np.inf
-      if hidden is not None:
-        scores.reshape(self.n, self.looks, 8, per)[:, :, hidden] = -np.inf
+      scores = (rays @ spatial.T) / np.float32(6.)
       view = (_softmax(scores) @ spatial).reshape(self.n, 1, self.looks * 36)
       features, out = self._decode(root + .15 * fc("mix.1", view), signal)
     if not np.isfinite(out).all():

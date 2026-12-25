@@ -174,11 +174,13 @@ class AudioBuffer:
 
 def read(params, prefix, ask, mel, ok):
   """The head's audio term (numpy, ensemble axis first like heads/head.py). ask [n, 1, 16] -> [n, 1, H]; all masked -> 0."""
-  p = {k[len(prefix):]: v for k, v in params.items() if k.startswith(prefix)}
+  p = {k: params[prefix+k] for k in ('mu', 'sd', 'embed.weight', 'embed.bias', 'conv.weight', 'conv.bias', 'position', 'key.weight', 'key.bias',
+                                     'value.weight', 'value.bias', 'out.weight')}
   z = (mel[None]-p['mu'][:, None])/p['sd'][:, None]                                  # [n, 16, 128]
   z = _silu(z @ p['embed.weight'].transpose(0, 2, 1)+p['embed.bias'][:, None])       # [n, 16, 32]
   w, b = p['conv.weight'], p['conv.bias']                                              # [n, 32, 32, 3]
-  zp = np.pad(z, ((0, 0), (1, 1), (0, 0)))
+  zp = np.zeros((len(z), STEPS+2, z.shape[-1]), z.dtype)
+  zp[:, 1:-1] = z
   conv = sum(zp[:, j:j+STEPS] @ w[..., j].transpose(0, 2, 1) for j in range(3))+b[:, None]
   z = z+_silu(conv)+p['position'][:, 0]
   key = z @ p['key.weight'].transpose(0, 2, 1)+p['key.bias'][:, None]               # [n, 16, 16]

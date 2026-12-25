@@ -57,12 +57,13 @@ def distance_driven(horizons, speeds, heading):
   return np.cumsum((between(speeds) * np.cos(between(h))).mean(axis=1) * np.diff(horizons, prepend=0.))
 
 
-def side_geometry(delta, bearing=SIDE_BEARING, row=SIDE_ROW):
-  """delta [8 slots, 4] (old forward, old right, old yaw, age) -> [8, cells, 8], the main cells' motion columns without depth."""
+def side_geometry(delta, bearing=SIDE_BEARING, row=SIDE_ROW, out=None):
+  """delta [8 slots, 4] (old forward, old right, old yaw, age) -> [8, cells, 8], the main cells' motion columns without depth; written into
+  out when it is given."""
   dx, dy, yaw, age = (delta[:, k:k + 1] for k in range(4))
   b = bearing[None] + yaw
   # each column is written into the float32 result (one rounding, as a stack and astype), without a float64 copy of all columns
-  out = np.empty((len(delta), len(bearing), 8), np.float32)
+  out = np.empty((len(delta), len(bearing), 8), np.float32) if out is None else out
   out[..., 0] = dx / 40.
   out[..., 1] = dy / 15.
   out[..., 2] = row
