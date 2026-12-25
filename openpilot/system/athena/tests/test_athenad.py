@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import requests
 import shutil
+import tempfile
 import time
 import threading
 import queue
@@ -295,7 +296,8 @@ class TestAthenadMethods(OpenpilotTestCase):
       assert athenad.strip_zst_extension(fn) == fn[:-4]
 
   @parameterized.expand([True, False], names=("compress",))
-  def test_do_upload(self, host, compress):
+  def test_do_upload(self, mocker, host, compress):
+    mocker.patch.object(athenad, "UPLOAD_URL", lambda url: url.startswith(("http://localhost:1238", host)))
     # random bytes to ensure rather large object post-compression
     fn = self._create_file('qlog', data=os.urandom(10000 * 1024))
 
@@ -308,33 +310,90 @@ class TestAthenadMethods(OpenpilotTestCase):
     resp = athenad._do_upload(item)
     assert resp.status_code == 201
 
-  def test_upload_file_to_url(self, host):
+  def test_upload_file_to_url(self):
     fn = self._create_file('qlog.zst')
+    url = "https://commaincoming.blob.core.windows.net/qlog.zst"
 
-    resp = dispatcher["uploadFileToUrl"]("qlog.zst", f"{host}/qlog.zst", {})
+    resp = dispatcher["uploadFileToUrl"]("qlog.zst", url, {})
     assert resp['enqueued'] == 1
     assert 'failed' not in resp
-    assert {"path": fn, "url": f"{host}/qlog.zst", "headers": {}}.items() <= resp['items'][0].items()
+    assert {"path": fn, "url": url, "headers": {}}.items() <= resp['items'][0].items()
     assert resp['items'][0].get('id') is not None
     assert athenad.upload_queue.qsize() == 1
 
-  def test_upload_file_to_url_duplicate(self, host):
+  def test_upload_file_to_url_duplicate(self):
     self._create_file('qlog.zst')
 
-    url1 = f"{host}/qlog.zst?sig=sig1"
+    url1 = "https://commaincoming.blob.core.windows.net/qlog.zst?sig=sig1"
     dispatcher["uploadFileToUrl"]("qlog.zst", url1, {})
 
     # Upload same file again, but with different signature
-    url2 = f"{host}/qlog.zst?sig=sig2"
+    url2 = "https://commaincoming.blob.core.windows.net/qlog.zst?sig=sig2"
     resp = dispatcher["uploadFileToUrl"]("qlog.zst", url2, {})
     assert resp == {'enqueued': 0, 'items': []}
 
-  def test_upload_file_to_url_does_not_exist(self, host):
-    not_exists_resp = dispatcher["uploadFileToUrl"]("does_not_exist.zst", "http://localhost:1238", {})
+  def test_upload_file_to_url_does_not_exist(self):
+    not_exists_resp = dispatcher["uploadFileToUrl"]("does_not_exist.zst", "https://commaincoming.blob.core.windows.net/does_not_exist.zst", {})
     assert not_exists_resp == {'enqueued': 0, 'items': [], 'failed': ['does_not_exist.zst']}
 
+  def test_upload_file_to_url_rejects_disallowed_url(self):
+    self._create_file('qlog.zst')
+    for url in (
+      "http://localhost:1238/qlog.zst",
+      "https://evil.com/qlog.zst",
+      "http://commaincoming.blob.core.windows.net/qlog.zst",
+      "https://commaincoming.blob.core.windows.net.evil.com/qlog.zst",
+      "https://commaincoming.blob.core.windows.net@evil.com/qlog.zst",
+    ):
+      with self.assertRaises(TypeError):
+        dispatcher["uploadFileToUrl"]("qlog.zst", url, {})
+
+  def test_upload_file_to_url_rejects_disallowed_headers(self):
+    self._create_file('qlog.zst')
+    url = "https://commaincoming.blob.core.windows.net/qlog.zst"
+    for headers in ({"X-Evil": "1"}, {"x-ms-blob-type": "PageBlob"}, {"Content-Length": "0"}):
+      with self.assertRaises(TypeError):
+        dispatcher["uploadFileToUrl"]("qlog.zst", url, headers)
+
+    resp = dispatcher["uploadFileToUrl"]("qlog.zst", url, {"x-ms-blob-type": "BlockBlob"})
+    assert resp['enqueued'] == 1
+    assert resp['items'][0]['headers'] == {"x-ms-blob-type": "BlockBlob"}
+
+  def test_upload_files_to_urls_rejects_disallowed_url(self):
+    self._create_file('qlog.zst')
+    with self.assertRaises(TypeError):
+      dispatcher["uploadFilesToUrls"]([{"fn": "qlog.zst", "url": "https://evil.com/qlog.zst", "headers": {}}])
+
+  def test_upload_file_to_url_rejects_symlink_outside_log_root(self):
+    outside = tempfile.NamedTemporaryFile(delete=False)
+    outside.close()
+    self.addCleanup(os.unlink, outside.name)
+    os.symlink(outside.name, os.path.join(Paths.log_root(), 'link.zst'))
+
+    resp = dispatcher["uploadFileToUrl"]("link.zst", "https://commaincoming.blob.core.windows.net/link.zst", {})
+    assert resp == {'enqueued': 0, 'items': [], 'failed': ['link.zst']}
+
+  def test_do_upload_rejects_disallowed_destination(self):
+    fn = self._create_file('qlog.zst')
+    url = "https://commaincoming.blob.core.windows.net/qlog.zst"
+    item = athenad.UploadItem(path=fn, url="https://evil.com/qlog.zst", headers={}, created_at=int(time.time()*1000), id='')  # noqa: TID251
+    with self.assertRaises(ValueError):
+      athenad._do_upload(item)
+
+    item = athenad.UploadItem(path=fn, url=url, headers={"X-Evil": "1"}, created_at=int(time.time()*1000), id='')  # noqa: TID251
+    with self.assertRaises(ValueError):
+      athenad._do_upload(item)
+
+    outside = tempfile.NamedTemporaryFile(delete=False)
+    outside.close()
+    self.addCleanup(os.unlink, outside.name)
+    item = athenad.UploadItem(path=outside.name, url=url, headers={}, created_at=int(time.time()*1000), id='')  # noqa: TID251
+    with self.assertRaises(ValueError):
+      athenad._do_upload(item)
+
   @with_upload_handler
-  def test_upload_handler(self, host):
+  def test_upload_handler(self, mocker, host):
+    mocker.patch.object(athenad, "UPLOAD_URL", lambda url: url.startswith(host))
     fn = self._create_file('qlog.zst')
     item = athenad.UploadItem(path=fn, url=f"{host}/qlog.zst", headers={}, created_at=int(time.time()*1000), id='', allow_cellular=True)  # noqa: TID251
 
@@ -349,6 +408,7 @@ class TestAthenadMethods(OpenpilotTestCase):
   @parameterized.expand([(500,True), (412,False)], names=("status", "retry"))
   @with_upload_handler
   def test_upload_handler_retry(self, mocker, host, status, retry):
+    mocker.patch.object(athenad, "UPLOAD_URL", lambda url: url.startswith(host))
     mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
     mock_put.return_value.__enter__.return_value.status_code = status
     fn = self._create_file('qlog.zst')
@@ -364,8 +424,9 @@ class TestAthenadMethods(OpenpilotTestCase):
       assert athenad.upload_queue.get().retry_count == 1
 
   @with_upload_handler
-  def test_upload_handler_timeout(self):
+  def test_upload_handler_timeout(self, mocker):
     """When an upload times out or fails to connect it should be placed back in the queue"""
+    mocker.patch.object(athenad, "UPLOAD_URL", lambda url: url.startswith("http://localhost:44444"))
     fn = self._create_file('qlog.zst')
     item = athenad.UploadItem(path=fn, url="http://localhost:44444/qlog.zst", headers={}, created_at=int(time.time()*1000), id='', allow_cellular=True)  # noqa: TID251
     item_no_retry = replace(item, retry_count=MAX_RETRY_COUNT)
@@ -421,7 +482,8 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert len(items) == 0
 
   @with_upload_handler
-  def test_list_upload_queue_current(self, host: str):
+  def test_list_upload_queue_current(self, mocker, host: str):
+    mocker.patch.object(athenad, "UPLOAD_URL", lambda url: url.startswith(host))
     fn = self._create_file('qlog.zst')
     item = athenad.UploadItem(path=fn, url=f"{host}/qlog.zst", headers={}, created_at=int(time.time()*1000), id='', allow_cellular=True)  # noqa: TID251
 
