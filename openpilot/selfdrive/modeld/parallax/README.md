@@ -112,6 +112,9 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   The weights are the mean of the last 150 updates of the fine-tune.
 - V4.2.20: trained from the start on data with the wrong rows out. Its fine-tune: the path recovery of V4.2.18 with the bends made even left and right
   against the road's own turn, 8 rows of each batch in a normal lane change (V4.2.19), the mean of the weights of the last 150 updates.
+- V4.2.22: one small net of our own sees one strip across the wide camera, 58 deg left to 58 deg right, in place of the two side pictures. Trained from the
+  start on data with corrected labels at low speed; the path recovery is that of V4.2.20. The place on the route moves on by the metres driven: a sharp corner
+  does not lose the route any more.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

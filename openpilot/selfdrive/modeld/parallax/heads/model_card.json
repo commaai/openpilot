@@ -1,14 +1,21 @@
 {
-  "name": "V4.2.20",
-  "id": "d3f1eaee3628",
-  "date": "2026-12-24",
-  "summary": "Trained on the corrected data, path recovery even to both sides",
+  "name": "V4.2.22",
+  "id": "0e0a8925d41a",
+  "date": "2026-12-25",
+  "summary": "Sees one wide strip in place of two side pictures",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Slow left curves: less wide",
-        "Your normal lane changes"
+        "Keeps the route in sharp corners",
+        "Low speed labels are right now"
+      ]
+    },
+    {
+      "title": "worse",
+      "items": [
+        "Drifts out in fast right ramps",
+        "Wider in left highway bends"
       ]
     },
     {
