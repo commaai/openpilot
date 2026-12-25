@@ -22,6 +22,7 @@ import numpy as np
 
 from .. import mapinput, navinput
 from ..audio import STEPS, read as audio_read
+from ..vision.cabin import CABIN_BEARING, CABIN_ROW, LOOK_CELLS as CABIN_CELLS, LOOK_COLUMNS as CABIN_COLUMNS
 from .edge import Encoder
 from ..context.indexes import LAMP_CAP_M, LAMP_CAP_S
 from .head import BLINKER_HORIZONS, Head, PLAN_CHANNELS, SIDE_CELLS, WIDE_BEARING, WIDE_CELLS, WIDE_ROW, _inputs, _silu, _softmax, _unit, side_geometry
@@ -151,6 +152,11 @@ class V4Head(Head):
     # its look cells: 50 of two strips, or 95 of one wide picture (then the older slots, which read the strips, have 45 cells that no read sees)
     self.wide = self.has_side_net and p["side_new.read.where"].shape[-2] > 2 * SIDE_CELLS
     self.newest_cells = WIDE_CELLS if self.wide else SIDE_CELLS
+    # the car's windows in the driver camera (vision/cabin.py), present with side_cabin.* weights: a root term from the newest slot and look cells in
+    # every slot, from a net of its own (vision/sidenet.py). A slot without an answer has its cells masked, as in training
+    self.has_cabin = "side_cabin.root.weight" in p
+    if self.has_cabin:   # what tells the slots apart, the newest first [8, 1, 28]
+      self.cabin_slot = np.concatenate((p["side_cabin.slot"][0], p["side_cabin.older"][0, 0]))
     self.side_used = False
     self._side_learned = {}   # id(tokens) -> (tokens, their learned side cells): see _slot_side_cells
     # microphone: present when the weights file carries audio.* weights; no audio (or every step masked) adds exactly 0
@@ -177,13 +183,16 @@ class V4Head(Head):
     half = SIDE_CELLS // 2
     if per > 128 and self.wide:   # slot 0: the left and the right half of the wide picture, the middle column in both; slot 1: the strips
       left = np.arange(WIDE_CELLS) % 19 <= 9
-      groups = [new[:, :128].reshape(-1, 36)] + [np.concatenate((new[0, 128:][m], new[1, 128 + s:128 + s + half]))
+      groups = [new[:, :128].reshape(-1, 36)] + [np.concatenate((new[0, 128:128 + WIDE_CELLS][m], new[1, 128 + s:128 + s + half]))
                                                  for m, s in ((left, 0), (left[::-1], half))]
     else:
       groups = [new[:, a:b].reshape(-1, 36) for a, b in ((0, 128), (128, 128 + half), (128 + half, 128 + 2 * half)) if a < per]
+    if per > 128 + self.newest_cells:   # the car's left and right half of the windows
+      seat = new[:, 128 + self.newest_cells:].reshape(2, -1, CABIN_COLUMNS, 36)
+      groups += [half_of.reshape(-1, 36) for half_of in (seat[:, :, :CABIN_COLUMNS // 2], seat[:, :, CABIN_COLUMNS // 2:])]
     peak = np.concatenate([g.max(axis=0) for g in groups])
     peak = np.where(np.isfinite(peak), peak, np.float32(0.))
-    x = np.zeros((self.n, 1, heads * 36 + 3 * 36), np.float32)   # a group not present stays 0
+    x = np.zeros((self.n, 1, self.params["read_out.0.weight"].shape[-1]), np.float32)   # a group not present stays 0
     x[..., :heads * 36] = seen
     x[..., heads * 36:heads * 36 + len(peak)] = peak
     return self._fc("read_out.2", self._norm("read_out.0", x))
@@ -213,13 +222,21 @@ class V4Head(Head):
       learned[0] = newest
     return np.concatenate((learned, geometry), axis=-1)
 
+  def _cabin_cells(self, answers, delta):
+    """the look cells [8, 120, 36] of the driver camera's windows: answers = of each slot the net's look cells [120, 28], None = 0"""
+    learned = np.zeros((8, CABIN_CELLS, 28), np.float32)
+    for j, cells in enumerate(answers):
+      if cells is not None:
+        learned[j] = cells + self.cabin_slot[j]
+    return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64), CABIN_BEARING, CABIN_ROW)), axis=-1)
+
   def side_cells(self, tokens, delta):
     """tokens [8 slots, 50, C], delta [8, 4] -> [8, 50, 36] cells appended to the slots' Big cells."""
     learned = self._fc("side_cell", np.asarray(tokens, np.float32)[None])[0] + self.params["side_slot"][0, 0]
     return np.concatenate((learned, side_geometry(np.asarray(delta, np.float64))), axis=-1)
 
   def _raw(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-           lamp_history=None, nav=None, side_answer=None):
+           lamp_history=None, nav=None, side_answer=None, cabin=None):
     fc = self._fc
     if self.lamp_hist:   # the blinker history columns at each lamp index; none = "no lamp seen yet", as in training
       extra = np.tile(LAMP_NEVER, self.lamp_hist // len(LAMP_NEVER)) if lamp_history is None else lamp_history
@@ -277,11 +294,18 @@ class V4Head(Head):
     have[0] |= newest is not None
     # no slot with tokens: the head without side cells (exactly)
     self.side_used = bool(have.any())
-    if self.side_used:
-      cells = np.concatenate((cells, self._slot_side_cells(side_tokens, delta, newest)), axis=1)
+    if self.side_used or cabin is not None:
+      side = self._slot_side_cells(side_tokens, delta, newest) if self.side_used else np.zeros((8, self.newest_cells, 36), np.float32)
+      cells = np.concatenate((cells, side), axis=1)
       hidden = np.zeros((8, cells.shape[1]), bool)
       hidden[:, 128:] = ~have[:, None]
       hidden[1:, 128 + SIDE_CELLS:] = True
+    if cabin is not None:
+      width = root.shape[-1]
+      if cabin[0] is not None:
+        root = root + cabin[0][:width]
+      cells = np.concatenate((cells, self._cabin_cells([None if a is None else a[width:].reshape(CABIN_CELLS, -1) for a in cabin], delta)), axis=1)
+      hidden = np.concatenate((hidden, np.repeat([[a is None] for a in cabin], CABIN_CELLS, axis=1)), axis=1)
     per = cells.shape[1]
     spatial = cells.reshape(8 * per, 36)
     missing = ~history
@@ -339,10 +363,11 @@ class V4Head(Head):
     return {k: v.astype(np.float32) for k, v in out.items()}
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history, side_tokens=None, delta=None, audio=None, past=None,
-              lamp_history=None, nav=None, side_answer=None):
+              lamp_history=None, nav=None, side_answer=None, cabin=None):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
     that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view.
-    side_answer: vision/sidenet.py's array for the newest slot (None = none in time), for weights with that net."""
+    side_answer: vision/sidenet.py's array for the newest slot (None = none in time), for weights with that net.
+    cabin: the array of the driver camera's windows per history slot (None = no picture of that frame), or None = no driver camera."""
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
@@ -358,6 +383,14 @@ class V4Head(Head):
       size = self.params["side_new.root.weight"].shape[1] + self.newest_cells * 28 if self.has_side_net else 0
       if side_answer.shape != (size,) or not np.isfinite(side_answer).all():
         raise ValueError("Invalid Parallax V4 side answer")
+    if cabin is not None and all(a is None for a in cabin):
+      cabin = None
+    if cabin is not None:
+      size = self.params["side_cabin.root.weight"].shape[1] + CABIN_CELLS * 28 if self.has_cabin else 0
+      if len(cabin) != 8 or any(a is not None and (a.shape != (size,) or a.dtype != np.float32) for a in cabin) \
+         or (cabin[0] is not None and not np.isfinite(cabin[0]).all()):
+        raise ValueError("Invalid Parallax V4 driver camera answer")
+      delta = np.zeros((8, 4)) if delta is None else np.asarray(delta, np.float64).reshape(8, 4)
     if audio is not None:
       mel, ok = np.asarray(audio[0], dtype=np.float32), np.asarray(audio[1], dtype=bool)
       if mel.shape != (STEPS, 128) or ok.shape != (STEPS,) or not np.isfinite(mel).all():
@@ -384,7 +417,7 @@ class V4Head(Head):
         raise ValueError("Invalid Parallax V4 map input")
     with np.errstate(over="ignore"):   # for _silu
       return self._raw(*values, side_tokens=side_tokens, delta=delta, audio=audio, past=past,
-                       lamp_history=lamp_history, nav=nav, side_answer=side_answer).mean(axis=0) * self.scale
+                       lamp_history=lamp_history, nav=nav, side_answer=side_answer, cabin=cabin).mean(axis=0) * self.scale
 
 
 __all__ = ["PLAN_CHANNELS", "V4Head", "weights"]

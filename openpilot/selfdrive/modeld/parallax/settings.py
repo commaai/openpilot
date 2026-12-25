@@ -46,6 +46,8 @@ def package_settings(weights):
              side_net='side_new.root.weight' in weights,
              audio=any(k.startswith('audio.') for k in weights),
              plan_horizons=np.asarray(weights['plan_horizons']).astype(float).tolist() if 'plan_horizons' in weights else [])
+  if 'side_cabin.root.weight' in weights:
+    out['driver_camera'] = True
   if 'request_path.weight' in weights:   # the requests are read from the plan; a head without it has two outputs of its own
     out['request_path'] = request_read(weights)
   if 'plan_own_speed' in weights:   # the plan holds the real speeds; a plan without it holds the change from the measured speed

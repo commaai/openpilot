@@ -12,20 +12,28 @@ frame's tokens of the head's small encoder (heads/edge.py, the older history slo
 own core has no time for (SideViews).
 
 An answer that is late, or a process that died: the head reads the last good one for SIDE_REUSE frames, then no side view at all, as
-the training rows without one. The process is started again once."""
+the training rows without one. The process is started again once.
+
+Weights with side_cabin.* have a second net of the same kind on the car's windows in the driver camera (vision/cabin.py), 10 x 48 cells, in
+all history slots. CabinViews reads that camera itself, in a process of its own (CabinProcess): modeld sends only the frame's number, its time
+and the calibration. Without a picture of that frame there is no answer, as in the training rows without driver video, and a camera or process that fails
+takes nothing from the side view."""
 import os
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
 
+from msgq.visionipc import VisionIpcClient
+from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.swaglog import cloudlog
+from . import cabin
 from .n0worker import FrameWorker, N0WorkerError
 from ..context.indexes import SIDE_LOOKS
 from .side import WIDE_SIZE
 from ..heads import edge, v4
 from ..heads.edge import Conv, SIZE, _silu
-from ..heads.head import WIDE_CELLS
 
 CONVS = ((0, 2, 2), (2, 2, 1), (4, 2, 1), (6, 1, 1))   # number in side_new.enc.net, stride, padding
 PICTURES = (len(SIDE_LOOKS), 2, SIZE, SIZE)
@@ -51,18 +59,40 @@ def side_weights(p):
   return {k[len('side_new.'):]: v[0] for k, v in p.items() if k.startswith('side_new.')}
 
 
+def cabin_weights(p):
+  """the same of the net on the driver camera's windows. Its cells come without the number of a history slot: the head adds it, and it differs"""
+  w = {k[len('side_cabin.'):]: v[0] for k, v in p.items() if k.startswith('side_cabin.')}
+  if w:
+    del w['older']
+    w['slot'] = np.zeros_like(w['slot'])
+    if 'side_new.raw' in p:
+      w['raw'] = p['side_new.raw'][0]
+  return w
+
+
 def has_net():
   """the head's weights file has the net"""
   return 'side_new.root.weight' in v4.weights()
 
 
+def has_cabin():
+  """the head's weights file has the net on the driver camera's windows"""
+  return 'side_cabin.root.weight' in v4.weights()
+
+
 def is_wide(w):
-  return w['read.where'].shape[1] == GRID * WIDE_COLUMNS
+  """one picture, not two sides"""
+  return w['read.where'].shape[1] > CELLS
+
+
+def width(w):
+  """of the net's one picture, in pixels"""
+  return w['read.where'].shape[1] // GRID * 8
 
 
 def looks(w):
   """the look cells of the newest slot"""
-  return WIDE_CELLS if is_wide(w) else LOOKS
+  return w['read.where'].shape[1] // 4 if is_wide(w) else LOOKS
 
 
 def shape(w):
@@ -96,7 +126,7 @@ class SideNet:
 
   def __init__(self, w):
     self.w, self.wide = w, is_wide(w)
-    self.pictures, size = (1, SIZE, WIDE_SIZE) if self.wide else (2, SIZE, SIZE), (SIZE, WIDE_SIZE) if self.wide else SIZE
+    self.pictures, size = (1, SIZE, width(w)) if self.wide else (2, SIZE, SIZE), (SIZE, width(w)) if self.wide else SIZE
     self.convs = []
     for n, stride, pad in CONVS:
       self.convs.append(Conv(w[f'enc.net.{n}.weight'], w[f'enc.net.{n}.bias'], stride, pad, size))
@@ -156,10 +186,10 @@ class SideNet:
 
 class GpuSideNet:
   """SideNet in tinygrad on the default device (GPU_ENV), made from the head's weights file: run(pictures) -> as SideNet"""
-  def __init__(self, path: Path, sha256: str):
+  def __init__(self, path: Path, sha256: str, weights=side_weights):
     from tinygrad import Tensor, TinyJit
     v4.use_package(path, path.with_suffix('.json'))   # checked against the manifest there
-    w = {k: Tensor(np.array(v)).realize() for k, v in side_weights(v4.weights()).items()}
+    w = {k: Tensor(np.array(v)).realize() for k, v in weights(v4.weights()).items()}
     side, self.wide = side_numbers(w), is_wide(w)
     wide = self.wide
 
@@ -185,7 +215,7 @@ class GpuSideNet:
 
     self.net, self.tensor, self.raw = net, Tensor, 'raw' in w
     for _ in range(3):   # compile, capture, first run of the captured graph
-      self.run(np.zeros(WIDE_PICTURES if wide else PICTURES, np.uint8))
+      self.run(np.zeros((len(SIDE_LOOKS), SIZE, width(w)) if wide else PICTURES, np.uint8))
 
   def run(self, pictures):
     x = edge.scale(pictures, self.raw)[None] if self.wide else scale(pictures, self.raw)
@@ -205,14 +235,63 @@ class SideViews:
     return np.concatenate((self.net.run(pictures), self.encoder.tokens(pair).ravel()))
 
 
+def cabin_job(frame_id, timestamp_sof, rpy, focal):
+  """what CabinViews needs for one frame, as bytes: numbers below 2^53 are exact in float64"""
+  return np.array([frame_id, timestamp_sof, *rpy, focal], np.float64).view(np.uint8)
+
+
+CABIN_JOB = (6 * 8,)
+CABIN_WAIT = .025   # s: how long the driver camera's picture of the frame may take after the job is there
+SAME_TIME = 10_000_000   # ns between the starts of two cameras' pictures of one frame, at most (modeld: the same for its two)
+
+
+class CabinViews:
+  """run(cabin_job) -> [1, the root term, the look cells of the driver camera's windows], or zeros when there is no picture of that frame"""
+  def __init__(self, path: Path, sha256: str, shape: tuple | None = None, client=None):
+    self.net, self.windows = GpuSideNet(path, sha256, cabin_weights), cabin.CabinWindows()
+    self.client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, False) if client is None else client
+    self.nothing = np.zeros(1 + answer_size(cabin_weights(v4.weights())), np.float32)
+    self.pictures, self.buf, self.sof = {}, None, 0
+
+  def image(self, sof):
+    """the camera's buffer of the frame that starts at sof, or None. The camera's queue is read up to it; a newer one is kept for its own frame"""
+    end = time.monotonic() + CABIN_WAIT
+    while self.buf is None or self.sof < sof - SAME_TIME:
+      left = end - time.monotonic()
+      if left <= 0 or not (self.client.is_connected() or self.client.connect(False)):
+        return None
+      buf = self.client.recv(max(1, int(left * 1e3)))
+      if buf is not None:
+        self.buf, self.sof = buf, self.client.timestamp_sof
+    return self.buf if self.sof <= sof + SAME_TIME else None
+
+  def run(self, job):
+    frame_id, sof, *rpy, focal = job.view(np.float64)
+    if not focal:   # the process's own warm-up
+      return self.nothing
+    frame_id, buf = int(frame_id), self.image(int(sof))
+    # an older picture that is not there is black, as in training
+    self.pictures = {f: x for f, x in self.pictures.items() if 0 < frame_id - f <= max(SIDE_LOOKS)}
+    if buf is None:
+      return self.nothing
+    luma = np.frombuffer(buf.data, dtype=np.uint8, count=buf.stride * buf.height).reshape(buf.height, buf.stride)[:, :buf.width]
+    self.windows.calibrate(rpy, focal, luma.shape)
+    now = self.pictures[frame_id] = self.windows.extract(luma)
+    return np.concatenate((np.ones(1, np.float32), self.net.run(np.stack([self.pictures.get(frame_id - back, np.zeros_like(now)) for back in SIDE_LOOKS]))))
+
+
 class SideProcess:
   """SideViews in a process of its own; it never raises and never makes modeld wait. collect() -> (frame id, answer, tokens) or None"""
   encodes = True
+  name = 'side net'
 
   def __init__(self, net=MODULE + ':SideViews', path=None, env=GPU_ENV):
     w = side_weights(v4.weights())
     self.size = answer_size(w)
-    self.args = Path(v4.WEIGHTS if path is None else path), '', net, shape(w), (self.size + LOOKS * edge.C,), CORES, env
+    self.begin(net, path, env, shape(w), self.size + LOOKS * edge.C)
+
+  def begin(self, net, path, env, takes, gives):
+    self.args = Path(v4.WEIGHTS if path is None else path), '', net, takes, (gives,), CORES, env
     self.worker, self.starts = None, 0
     self.start(None)
 
@@ -231,12 +310,12 @@ class SideProcess:
       try:
         self.worker = FrameWorker(*self.args)
       except Exception:
-        cloudlog.exception('side net process did not start')
+        cloudlog.exception(f'{self.name} process did not start')
     self.thread = threading.Thread(target=run, daemon=True)
     self.thread.start()
 
   def failed(self, why):
-    cloudlog.error(f'side net process failed: {why}')
+    cloudlog.error(f'{self.name} process failed: {why}')
     old, self.worker = self.worker, None
     self.start(old)
 
@@ -253,13 +332,17 @@ class SideProcess:
     except N0WorkerError as e:
       self.failed(e)
 
-  def collect(self, timeout=0.):
+  def newest(self, timeout=0.):
+    """(frame id, all that the process gave) or None"""
     try:
-      newest = None if self.worker is None else self.worker.collect(timeout)
-      return None if newest is None else (newest[0], newest[1][:self.size], newest[1][self.size:].reshape(LOOKS, edge.C))
+      return None if self.worker is None else self.worker.collect(timeout)
     except N0WorkerError as e:
       self.failed(e)
       return None
+
+  def collect(self, timeout=0.):
+    newest = self.newest(timeout)
+    return None if newest is None else (newest[0], newest[1][:self.size], newest[1][self.size:].reshape(LOOKS, edge.C))
 
   def close(self):
     self.starts = RESTARTS + 1
@@ -267,3 +350,15 @@ class SideProcess:
     if self.worker is not None:
       self.worker.close()
       self.worker = None
+
+
+class CabinProcess(SideProcess):
+  """CabinViews in a process of its own. enqueue(cabin_job, frame_id); collect() -> (frame id, answer) or None, also for a frame without a picture"""
+  name = 'driver camera net'
+
+  def __init__(self, net=MODULE + ':CabinViews', path=None, env=GPU_ENV):
+    self.begin(net, path, env, CABIN_JOB, 1 + answer_size(cabin_weights(v4.weights())))
+
+  def collect(self, timeout=0.):
+    newest = self.newest(timeout)
+    return (newest[0], newest[1][1:]) if newest is not None and newest[1][0] else None

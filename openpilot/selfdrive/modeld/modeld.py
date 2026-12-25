@@ -61,7 +61,7 @@ from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
-from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess, has_net as has_side_net
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -269,6 +269,16 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
     if start - SIDE_LOG_TIME[0] > 10.:
       SIDE_LOG_TIME[0] = start
       cloudlog.exception('Parallax side strips failed')
+
+
+def prepare_cabin(runner, frame_id, timestamp_sof, rpy, focal):
+  """The driver camera's windows: their process reads the camera. After a failure the model runs without them."""
+  try:
+    runner.prepare_cabin(frame_id, cabin_job(frame_id, timestamp_sof, rpy, focal))
+  except Exception:
+    if time.monotonic() - DRIVER_LOG_TIME[0] > 10.:
+      DRIVER_LOG_TIME[0] = time.monotonic()
+      cloudlog.exception('Parallax driver camera windows failed')
 
 
 DRIVER_LOG_TIME = [-1e9]
@@ -742,6 +752,8 @@ def main(demo=False):
   n0_pair = N0TwoFrames() if n0_mode and two_frame(v4_weights()) else None
   # the side view's net on the comma's own GPU, in a process of its own: it makes its graph (17 s) while Big loads
   side_process = SideProcess() if CHESTNUT and not n0_mode and has_side_net() else None
+  # the same for the net on the driver camera's windows
+  cabin_process = CabinProcess() if CHESTNUT and not n0_mode and has_cabin() else None
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -780,6 +792,11 @@ def main(demo=False):
       model.parallax_runner.side_net = side_process
     else:
       side_process.close()
+  if cabin_process is not None:
+    if model.parallax_runner is not None:
+      model.parallax_runner.cabin_net = cabin_process
+    else:
+      cabin_process.close()
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting{' (N0)' if n0_mode else ''}")
 
@@ -1033,6 +1050,11 @@ def main(demo=False):
           if send is not None:
             send()
           prepare_side(runner, strips, rpy, buf, fid)
+      if getattr(runner, 'cabin_net', None) is not None and extrinsics_calibration_seen:
+        def after(send=after, runner=runner, fid=meta_main.frame_id, sof=meta_main.timestamp_sof, rpy=device_from_calib_euler, focal=dc.cabin.focal_length):
+          if send is not None:
+            send()
+          prepare_cabin(runner, fid, sof, rpy, focal)
       if runner is not None and getattr(runner.heads, 'dcam', None) is not None:
         if driver_client is None:
           driver_client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_DRIVER, True)

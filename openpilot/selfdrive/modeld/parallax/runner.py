@@ -113,6 +113,7 @@ class ParallaxRunner:
     self.held = 0
     # the newest slot's own side net, for weights with one: in this thread here, in a process of its own in modeld (sidenet.SideProcess)
     self.side_net = SideNet(side_weights(self.heads.params)) if getattr(self.heads, 'has_side_net', False) else None
+    self.cabin_net = None  # the net on the driver camera's windows, a process of its own: modeld sets it (sidenet.CabinProcess)
     self.kept_row = None  # the Big row of the last frame, not in the context yet (finish_later)
     self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
@@ -225,6 +226,8 @@ class ParallaxRunner:
       kw['side_tokens'], kw['delta'] = self.context.side_inputs
       if self.side_net is not None:
         kw['side_answer'] = self.context.side_answer
+      if getattr(self.heads, 'has_cabin', False):
+        kw['cabin'] = self.context.cabin_inputs
       if getattr(self.heads, 'dcam', None) is not None:
         kw['dcam_tokens'] = self.context.dcam_inputs
     prediction = self.heads.predict(*inputs, **kw)
@@ -275,6 +278,15 @@ class ParallaxRunner:
     pair = self.context.side_pair(source)
     if encode and pair is not None:
       self.context.add_side_tokens(source, self.heads.side.tokens(pair))
+
+  def prepare_cabin(self, frame_id, job):
+    """Take the answer for the driver camera's windows of the frame before (the source frame of this frame's forecast) and send the job of this frame
+    (sidenet.cabin_job). Without a picture or an answer in time the head goes on without that frame's windows."""
+    answer = self.cabin_net.collect()
+    if answer is not None:
+      self.context.add_cabin_answer(*answer)
+    if self.cabin_net.free():
+      self.cabin_net.enqueue(job, frame_id)
 
   def side_net_input(self, frame_id):
     if not self.side_wide:

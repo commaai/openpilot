@@ -186,6 +186,7 @@ class V4Context(runtime.Context):
     # side view: the tokens of each slot's frame (None where that frame has none) and the slot poses, for weights with a side view
     self.side_inputs = ([self.slot_tokens(self.tick_frame.get(int(j), -1)) for j in idx], np.asarray(delta, np.float64))
     self.side_answer = self.answer_of(self.tick_frame.get(int(idx[0]), -1))   # for weights with a net of their own for the newest slot
+    self.cabin_inputs = [self.last_of(self.cabin_answers, self.tick_frame.get(int(j), -1)) for j in idx] if self.cabin_answers else None
     # occupancy mass columns: from the shared normalisation back to the mass, then V4's normalisation
     mean, std = self.mass_shared
     mass = cells[..., 24:28] * std + mean

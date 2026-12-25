@@ -13,12 +13,14 @@ from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
 from ..settings import package_settings
-from ..vision.sidenet import SideNet, side_weights
+from ..vision.sidenet import SideNet, cabin_weights, side_weights
 from .test_head import fixture
 
 REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
 # the same network with seed-4242 strips at every history slot (weights with a side view; pack_ref_side.py)
 SIDE_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("side_reference")
+# the same network with that side view and seed-4245 driver camera pictures at every history slot (weights with the driver camera)
+CABIN_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("cabin_reference")
 # the same network with seed-5 log-mel steps, every step on, no side view (weights with audio; pack_ref_side.py)
 AUDIO_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("audio_reference")
 # the same network with seed-9 past grids, every past frame present, no side view or audio (weights with rich memory; pack_ref_v405.py)
@@ -116,6 +118,20 @@ class TestV4Head(unittest.TestCase):
       masked[j] = None
       np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
                                     self.model.predict(*args, side_tokens=masked, delta=delta, side_answer=answer))
+
+  def test_driver_camera(self):
+    if not self.model.has_cabin:
+      self.skipTest("weights without the driver camera")
+    s, net = strips(), SideNet(cabin_weights(self.model.params))
+    tokens, answer = [self.model.side.tokens(s[j]) for j in range(8)], SideNet(side_weights(self.model.params))(wide_pictures())
+    pictures = np.random.RandomState(4245).randint(0, 256, size=(8, 3, 80, 384)).astype(np.uint8)
+    windows = [net(x) for x in pictures]
+    for case, expected in enumerate(CABIN_REFERENCE):
+      args, delta = side_inputs(case)
+      view = dict(side_tokens=tokens, delta=delta, side_answer=answer)
+      np.testing.assert_allclose(self.model.predict(*args, **view, cabin=windows), expected, atol=.0002, rtol=.0001)
+      # no driver camera: the head with the side view alone
+      np.testing.assert_allclose(self.model.predict(*args, **view, cabin=[None] * 8), SIDE_REFERENCE[case], atol=.0002, rtol=.0001)
 
   def test_audio(self):
     if not self.model.has_audio:

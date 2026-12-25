@@ -135,6 +135,9 @@ class Context:
     self.side_inputs = None
     self.side_answers = {}   # of the newest slot's own net (vision/sidenet.py), by frame ID
     self.side_answer = None
+    # the driver camera's windows: the answer of their net (vision/sidenet.py) for each source frame, by frame ID, and those of the 8 slots
+    self.cabin_answers = OrderedDict()
+    self.cabin_inputs = None
     # driver camera: the resized frames of the recent frames and the tokens of each source frame, by frame ID
     self.driver = {}
     self.dcam_tokens = OrderedDict()
@@ -228,20 +231,24 @@ class Context:
     for old in [f for f in self.side_answers if f < int(frame_id) - SIDE_KEEP]:
       del self.side_answers[old]
 
+  @staticmethod
+  def last_of(kept, frame_id):
+    """the entry of a frame, or the last one up to SIDE_REUSE frames before it, or None"""
+    return next((kept[f] for f in range(int(frame_id), int(frame_id) - SIDE_REUSE - 1, -1) if f in kept), None)
+
   def answer_of(self, frame_id):
     """the side net's answer for the newest slot's frame, or the last one up to SIDE_REUSE frames before it, or None"""
-    for f in range(int(frame_id), int(frame_id) - SIDE_REUSE - 1, -1):
-      if f in self.side_answers:
-        return self.side_answers[f]
-    return None
+    return self.last_of(self.side_answers, frame_id)
+
+  def add_cabin_answer(self, frame_id, answer):
+    """Keep the answer of the net on the driver camera's windows for as long as its frame can be a history slot."""
+    self.cabin_answers[int(frame_id)] = answer
+    prune_front(self.cabin_answers, self.oldest_frame(frame_id) - SIDE_KEEP)
 
   def slot_tokens(self, frame_id):
     """The tokens of a slot's frame. A frame whose encode was skipped (late or failed) takes the tokens of the newest frame up to
     SIDE_REUSE frames before it, so one late frame does not read as a dark side view; None (black strips) only without any."""
-    for f in range(int(frame_id), int(frame_id) - SIDE_REUSE - 1, -1):
-      if f in self.side_tokens:
-        return self.side_tokens[f]
-    return None
+    return self.last_of(self.side_tokens, frame_id)
 
   def add_side_tokens(self, frame_id, tokens):
     """Keep the tokens of one frame for as long as its tick can be a history slot."""
