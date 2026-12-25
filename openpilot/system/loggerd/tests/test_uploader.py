@@ -6,7 +6,7 @@ from pathlib import Path
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.loggerd.uploader import clear_locks, main, Uploader, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
+from openpilot.system.loggerd.uploader import clear_locks, main, NetworkType, Uploader, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
 
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
 
@@ -162,6 +162,15 @@ class TestUploader(UploaderTestCase):
     uploader = Uploader("0000000000000000", Paths.log_root())
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
+
+  def test_no_upload_over_max_size(self):
+    self.make_file_with_data(self.seg_dir, "qlog.zst", 26)
+    self.make_file_with_data(self.seg_dir, "qcamera.ts", 6)
+
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    while uploader.step(NetworkType.wifi, metered=False):
+      pass
+    assert not log_handler.upload_order, "File over its max size uploaded"
 
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
