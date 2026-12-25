@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import os
 import signal
@@ -55,12 +56,14 @@ def join_process(process: Process, timeout: float) -> None:
 
 
 class ManagerProcess(ABC):
+  group_deadline: float | None = None
   daemon = False
   should_run: Callable[[bool, Params, car.CarParams], bool]
   proc: Process | None = None
   enabled = True
   name = ""
   shutting_down = False
+  pgid: int | None = None
 
   @abstractmethod
   def start(self) -> None:
@@ -89,6 +92,25 @@ class ManagerProcess(ABC):
         self.signal(signal.SIGKILL)
         self.proc.join()
 
+    # the leader can exit before the rest of its process group, so wait on the group too
+    if self.process_group_alive():
+      # start the group deadline once, so non-blocking polls share one 5s budget
+      if self.group_deadline is None:
+        self.group_deadline = time.monotonic() + 5
+      if not block and time.monotonic() < self.group_deadline:
+        return None
+
+      while block and self.process_group_alive() and time.monotonic() < self.group_deadline:
+        time.sleep(0.01)
+
+      pgid = self.pgid
+      if retry and pgid is not None and self.process_group_alive():
+        cloudlog.info(f"killing {self.name} process group with SIGKILL")
+        with contextlib.suppress(ProcessLookupError):
+          os.killpg(pgid, signal.SIGKILL)
+    self.pgid = None
+    self.group_deadline = None
+
     ret = self.proc.exitcode
     cloudlog.info(f"{self.name} is dead with {ret}")
 
@@ -112,9 +134,20 @@ class ManagerProcess(ABC):
 
     cloudlog.info(f"sending signal {sig} to {self.name}")
     if os.getpgid(self.proc.pid) == self.proc.pid:
+      # remember the group, its other members can outlive the leader
+      self.pgid = self.proc.pid
       os.killpg(self.proc.pid, sig)
     else:
       os.kill(self.proc.pid, sig)
+
+  def process_group_alive(self) -> bool:
+    if self.pgid is None:
+      return False
+    try:
+      os.killpg(self.pgid, 0)
+    except OSError:
+      return False
+    return True
 
   def get_process_state_msg(self):
     state = log.ManagerState.ProcessState.new_message()
