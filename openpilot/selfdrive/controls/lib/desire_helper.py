@@ -8,15 +8,12 @@ LaneChangeDirection = log.LaneChangeDirection
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
-TURN_REPULSE_TIME = 4.0
-TURN_PROB_MIN = 0.25
 
 class DesireHelper:
   def __init__(self):
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
-    self.turn_timer = 0.0
     self.prev_one_blinker = False
     self.prev_steering_pressed = False
     self.steering_pressed = False
@@ -26,7 +23,7 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, turn_prob=0.0):
+  def update(self, carstate, lateral_active, lane_change_prob):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -81,16 +78,7 @@ class DesireHelper:
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:
-      self.turn_timer = 0.0
       if self.lane_change_direction == LaneChangeDirection.left:
         self.desire = log.Desire.laneChangeLeft
       elif self.lane_change_direction == LaneChangeDirection.right:
         self.desire = log.Desire.laneChangeRight
-    elif lateral_active and one_blinker and below_lane_change_speed:
-      self.turn_timer += DT_MDL
-      if self.turn_timer >= TURN_REPULSE_TIME and turn_prob < TURN_PROB_MIN:
-        self.turn_timer = 0.0
-      else:
-        self.desire = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
-    else:
-      self.turn_timer = 0.0
