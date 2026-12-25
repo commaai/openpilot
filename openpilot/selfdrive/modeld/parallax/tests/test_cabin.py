@@ -150,9 +150,11 @@ def test_head(with_cabin):
   out = head.predict(*args, delta=delta, cabin=answers)
   assert not np.array_equal(out, plain_out)
   j = int(np.flatnonzero(args[8])[-1])
-  for slot in {0, j}:
+  # without the newest slot's too: no driver camera at all
+  np.testing.assert_array_equal(head.predict(*args, delta=delta, cabin=[None, *answers[1:]]), plain_out)
+  if j:
     some = list(answers)
-    some[slot] = None
+    some[j] = None
     assert not np.array_equal(head.predict(*args, delta=delta, cabin=some), out)
   # the root term comes from the newest slot only
   if j:

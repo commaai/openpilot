@@ -302,8 +302,7 @@ class V4Head(Head):
       hidden[1:, 128 + SIDE_CELLS:] = True
     if cabin is not None:
       width = root.shape[-1]
-      if cabin[0] is not None:
-        root = root + cabin[0][:width]
+      root = root + cabin[0][:width]
       cells = np.concatenate((cells, self._cabin_cells([None if a is None else a[width:].reshape(CABIN_CELLS, -1) for a in cabin], delta)), axis=1)
       hidden = np.concatenate((hidden, np.repeat([[a is None] for a in cabin], CABIN_CELLS, axis=1)), axis=1)
     per = cells.shape[1]
@@ -367,7 +366,8 @@ class V4Head(Head):
     """Return float32 [m/s², °/s, 2 x °/m, m, m/s, °], as heads.head.Head.predict. side_tokens: one entry per history slot (None =
     that slot frame has no tokens), delta [8, 4] slot poses; both from the context, for weights with a side view.
     side_answer: vision/sidenet.py's array for the newest slot (None = none in time), for weights with that net.
-    cabin: the array of the driver camera's windows per history slot (None = no picture of that frame), or None = no driver camera."""
+    cabin: the array of the driver camera's windows per history slot (None = no picture of that frame), or None = no driver camera. Without the
+    newest slot's the head runs without the driver camera."""
     if self.motion_mask is not None:
       x = np.asarray(x, dtype=np.float32) * self.motion_mask
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
@@ -383,12 +383,12 @@ class V4Head(Head):
       size = self.params["side_new.root.weight"].shape[1] + self.newest_cells * 28 if self.has_side_net else 0
       if side_answer.shape != (size,) or not np.isfinite(side_answer).all():
         raise ValueError("Invalid Parallax V4 side answer")
-    if cabin is not None and all(a is None for a in cabin):
+    if cabin is not None and cabin[0] is None:   # none for the newest slot: no driver camera at all, as the training rows without one
       cabin = None
     if cabin is not None:
       size = self.params["side_cabin.root.weight"].shape[1] + CABIN_CELLS * 28 if self.has_cabin else 0
       if len(cabin) != 8 or any(a is not None and (a.shape != (size,) or a.dtype != np.float32) for a in cabin) \
-         or (cabin[0] is not None and not np.isfinite(cabin[0]).all()):
+         or not np.isfinite(cabin[0]).all():
         raise ValueError("Invalid Parallax V4 driver camera answer")
       delta = np.zeros((8, 4)) if delta is None else np.asarray(delta, np.float64).reshape(8, 4)
     if audio is not None:
