@@ -7,6 +7,7 @@ import raylib_nb as rl
 from tqdm import tqdm
 from typing import Literal
 from collections.abc import Callable
+from unittest.mock import patch
 from openpilot.cereal.messaging import PubMaster
 from openpilot.common.api import Api
 from openpilot.common.basedir import BASEDIR
@@ -63,7 +64,8 @@ def run_replay(variant: LayoutVariant) -> None:
 
   # Disable interactive timeout — replay clicks use left_down=False so they never reset the timer,
   # and after 30s of real wall-clock time the settings panel would close automatically.
-  device.set_override_interactive_timeout(99999)
+  # Pages that set their own timeout clear the override when they close.
+  patch.object(type(device), "interactive_timeout", 99999).start()
 
   pm = PubMaster(["deviceState", "pandaStates", "driverStateV2", "selfdriveState"])
   script = build_script(pm, main_layout, variant)
