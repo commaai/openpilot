@@ -314,8 +314,16 @@ function op_build() {
 }
 
 function op_juggle() {
+  CDIR=$(pwd)
   op_before_cmd
-  op_run_command openpilot/tools/plotjuggler/juggle.py "$@"
+  for arg in "$@"; do
+    if [[ "$arg" == "--install" ]]; then
+      op_run_command scons -u openpilot/tools/cabana/cabana
+      return $?
+    fi
+  done
+  cd "$CDIR" || return 1
+  op_run_command "$OPENPILOT_ROOT/openpilot/tools/cabana/cabana" --plots "$@"
 }
 
 function op_lint() {
@@ -334,8 +342,10 @@ function op_replay() {
 }
 
 function op_cabana() {
+  CDIR=$(pwd)
   op_before_cmd
-  op_run_command openpilot/tools/cabana/cabana "$@"
+  cd "$CDIR" || return 1
+  op_run_command "$OPENPILOT_ROOT/openpilot/tools/cabana/cabana" "$@"
 }
 
 function op_sim() {
@@ -460,7 +470,7 @@ function op_default() {
   echo -e "  ${BOLD}stop${NC}         Stops openpilot"
   echo ""
   echo -e "${BOLD}${UNDERLINE}Commands [Tooling]:${NC}"
-  echo -e "  ${BOLD}juggle${NC}       Run PlotJuggler"
+  echo -e "  ${BOLD}juggle${NC}       Plot openpilot logs in Cabana"
   echo -e "  ${BOLD}replay${NC}       Run Replay"
   echo -e "  ${BOLD}cabana${NC}       Run Cabana"
   echo -e "  ${BOLD}clip${NC}         Run clip (linux only)"
@@ -494,7 +504,7 @@ function op_default() {
   echo "          Compile openpilot using 4 cores"
   echo ""
   echo "  op juggle --demo"
-  echo "          Run PlotJuggler on the demo route"
+  echo "          Plot the demo route in Cabana"
 }
 
 

@@ -1,5 +1,6 @@
 #include "tools/jotpluggler/app.h"
 #include "tools/jotpluggler/common.h"
+#include "tools/jotpluggler/internal.h"
 
 #include "implot.h"
 
@@ -188,7 +189,7 @@ PythonEvalResult evaluate_custom_python_series(const AppSession &session,
     write_text_file(manifest_path, manifest_json.dump());
 
     const CommandResult process = run_process_capture_output({
-      "python3",
+      python_executable(),
       (repo_root() / "openpilot" / "tools" / "jotpluggler" / "math_eval.py").string(),
       manifest_path.string(),
       globals_path.string(),
@@ -235,7 +236,7 @@ void refresh_custom_curve_samples(AppSession *session, UiState *state, Curve *cu
     curve->xs.clear();
     curve->ys.clear();
     const std::string err_text = err.what();
-    if (session->data_mode == SessionDataMode::Stream && util::starts_with(err_text, "Missing route series ")) {
+    if (util::starts_with(err_text, "Missing route series ")) {
       curve->runtime_error_message = err_text;
       return;
     }
