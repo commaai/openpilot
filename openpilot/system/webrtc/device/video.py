@@ -8,6 +8,7 @@ from teleoprtc.tracks import TiciVideoStreamTrack
 from openpilot.cereal import messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
+from openpilot.common.time_helpers import nanos_since_boot
 
 
 # v4l2 buffer flag marking an encoded keyframe (linux/videodev2.h)
@@ -75,7 +76,7 @@ class LiveStreamVideoStreamTrack(TiciVideoStreamTrack):
     sei_nal = _SEI_PREFIX + struct.pack('>4d',
       (idx.timestampEof - idx.timestampSof) / 1e6,
       (msg.logMonoTime - idx.timestampEof) / 1e6,
-      (time.monotonic_ns() - msg.logMonoTime) / 1e6,
+      (nanos_since_boot() - msg.logMonoTime) / 1e6,
       time.time() * 1000,  # noqa: TID251
     ) + b'\x80'
     return encode_data.header + sei_nal + encode_data.data

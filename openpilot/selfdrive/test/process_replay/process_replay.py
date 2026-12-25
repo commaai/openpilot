@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import os
-import time
 import copy
 import heapq
 import signal
@@ -22,6 +21,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.car_helpers import get_car, interfaces
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.common.time_helpers import nanos_since_boot
 from openpilot.common.timeout import Timeout
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
@@ -721,7 +721,7 @@ def _replay_multi_process(
 
     # flush last set of messages from each process
     for container in containers:
-      last_time = container.last_input_log_mono_time if container.last_input_log_mono_time > 0 else int(time.monotonic() * 1e9)
+      last_time = container.last_input_log_mono_time if container.last_input_log_mono_time > 0 else nanos_since_boot()
       log_msgs.extend(container.get_output_msgs(last_time))
   finally:
     for container in containers:
