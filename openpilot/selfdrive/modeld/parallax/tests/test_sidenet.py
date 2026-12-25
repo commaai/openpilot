@@ -167,14 +167,13 @@ def test_the_middle_and_the_ends_of_the_wide_cells(with_net):
   if not head.wide:
     pytest.skip('two sides')
   newest = np.random.default_rng(1).normal(size=(95, 28)).astype(np.float32)
-  cells = np.zeros((8, head.newest_cells, 36), np.float32)
-  head._slot_side_cells(cells, [head.side.tokens(x) for x in strips()], np.zeros((8, 4)), newest)
-  assert cells.shape == (8, 95, 36) and np.array_equal(cells[0, :, :28], newest)
-  bearing = np.degrees(np.arctan2(cells[0, :, 31] / 3.5, cells[0, :, 32])).reshape(5, 19)
+  new, old = np.zeros((95, 36), np.float32), np.zeros((7, 50, 36), np.float32)
+  head._slot_side_cells(new, old, [head.side.tokens(x) for x in strips()], np.zeros((8, 4)), newest)
+  assert np.array_equal(new[:, :28], newest)
+  bearing = np.degrees(np.arctan2(new[:, 31] / 3.5, new[:, 32])).reshape(5, 19)
   np.testing.assert_allclose(bearing[:, [0, 9, 18]], np.tile([-55.3, 0., 55.3], (5, 1)), atol=.05)
-  assert np.array_equal(cells[0, :, 30].reshape(5, 19), np.tile(np.arange(5)[:, None] / 2 - 1, 19).astype(np.float32))
-  assert not cells[1:, 50:].any()
-  np.testing.assert_array_equal(cells[1:, :50], head.side_cells(np.stack([head.side.tokens(x) for x in strips()]), np.zeros((8, 4)))[1:])
+  assert np.array_equal(new[:, 30].reshape(5, 19), np.tile(np.arange(5)[:, None] / 2 - 1, 19).astype(np.float32))
+  np.testing.assert_array_equal(old, head.side_cells(np.stack([head.side.tokens(x) for x in strips()]), np.zeros((8, 4)))[1:])
 
 
 def test_head_reads_the_answer(with_net):
