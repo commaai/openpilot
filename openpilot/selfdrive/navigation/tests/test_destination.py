@@ -51,11 +51,10 @@ class TestSearch(unittest.TestCase):
     self.assertEqual(parse_places({'features': [CITY_HALL, street]}), [
       # the car goes to the street in front of the building
       {'name': 'San Francisco City Hall', 'address': '1 Dr Carlton B Goodlett Pl, San Francisco, California 94102, United States',
-       'latitude': 37.7792, 'longitude': -122.4186, 'distance': 25},
-      {'name': 'Coffee Rd', 'address': 'Modesto', 'latitude': 37, 'longitude': -120, 'distance': None},
+       'latitude': 37.7792, 'longitude': -122.4186, 'distance': 25, 'business': True},
+      {'name': 'Coffee Rd', 'address': 'Modesto', 'latitude': 37, 'longitude': -120, 'distance': None, 'business': False},
     ])
     self.assertEqual(parse_places({'features': []}), [])
-    self.assertEqual(len(parse_places({'features': [CITY_HALL] * 9})), search.MAX_PLACES)
 
   def test_request(self):
     params = params_with({'DongleId': 'test', 'LanguageSetting': 'main_pt-BR'})
@@ -64,8 +63,34 @@ class TestSearch(unittest.TestCase):
       sent = get.call_args.kwargs['params']
       self.assertEqual((sent['q'], sent['proximity'], sent['language'], sent['access_token']), ('city hall', '-122.4,37.8', 'pt', 'test-token'))
       self.assertTrue(get.call_args.args[0].endswith('/v1/nav/search/searchbox/v1/forward'))  # the proxy that navd uses
+      get.reset_mock()
       search_places('city hall', None, params)
       self.assertNotIn('proximity', get.call_args.kwargs['params'])
+      get.assert_called_once()
+      get.return_value = reply(body={'features': [CITY_HALL] * 9})
+      self.assertEqual(len(search_places('city hall', None, params)), search.MAX_PLACES)
+
+  def answers(self, query, far, near):
+    def get(url, params, timeout):
+      found = near if 'bbox' in params else far
+      return found if isinstance(found, requests.Response) else reply(body={'features': found})
+    with patch('requests.get', side_effect=get):
+      return [(p['name'], p['distance']) for p in search_places(query, (-97., 32.), params_with({}))]
+
+  def test_nearest_first(self):
+    def found(name, km, kind='poi'):
+      return {'properties': {'name': name, 'feature_type': kind, 'distance': km * 1000, 'coordinates': {'latitude': 32 + km / 111, 'longitude': -97}}}
+
+    far, middle, near = (found("Buc-ee's", km) for km in (400, 120, 30))
+    other = found('Beaver Gifts', 5)
+    for text in ("Buc-ee's", 'bucees', 'BUC EE'):
+      self.assertEqual(self.answers(text, [far, other, middle], [near, middle, other]),
+                       [("Buc-ee's", 30e3), ("Buc-ee's", 120e3), ("Buc-ee's", 400e3), ('Beaver Gifts', 5e3)])
+    # the search around the car fails: the order is right with what is there
+    self.assertEqual(self.answers('bucees', [far, middle], reply(500, {})), [("Buc-ee's", 120e3), ("Buc-ee's", 400e3)])
+    # a city or an address is not pushed down by a shop of that name
+    city, shop = found('Austin', 300, 'place'), found('Austin Shoes', 2)
+    self.assertEqual(self.answers('austin', [city, shop], [shop]), [('Austin', 300e3), ('Austin Shoes', 2e3)])
 
   def test_messages(self):
     """Each way to fail has its own text, and no text, place or token goes into the log."""
@@ -81,7 +106,7 @@ class TestSearch(unittest.TestCase):
       (reply(200, {'message': secret}), search.FAILED),
       (reply(200, []), search.FAILED),
     ):
-      with self.subTest(message=message), patch('requests.get', side_effect=[answer]), self.assertRaises(SearchError) as error:
+      with self.subTest(message=message), patch('requests.get', side_effect=[answer, answer]), self.assertRaises(SearchError) as error:
         search_places(secret, (12.345, 54.321), params_with({}))
       self.assertEqual(str(error.exception), message)
     for word in ('secret', '12.345', '54.321', 'test-token'):

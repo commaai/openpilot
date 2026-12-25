@@ -1,7 +1,9 @@
 """Search for addresses and businesses near the car, by the service that also gives navd its routes.
 The text, the position and the token are in the request's address: neither it nor an exception's text goes into a log."""
+import math
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import requests
@@ -16,6 +18,8 @@ SEARCH_URL = API_HOST.rstrip('/') + '/v1/nav/search/searchbox/v1/forward'
 MIN_QUERY_LENGTH = 3
 MAX_QUERY_LENGTH = 256  # more is refused
 MAX_PLACES = 5
+MAX_ANSWERS = 10  # the most that the service gives
+NEAR_DEG = 1.  # half the height of the box around the car that is searched for businesses, about 70 miles
 TIMEOUT = 10  # seconds
 TYPING_PAUSE = 0.4  # seconds without a new letter before a search
 
@@ -47,8 +51,48 @@ def parse_places(response: dict) -> list[dict]:
       'latitude': float(point['latitude']),
       'longitude': float(point['longitude']),
       'distance': properties.get('distance'),  # meters in a straight line, None without a position
+      'business': properties.get('feature_type') == 'poi',
     })
-  return places[:MAX_PLACES]
+  return places
+
+
+def letters(text: str) -> str:
+  """Buc-ee's and bucees are the same name."""
+  return ''.join(c for c in text.casefold() if c.isalnum())
+
+
+def nearest_first(query: str, places: list[dict], near: list[dict]) -> list[dict]:
+  """The service does not order by distance: a chain's store 250 miles away can come before the one in the next town.
+  When it takes the text for a business, the ones with that name come first, the nearest at the top. Addresses and cities keep its order."""
+  name = letters(query)
+  if name and len(places) and places[0]['business']:
+    named = {(p['latitude'], p['longitude']): p for p in places + near if p['business'] and name in letters(p['name']) and p['distance'] is not None}
+    places = sorted(named.values(), key=lambda p: p['distance']) + [p for p in places if (p['latitude'], p['longitude']) not in named]
+  return places
+
+
+def ask(request: dict) -> list[dict]:
+  response = requests.get(SEARCH_URL, params=request, timeout=TIMEOUT)
+  status = response.status_code
+  if status in (401, 403):
+    raise SearchError(NOT_ALLOWED)
+  if status == 429:
+    raise SearchError(TOO_MANY)
+  if status != 200:
+    cloudlog.error(f"place search failed, status {status}")
+    raise SearchError(f'{FAILED} ({status})')
+  return parse_places(response.json())
+
+
+def ask_near(request: dict, position: Position) -> list[dict]:
+  """The businesses around the car, or none: the search works without them."""
+  longitude, latitude = position
+  wide = NEAR_DEG / max(math.cos(math.radians(latitude)), 0.1)
+  box = longitude - wide, latitude - NEAR_DEG, longitude + wide, latitude + NEAR_DEG
+  try:
+    return ask(request | {'types': 'poi', 'bbox': ','.join(f'{x:.4f}' for x in box)})
+  except (SearchError, requests.RequestException, KeyError, IndexError, TypeError, ValueError, AttributeError):
+    return []
 
 
 def search_places(query: str, position: Position | None, params: Params) -> list[dict]:
@@ -57,22 +101,17 @@ def search_places(query: str, position: Position | None, params: Params) -> list
       'access_token': get_token(params.get("DongleId") or ''),
       'q': query[:MAX_QUERY_LENGTH],
       'auto_complete': 'true',
-      'limit': str(MAX_PLACES),
+      'limit': str(MAX_ANSWERS),
       'types': 'poi,address,street,place',
       'language': (params.get("LanguageSetting") or 'en').replace('main_', '').split('-')[0],
     }
-    if position is not None:
-      request['proximity'] = f'{position[0]},{position[1]}'
-    response = requests.get(SEARCH_URL, params=request, timeout=TIMEOUT)
-    status = response.status_code
-    if status in (401, 403):
-      raise SearchError(NOT_ALLOWED)
-    if status == 429:
-      raise SearchError(TOO_MANY)
-    if status != 200:
-      cloudlog.error(f"place search failed, status {status}")
-      raise SearchError(f'{FAILED} ({status})')
-    return parse_places(response.json())
+    if position is None:
+      return ask(request)[:MAX_PLACES]
+    request['proximity'] = f'{position[0]},{position[1]}'
+    with ThreadPoolExecutor(1) as pool:
+      near = pool.submit(ask_near, request, position)
+      places = ask(request)
+      return nearest_first(query, places, near.result())[:MAX_PLACES]
   except requests.JSONDecodeError:  # also a RequestException, but the network works
     raise SearchError(FAILED) from None
   except requests.RequestException:
