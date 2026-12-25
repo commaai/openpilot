@@ -1,7 +1,7 @@
 from enum import IntEnum
 
 import raylib_nb as rl
-from openpilot.system.ui.lib.application import FontWeight, gui_app, TextAlignment
+from openpilot.system.ui.lib.application import FontWeight, gui_app, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.button import Button, ButtonStyle
@@ -27,7 +27,8 @@ class TermsPage(Widget):
 
     self._title = Label(tr("Welcome to openpilot"), font_size=90, font_weight=FontWeight.BOLD, text_alignment=TextAlignment.LEFT)
     self._desc = Label(tr("You must accept the Terms and Conditions to use openpilot. Read the latest terms at https://comma.ai/terms before continuing."),
-                       font_size=90, font_weight=FontWeight.MEDIUM, text_alignment=TextAlignment.LEFT)
+                       font_size=90, font_weight=FontWeight.MEDIUM, text_alignment=TextAlignment.LEFT,
+                       text_alignment_vertical=TextAlignmentVertical.TOP)
 
     self._decline_btn = Button(tr("Decline"), click_callback=on_decline)
     self._accept_btn = Button(tr("Agree"), button_style=ButtonStyle.PRIMARY, click_callback=on_accept)
@@ -39,8 +40,7 @@ class TermsPage(Widget):
     self._title.render(welcome_rect)
 
     desc_x = welcome_x
-    # TODO: Label doesn't top align when wrapping
-    desc_y = welcome_y - 100
+    desc_y = welcome_y + 125
     desc_rect = rl.Rectangle(desc_x, desc_y, self._rect.width - desc_x, self._rect.height - desc_y - 250)
     self._desc.render(desc_rect)
 
