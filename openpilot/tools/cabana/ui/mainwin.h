@@ -23,11 +23,18 @@ struct GLFWwindow;
 
 class MainWindow {
 public:
-  MainWindow(GLFWwindow *window, std::unique_ptr<AbstractStream> stream, StreamLoader stream_loader, const std::string &dbc_file);
+  MainWindow(GLFWwindow *window, std::unique_ptr<AbstractStream> stream, StreamLoader stream_loader,
+             const std::string &dbc_file, bool start_in_plots = false);
   ~MainWindow();
   void draw();
   void close();  // remind unsaved changes, save state, exit
   bool exited() const { return exited_; }
+  void setPlotsActive(bool active) { plots_active_ = active; }
+  void setSkipSaveGeometry(bool skip) { skip_save_geometry_ = skip; }
+  void updateWindowTitle();
+  PlotHostState exportPlotState(const std::string &layout = {}) const;
+  void syncFromPlots(const PlotHostState &plots);
+  std::function<void(const std::string &)> on_open_plots;
   void showStatusMessage(const std::string &msg, int timeout_ms = 0);
   void loadFile(const std::string &fn, SourceSet s = SOURCE_ALL, std::function<void()> then = {});
 
@@ -46,9 +53,18 @@ public:
 private:
   bool hasStream() const { return dynamic_cast<const DummyStream *>(can) == nullptr; }
   const char *videoPanelTitle() const { return hasStream() && can->liveStreaming() ? "Live Stream" : "Video"; }
+  struct PendingPlotSeek {
+    std::optional<double> time;
+    std::optional<double> mono_time;
+    std::optional<bool> paused;
+  };
   void releaseStream();
+  void openStreamInternal(std::unique_ptr<AbstractStream> stream, const std::string &dbc_file,
+                          std::optional<PendingPlotSeek> seek, bool adopted_plot_stream);
   void startStream(std::unique_ptr<AbstractStream> stream, const std::string &dbc_file);
-  void loadStartupStream(const std::string &dbc_file);
+  void loadStartupStream(const std::string &dbc_file, std::optional<PendingPlotSeek> seek = std::nullopt,
+                         const std::string &route_label = {}, const std::string &dir_label = {});
+  void applyPendingPlotSeek();
   void remindSaveChanges(std::function<void()> then);
   void closeFile(SourceSet s, std::function<void()> then);
   void closeFile(DBCFile *dbc_file);
@@ -67,7 +83,6 @@ private:
   void findSignal();
   void toggleHelp();
   void toggleFullScreen();
-  void updateWindowTitle();
   void eventsMerged();
   void saveSessionState();
   void restoreSessionState();
@@ -130,6 +145,17 @@ private:
     Connection connection;
   } wait_dlg_;
   std::vector<std::function<void()>> next_frame_;
+  std::vector<std::string> plot_layouts_;
+  uint64_t load_gen_ = 0;
+  uint32_t last_replay_flags_ = REPLAY_FLAG_NONE;
+  bool last_auto_source_ = false;
+  bool plots_active_ = false;
+  bool skip_save_geometry_ = false;
+  bool adopted_plot_stream_ = false;
+  std::string loading_route_;
+  std::string loading_data_dir_;
+  std::optional<PendingPlotSeek> loading_seek_;
+  std::optional<PendingPlotSeek> active_plot_seek_;
   Connections connections_;
   Connections stream_connections_;
   Connections widget_connections_;
