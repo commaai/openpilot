@@ -5,7 +5,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.qr import QR
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
@@ -126,6 +126,16 @@ class PrimeScroller(NavScroller):
                       gui_app.texture("icons_mici/settings/device/green_settings.png", 64, 64)),
         GreyBigButton("", "connect lets you review recent driving footage and bookmark events."),
       ])
+
+  def show_event(self):
+    super().show_event()
+    if not self.initial_is_paired and not ui_state.ignition:
+      device.set_override_interactive_timeout(300)
+
+  def hide_event(self):
+    super().hide_event()
+    if not self.initial_is_paired:
+      device.set_override_interactive_timeout(None)
 
   def _update_layout_rects(self):
     super()._update_layout_rects()
