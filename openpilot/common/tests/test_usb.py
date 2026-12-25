@@ -105,5 +105,5 @@ class TestCallSites(unittest.TestCase):
     root = Path(__file__).resolve().parents[2]
     modeld = (root / "selfdrive/modeld/modeld.py").read_text()
     ui = (root / "selfdrive/ui/ui_state.py").read_text()
-    self.assertIn("CHESTNUT = use_chestnut_model()", modeld)
-    self.assertIn("chestnut_connected(", ui)
+    assert "CHESTNUT = use_chestnut_model()" in modeld
+    assert "chestnut_connected(" in ui

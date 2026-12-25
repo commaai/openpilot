@@ -1,4 +1,5 @@
 import capnp
+import gc
 import multiprocessing
 import numbers
 import random
@@ -57,6 +58,19 @@ class TestMessaging(OpenpilotTestCase):
     assert (time.monotonic() - msg.logMonoTime) < 0.1
     assert not msg.valid
     assert evt == msg.which()
+
+  def test_new_message_no_cyclic_garbage(self):
+    # realtime processes disable the GC, so a message only the GC can free is leaked.
+    # pycapnp 2.2 left a reference cycle behind every new_message(**kwargs) with a str value
+    gc.collect()
+    gc.disable()
+    try:
+      for _ in range(100):
+        messaging.new_message("carState", valid=True)
+        log.Event.new_message(valid=True, logMessage="x")
+      assert gc.collect() == 0
+    finally:
+      gc.enable()
 
   @parameterized.expand(events)
   def test_pub_sock(self, evt):

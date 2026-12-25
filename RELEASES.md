@@ -1,3 +1,7 @@
+Version 1.0.1 (2026-XX-XX)
+==========================
+* New Impala driving model
+
 Version 1.0 (2026-12-15)
 ========================
 * Autospeed

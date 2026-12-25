@@ -4,7 +4,7 @@
 
 ## Setup
 
-Before starting a replay, you need to authenticate with your comma account using `auth.py`. This will allow you to access your routes from the server.
+To access routes from your comma account on the server, authenticate first using `auth.py`. Local replays with `--data_dir` read from disk and do not require authentication.
 
 ```bash
 # Authenticate to access routes from your comma account:
@@ -41,38 +41,32 @@ openpilot/tools/replay/replay "5beb9b58bd12b691/0000010a--a51155e496" --data_dir
 ```
 
 ## Usage
-For more information on available options and arguments, use the help command:
+For more information on available options, use the help command (`-x` / `--playback` is clamped to `0.2` to `8`):
 
 ``` bash
 $ openpilot/tools/replay/replay -h
-Usage: openpilot/tools/replay/replay [options] route
-Mock openpilot components by publishing logged messages.
-
+Usage: replay [options] [route]
 Options:
-  -h, --help             Displays this help.
-  -a, --allow <allow>    whitelist of services to send (comma-separated)
-  -b, --block <block>    blacklist of services to send (comma-separated)
-  -c, --cache <n>        cache <n> segments in memory. default is 5
-  -s, --start <seconds>  start from <seconds>
-  -x <speed>             playback <speed>. between 0.2 - 3
-  --demo                 use a demo route instead of providing your own
-  --auto                 Auto load the route from the best available source (no video):
-                         internal, openpilotci, comma_api, car_segments, testing_closet
-  --data_dir <data_dir>  local directory with routes
-  --prefix <prefix>      set OPENPILOT_PREFIX
-  --cabin                  load cabin camera
-  --wide-road                 load wide road camera
-  --no-loop              stop at the end of the route
-  --no-cache             turn off local cache
-  --qcam                 load qcamera
-  --no-hw-decoder        disable HW video decoding
-  --no-vipc              do not output video
-  --all                  do output all messages including uiDebug, userBookmark.
-                         this may causes issues when used along with UI
-
-Arguments:
-  route                  the drive to replay. find your drives at
-                         connect.comma.ai
+  -a, --allow        Whitelist of services to send (comma-separated)
+  -b, --block        Blacklist of services to send (comma-separated)
+  -c, --cache        Cache <n> segments in memory. Default is 5
+  -s, --start        Start from <seconds>
+  -x, --playback     Playback <speed>
+      --demo         Use a demo route instead of providing your own
+      --auto         Auto load the route from the best available source (no video):
+                     internal, openpilotci, comma_api, car_segments, testing_closet
+  -d, --data_dir     Local directory with routes
+  -p, --prefix       Set OPENPILOT_PREFIX
+      --cabin        Load cabin camera (alias: --dcam)
+      --wide-road    Load wide road camera (alias: --ecam)
+      --no-loop      Stop at the end of the route
+      --no-cache     Turn off local cache
+      --qcam         Load qcamera
+      --no-hw-decoder Disable HW video decoding
+      --no-vipc      Do not output video
+      --all          Output all messages including bookmarkButton, uiDebug, userBookmark
+      --benchmark    Run in benchmark mode (process all events then exit with stats)
+  -h, --help         Show this help message
 ```
 
 ## Visualize the Replay in the openpilot UI

@@ -45,13 +45,6 @@ def sudo_write(val: str, path: str) -> None:
       subprocess.run(f"sudo su -c 'echo {val} > {path}'", shell=True)
 
 
-def sudo_read(path: str) -> str:
-  try:
-    return subprocess.check_output(["sudo", "cat", "--", path], encoding='utf8').strip()
-  except Exception:
-    return ""
-
-
 class MovingAverage:
   def __init__(self, window_size: int):
     self.window_size: int = window_size

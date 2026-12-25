@@ -2,7 +2,7 @@
 
 ## System Requirements
 
-openpilot supports Linux alongside the [supported embedded hardware](https://github.com/commaai/openpilot#running-on-a-dedicated-device-in-a-car).
+openpilot supports Linux alongside the [supported embedded hardware](https://github.com/commaai/openpilot#using-openpilot-in-a-car).
 
 Most of openpilot should work natively on macOS. On Windows, you can use WSL for a nearly native Linux experience.
 
