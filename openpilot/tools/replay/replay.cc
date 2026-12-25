@@ -340,7 +340,7 @@ std::vector<Event>::const_iterator Replay::publishEvents(std::vector<Event>::con
   uint64_t loop_start_ts = nanos_since_boot();
   double prev_replay_speed = speed_;
 
-  for (; !interrupt_requested_ && first != last; ++first) {
+  for (; first != last; ++first) {
     const Event &evt = *first;
 
     int segment = toSeconds(evt.mono_time) / 60;
@@ -366,29 +366,30 @@ std::vector<Event>::const_iterator Replay::publishEvents(std::vector<Event>::con
       last_processed_segment = segment;
     }
 
+    const bool has_socket = sockets_[evt.which] != nullptr;
+    if (has_socket) {
+      const uint64_t current_nanos = nanos_since_boot();
+      const int64_t time_diff = (evt.mono_time - evt_start_ts) / speed_ - (current_nanos - loop_start_ts);
+
+      // Reset timestamps for potential synchronization issues:
+      // - A negative time_diff may indicate slow execution or system wake-up,
+      // - A time_diff exceeding 1 second suggests a skipped segment.
+      if ((time_diff < -1e9 || time_diff >= 1e9) || speed_ != prev_replay_speed) {
+        evt_start_ts = evt.mono_time;
+        loop_start_ts = current_nanos;
+        prev_replay_speed = speed_;
+      } else if (time_diff > 0 && !hasFlag(REPLAY_FLAG_BENCHMARK)) {
+        // Skip sleep in benchmark mode for maximum throughput
+        precise_nano_sleep(time_diff, interrupt_requested_);
+      }
+    }
+
+    // Resume uses upper_bound. Finish any equal keys, but don't advance past an interrupted wait.
+    if (interrupt_requested_ && (evt.mono_time != cur_mono_time_ || evt.which != cur_which_)) break;
     cur_mono_time_ = evt.mono_time;
     cur_which_ = evt.which;
 
-    // Skip events if socket is not present
-    if (!sockets_[evt.which]) continue;
-
-    const uint64_t current_nanos = nanos_since_boot();
-    const int64_t time_diff = (evt.mono_time - evt_start_ts) / speed_ - (current_nanos - loop_start_ts);
-
-    // Reset timestamps for potential synchronization issues:
-    // - A negative time_diff may indicate slow execution or system wake-up,
-    // - A time_diff exceeding 1 second suggests a skipped segment.
-    if ((time_diff < -1e9 || time_diff >= 1e9) || speed_ != prev_replay_speed) {
-      evt_start_ts = evt.mono_time;
-      loop_start_ts = current_nanos;
-      prev_replay_speed = speed_;
-    } else if (time_diff > 0 && !hasFlag(REPLAY_FLAG_BENCHMARK)) {
-      // Skip sleep in benchmark mode for maximum throughput
-      precise_nano_sleep(time_diff, interrupt_requested_);
-    }
-
-    if (interrupt_requested_) break;
-
+    if (!has_socket) continue;
     if (evt.eidx_segnum == -1) {
       publishMessage(&evt);
     } else if (camera_server_) {
