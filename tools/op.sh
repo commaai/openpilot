@@ -179,6 +179,34 @@ function op_before_cmd() {
   fi
 }
 
+# in a new worktree, copy the submodules from the main checkout instead of downloading them again
+function op_copy_submodules() {
+  local common gitdir src dst tmp
+  common="$(git rev-parse --path-format=absolute --git-common-dir)"
+  gitdir="$(git rev-parse --path-format=absolute --git-dir)"
+  if [[ "$common" == "$gitdir" ]]; then
+    return 0
+  fi
+
+  mkdir -p "$gitdir/modules"
+  for src in "$common"/modules/*/; do
+    src="${src%/}"
+    dst="$gitdir/modules/$(basename "$src")"
+    if [[ ! -d "$src/objects" || -e "$dst" ]]; then
+      continue
+    fi
+
+    # objects never change, so they can be hard links on the same filesystem. git appends to logs, so leave those out
+    tmp="$(mktemp -d "$gitdir/modules/.copy-XXXXXX")"
+    if (cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name objects ! -name worktrees ! -name logs ! -name index ! -name '*.lock' -exec cp -r {} "$tmp/" \;) &&
+       { cp -rl "$src/objects" "$tmp/objects" 2>/dev/null || { rm -rf "$tmp/objects" && cp -r "$src/objects" "$tmp/objects"; }; }; then
+      mv "$tmp" "$dst"
+    else
+      rm -rf "$tmp"  # git submodule update downloads it
+    fi
+  done
+}
+
 function op_setup() {
   echo "Installing op system-wide..."
   OP_SH="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )/op.sh"
@@ -201,6 +229,7 @@ EOF
   # (pandacan, opendbc, msgq, ...) live in the submodule checkouts.
   echo "Getting git submodules..."
   st="$(date +%s)"
+  op_copy_submodules
   if ! retry 3 git submodule update --jobs 4 --init --recursive; then
     echo -e " ↳ [${RED}✗${NC}] Getting git submodules failed!"
     return 1
