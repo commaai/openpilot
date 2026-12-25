@@ -77,6 +77,25 @@ def test_strips():
   assert not np.array_equal(grid, side.grid)
 
 
+def test_the_table_stays_while_the_calibration_hardly_moves():
+  """small steps of the live calibration: the same table and the same bytes; .02 deg away from the table's calibration, also in many small
+  steps, a new table with the bytes of a fresh start"""
+  cam, rng = DEVICE_CAMERAS[('mici', 'os04c10')].wide_road, np.random.default_rng(3)
+  luma, rpy = rng.integers(0, 256, (cam.height, cam.width), dtype=np.uint8), np.array([0., .02, -.01])
+  side = SideStrips(cam.intrinsics)
+  side.calibrate(rpy)
+  first, table = side.extract(luma, wide=True), side.table
+  for k in range(1, 7):   # .003 deg a step, as in the car
+    side.calibrate(rpy + [0., np.radians(.003) * k, 0.])
+    same = side.extract(luma, wide=True)
+    assert side.table is table and np.array_equal(same[0], first[0]) and np.array_equal(same[1], first[1])
+  moved, fresh = rpy + [0., np.radians(.003) * 7, 0.], SideStrips(cam.intrinsics)
+  side.calibrate(moved)
+  fresh.calibrate(moved)
+  got, want = side.extract(luma, wide=True), fresh.extract(luma, wide=True)
+  assert side.table is not table and np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+
+
 def test_encoder_matches_plain_conv():
   # the matmul encoder against the direct sum over kernel taps
   enc = Head().side

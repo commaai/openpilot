@@ -33,6 +33,7 @@ PIXELS = np.stack([*np.mgrid[0:SIZE, 0:SIZE][::-1].reshape(2, -1), np.ones(SIZE 
 PIX_TO_RAY = np.array([[0., 0., 1.], [1 / FL, 0., -SIZE / 2 / FL], [0., 1 / FL, -CY / FL]])
 
 
+TABLE_STEP = np.radians(.02)   # 1/20 pixel of the pictures
 WIDE_SIZE = 304
 _ANGLE, _DOWN = np.meshgrid((np.arange(WIDE_SIZE) - WIDE_SIZE / 2) / FL, (np.arange(SIZE) - CY) / FL)
 WIDE_RAYS = np.stack([np.cos(_ANGLE), np.sin(_ANGLE), _DOWN]).reshape(3, -1)   # forward, right, down in the calibrated frame
@@ -64,7 +65,9 @@ class SideStrips:
 
   def calibrate(self, rpy):
     rpy = np.asarray(rpy, dtype=float)
-    if self.rpy is not None and np.array_equal(rpy, self.rpy):
+    # the table costs 5 ms in the frame that makes it, and the live calibration moves by .001 to .01 deg every few seconds: the table stays until
+    # the calibration is TABLE_STEP away from the one it was made for
+    if self.rpy is not None and np.abs(rpy - self.rpy).max() <= TABLE_STEP:
       return
     grids = []
     for m in strip_warps(rpy, self.intrinsics):
