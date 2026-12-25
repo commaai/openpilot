@@ -703,7 +703,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "opendbc", marker = "extra == 'submodules'", editable = "opendbc_repo" },
     { name = "pandacan", marker = "extra == 'submodules'", editable = "panda" },
-    { name = "pycapnp", specifier = "==2.3.0" },
+    { name = "pycapnp", specifier = ">=2.3.0" },
     { name = "pyjwt", extras = ["crypto"] },
     { name = "rednose", marker = "extra == 'submodules'", editable = "rednose_repo" },
     { name = "requests" },

@@ -22,7 +22,7 @@ dependencies = [
 
   # core
   "scons",
-  "pycapnp==2.3.0",
+  "pycapnp>=2.3.0",
   "numpy >=2.0",
 
   # vendored native dependencies
