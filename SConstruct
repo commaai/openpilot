@@ -1,3 +1,5 @@
+import atexit
+import contextlib
 import os
 import subprocess
 import sys
@@ -235,20 +237,22 @@ Export('envNanobind')
 
 Export('env', 'arch', 'acados', 'ffmpeg_libs')
 
-# Setup cache dir
-cache_dir = '/data/scons_cache' if arch == "comma_arm64" else '/tmp/scons_cache'
-cache_size_limit = 4e9 if "CI" in os.environ else 2e9
+# Setup cache dir, shared by all checkouts
+cache_dir = '/data/scons_cache' if arch == "comma_arm64" else os.path.expanduser('~/.cache/openpilot_scons')
+cache_size_limit = 2e9 if arch == "comma_arm64" else 20e9
 CacheDir(cache_dir)
 Clean(["."], cache_dir)
 
-def prune_cache_dir(target=None, source=None, env=None):
-  cache_files = sorted((os.path.join(root, f) for root, _, files in os.walk(cache_dir) for f in files), key=os.path.getmtime)
-  cache_size = sum(os.path.getsize(f) for f in cache_files)
-  for f in cache_files:
-    if cache_size < cache_size_limit:
-      break
-    cache_size -= os.path.getsize(f)
-    os.unlink(f)
+@atexit.register
+def prune_cache_dir():
+  with contextlib.suppress(FileNotFoundError):  # another checkout can be changing the cache
+    cache_files = sorted((os.path.join(root, f) for root, _, files in os.walk(cache_dir) for f in files), key=os.path.getmtime)
+    cache_size = sum(os.path.getsize(f) for f in cache_files)
+    for f in cache_files:
+      if cache_size < cache_size_limit:
+        break
+      cache_size -= os.path.getsize(f)
+      os.unlink(f)
 
 # ********** start building stuff **********
 
@@ -334,4 +338,3 @@ def progress_function(node):
   sys.stderr.flush()
 
 Progress(progress_function)
-AddPostAction(BUILD_TARGETS or [Dir('.')], prune_cache_dir)

@@ -14,8 +14,10 @@ Import('env', 'arch', 'common', 'messaging', 'visionipc', 'cereal', 'replay_lib'
 jot_env = env.Clone()
 jot_env["LIBPATH"] += [imgui.MESA_DIR, libusb.LIB_DIR]
 jot_env["CPPPATH"] += [imgui.INCLUDE_DIR, libusb.INCLUDE_DIR]
-jot_env["CXXFLAGS"] += [
-  "-DGLFW_INCLUDE_NONE",
+jot_env["CXXFLAGS"] += ["-DGLFW_INCLUDE_NONE"]
+# only these files need absolute paths. the rest can come from another checkout's build cache
+path_srcs = ["common.cc", "icons.cc"]
+path_flags = [
   '-DJOTP_REPO_ROOT=\'"%s"\'' % os.path.realpath(BASEDIR),
   '-DBOOTSTRAP_ICONS_TTF=\'"%s"\'' % bootstrap_icons.TTF_PATH,
 ]
@@ -108,7 +110,8 @@ if arch == "Darwin":
 else:
   libs += ["GL", "dl"]
 
-program = jot_env.Program("jotpluggler", jot_env.Glob("*.cc"), LIBS=libs)
+path_objs = jot_env.Object(path_srcs, CXXFLAGS=jot_env["CXXFLAGS"] + path_flags)
+program = jot_env.Program("jotpluggler", path_objs + jot_env.Glob("*.cc", exclude=path_srcs), LIBS=libs)
 jot_env.Depends(program, generated_dbc_stamp)
 jot_env.Depends(program, car_fingerprint_to_dbc)
 jot_env.Depends(program, event_extractors)
