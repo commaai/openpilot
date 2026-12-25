@@ -37,6 +37,20 @@ def host():
 
 class TestFileDownload(OpenpilotTestCase):
 
+  @parameterized.expand([(cache, pos) for cache in (True, False) for pos in (0, 7, url_file_module.CHUNK_SIZE)],
+                        names=("cache", "pos"))
+  def test_read_zero(self, cache, pos, mocker):
+    file = URLFile("https://example.invalid/test", cache=cache)
+    file.seek(pos)
+
+    request = mocker.patch.object(file, "_request", side_effect=AssertionError("Unexpected request"))
+    cache_root = mocker.patch.object(Paths, "download_cache_root", side_effect=AssertionError("Unexpected cache access"))
+
+    assert file.read(0) == b""
+    assert file.tell() == pos
+    request.assert_not_called()
+    cache_root.assert_not_called()
+
   def test_pipeline_defaults(self, host):
     # TODO: parameterize the defaults so we don't rely on hard-coded values in xx
 
