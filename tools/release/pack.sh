@@ -9,6 +9,17 @@ APPS="setup reset updater"
 
 ROOT=$(realpath "$(dirname "$0")/../..")
 
+# setup's QR scanner reads the cabin camera over VisionIPC, from a camerad it starts itself
+# (openpilot isn't installed yet). both come from openpilot's scons build
+MSGQ_EXTS=("$ROOT"/msgq_repo/msgq/_ipc.*so "$ROOT"/msgq_repo/msgq/visionipc/_visionipc.*so)
+for ext in "${MSGQ_EXTS[@]}"; do
+  if [ ! -f "$ext" ]; then
+    echo "msgq isn't built, run scons first" >&2
+    exit 1
+  fi
+done
+CAMERAD="$ROOT/openpilot/system/camerad/camerad"  # only built on comma devices
+
 # openpilot's deps from uv.lock, without the submodules (tinygrad, msgq, ...)
 VENV=${XDG_CACHE_HOME:-$HOME/.cache}/openpilot-pack/venv
 export UV_PROJECT_ENVIRONMENT="$VENV"
@@ -27,8 +38,10 @@ tar -h -C "$ROOT" -cf - --exclude=__pycache__ --exclude='*.so' --exclude=openpil
   --exclude=openpilot/selfdrive/assets/training --exclude=openpilot/selfdrive/modeld/models \
   --exclude=openpilot/common/hardware/comma/updater \
   openpilot opendbc_repo/opendbc | tar -C "$SRC" -xf -
+# msgq with its compiled extensions
+tar -C "$ROOT" -cf - --exclude=__pycache__ --exclude=tests msgq_repo/msgq | tar -C "$SRC" -xf -
 cd "$SRC"
-export PYTHONPATH="$SRC:$SRC/opendbc_repo"
+export PYTHONPATH="$SRC:$SRC/opendbc_repo:$SRC/msgq_repo"
 
 # raylib picks its backend at runtime. the comma one is only in arm64 wheels
 RAYLIB=$(python -c "import importlib.util, os; print(os.path.dirname(importlib.util.find_spec('raylib_nb').origin))")
@@ -48,6 +61,11 @@ for ext in png ttf otf fnt json capnp mo po; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
 done
 
+# AGNOS's cc is clang, but nuitka only recognizes it by name: as "cc" it falls back to C++ mode, which fails
+if [ -z "${CC:-}" ] && command -v clang > /dev/null; then
+  export CC=clang
+fi
+
 # nuitka's zstd takes ~1GB per job, and comma devices have ~4GB
 JOBS=$(awk -v cpus="$(nproc)" '/MemAvailable/ { jobs = int($2 / 1500000); print (jobs < 1 ? 1 : (jobs > cpus ? cpus : jobs)) }' /proc/meminfo)
 
@@ -64,6 +82,11 @@ rm -rf "$DIST"
 mv "$SRC/build/setup.dist" "$DIST"
 mv "$DIST/agnos-apps.bin" "$DIST/agnos-apps"
 cp "$SRC/build/agnos-apps" "$OUT_DIR/updater"
+if [ -f "$CAMERAD" ]; then
+  cp "$CAMERAD" "$DIST/camerad"
+else
+  echo "warning: no camerad build, setup's QR scanner will have no camera" >&2
+fi
 # debug symbols are most of the libraries' size
 find "$DIST" -name '*.so*' -type f -exec strip --strip-unneeded {} +
 
