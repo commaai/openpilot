@@ -176,19 +176,22 @@ def manager_thread() -> None:
       break
 
 
-def main() -> None:
+def main() -> int:
   manager_init()
   if os.getenv("PREPAREONLY") is not None:
-    return
+    return 0
 
   # SystemExit on sigterm
   signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
 
+  # return non-zero if we crashed, so launch_chffrplus.sh restarts manager
+  exit_code = 0
   try:
     manager_thread()
   except Exception:
     traceback.print_exc()
     cloudlog.exception("crash")
+    exit_code = 1
   finally:
     manager_cleanup()
 
@@ -202,13 +205,18 @@ def main() -> None:
   elif params.get_bool("DoShutdown"):
     cloudlog.warning("shutdown")
     HARDWARE.shutdown()
+  else:
+    return exit_code
+
+  return 0
 
 
 if __name__ == "__main__":
   unblock_stdout()
 
+  exit_code = 0
   try:
-    main()
+    exit_code = main()
   except KeyboardInterrupt:
     print("got CTRL-C, exiting")
   except Exception:
@@ -229,4 +237,4 @@ if __name__ == "__main__":
     raise
 
   # manual exit because we are forked
-  sys.exit(0)
+  sys.exit(exit_code)

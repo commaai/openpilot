@@ -92,7 +92,16 @@ function launch {
   if [ ! -f "$DIR/prebuilt" ]; then
     ./build.py
   fi
-  ./manager.py
+  # restart manager if it exits unexpectedly
+  while true; do
+    ./manager.py
+    ret=$?
+    if [ "$ret" -eq 0 ]; then
+      break
+    fi
+    echo "manager exited unexpectedly with status $ret, restarting"
+    sleep 1
+  done
 
   # if broken, keep on screen error
   while true; do sleep 1; done
