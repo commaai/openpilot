@@ -14,6 +14,7 @@ class ThermalZone:
   name: str             # a.k.a type
   scale: float = 1000.  # scale to get degrees in C
   zone_number = -1
+  last_temp: float = 0.
 
   def read(self) -> float:
     if self.zone_number < 0:
@@ -27,9 +28,13 @@ class ThermalZone:
 
     try:
       with open(f"/sys/devices/virtual/thermal/thermal_zone{self.zone_number}/temp") as f:
-        return int(f.read()) / self.scale
+        self.last_temp = int(f.read()) / self.scale
     except FileNotFoundError:
       return 0
+    except (OSError, ValueError):
+      # transient read failure (e.g. SPMI/PMIC transaction error), reuse the last good reading
+      pass
+    return self.last_temp
 
 @dataclass
 class ThermalConfig:
