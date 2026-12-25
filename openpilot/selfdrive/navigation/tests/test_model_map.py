@@ -357,6 +357,61 @@ class TestModelMap(unittest.TestCase):
     self.assertEqual(limits_at(np.empty(0), distance, 30.), (0, 0, 0))
 
 
+class TestPlaceAtACorner(unittest.TestCase):
+  """The place on the route at a sharp corner, 120 m north and then to a side (modeld/parallax/routeplace.py): ModelMap.place at every fix"""
+
+  def drive(self, angle, beside, speed, goes, trained=3):
+    """meters of the car past the corner when the route was lost first, None = never. goes: 'on' = the car misses the turn, 'turns' = it takes it"""
+    way, corner = np.radians(angle), 120.
+    line = np.array([(0, 0), (0, corner), (300 * np.sin(way), corner + 300 * np.cos(way))])
+    m = ModelMap({'nav.roads_only': np.array([trained], np.float32)})
+    m.course.save = False
+    m.set_route(SimpleNamespace(maneuvers=[], speedLimits=[]), RouteTracker(line * NORTH))
+    place, heading, radius, places = np.array([beside, 60.]), 0., 9., []
+    for i in range(int(110 / speed / .05)):
+      t = 100 + i * .05
+      if (goes == 'turns' and place[1] >= corner - radius * np.tan(abs(way) / 2)) or heading:
+        heading = float(np.clip(heading + np.sign(angle) * np.degrees(speed * .05 / radius), -abs(angle), abs(angle)))
+      place = place + speed * .05 * np.array([np.sin(np.radians(heading)), np.cos(np.radians(heading))])
+      places.append((place, heading))
+      m.drive(t, speed)
+      if i < 5:
+        continue
+      (x, y), bearing = places[-1 - round(model_map.GPS_DELAY_S / .05)]
+      gps = SimpleNamespace(longitude=x * NORTH, latitude=y * NORTH, bearingDeg=bearing % 360, speed=speed, horizontalAccuracy=2.)
+      m.course.turn(gps, False, t, speed, 0.)
+      if m.place(gps, t, t, speed, speed) is None:
+        return place[1] - corner
+    return None
+
+  def setUp(self):
+    home = self.enterContext(tempfile.TemporaryDirectory())
+    self.enterContext(patch.object(course.Paths, 'comma_home', return_value=home))
+    self.enterContext(patch.object(course, 'PC', True))
+
+  def test_the_route_stays_until_the_corner(self):
+    for angle in (75, 90, 103):
+      for side in (-1, 1):
+        for speed in (4., 8., 13.):  # 4 m beside the line, on the side of the turn: nearer to the road after the corner than to its own
+          lost = self.drive(side * angle, side * 4., speed, 'on')
+          with self.subTest(angle=angle, side=side, speed=speed):
+            assert lost is not None
+            self.assertGreater(lost, -.5)
+            self.assertLess(lost, 12.)  # a missed turn is noticed soon
+
+  def test_the_route_stays_in_the_turn(self):
+    for angle in (75, 90, 103):
+      for beside in (-4., 0., 4.):
+        for speed in (4., 8.):
+          with self.subTest(angle=angle, beside=beside, speed=speed):
+            self.assertIsNone(self.drive(angle, beside, speed, 'turns'))
+
+  def test_older_heads_keep_their_place(self):
+    lost = self.drive(103, 4., 4., 'on', trained=1)
+    assert lost is not None
+    self.assertLess(lost, -2.)  # as in their training: the nearest spot of the route is the place
+
+
 class TestTileLoader(unittest.TestCase):
   def test_sections(self):
     renderer = MagicMock(zoom=ZOOM)

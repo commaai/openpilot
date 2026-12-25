@@ -1,6 +1,8 @@
 """Planar geometry for routes, and route-relative map pose and progress tracking."""
 import numpy as np
 
+from openpilot.selfdrive.modeld.parallax import routeplace
+
 METERS_PER_DEGREE = 2 * np.pi * 6371008.8 / 360  # mean Earth radius, as Mapbox measures distances
 
 # Training renders the map on the route rather than at the measured position:
@@ -58,16 +60,27 @@ class RouteTracker:
     self.path = local_meters(self.route, self.route[0])
     self.distance = cumulative_distance(self.route)
     self.progress = -np.inf  # the first fix may land anywhere on the route
+    self.sure = True  # the progress is the nearest spot, see routeplace.py
+    self.course: float | None = None  # degrees, where the car points; None = not known, then the nearest spot is always the place
+    self.driven = self.driven_then = 0.  # meters forward since the start: now, and at the last fix
+
+  def look(self, course: float | None, driven: float) -> None:
+    """The car's own course and its distance driven forward, before the fixes are projected."""
+    self.course, self.driven = course, driven
 
   def project(self, longitude: float, latitude: float) -> float:
-    """Advance to the nearest spot on the route within the window ahead of the previous progress."""
+    """Advance to the nearest spot on the route within the window ahead of the previous progress, by the rule of routeplace.py."""
     near = np.flatnonzero((self.distance[1:] >= self.progress + PROJECTION_WINDOW[0]) & (self.distance[:-1] <= self.progress + PROJECTION_WINDOW[1]))
     if not len(near):  # only before the first fix, when the progress is still -inf
       near = np.arange(len(self.path) - 1)
     point = local_meters([longitude, latitude], self.route[0])
     segment, along, _ = nearest_segment(self.path[near], self.path[near + 1], point)
     segment = near[segment]
-    self.progress = max(self.progress, self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment]))
+    nearest = float(self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment]))
+    same_way = routeplace.goes_the_way(self.path, self.distance, nearest, self.course)
+    last = (self.progress, self.sure) if np.isfinite(self.progress) else None
+    self.progress, self.sure = routeplace.step(last, nearest, same_way, self.driven - self.driven_then)
+    self.driven_then = self.driven
     return self.progress
 
   def pose(self, progress: float) -> tuple[float, float, float]:

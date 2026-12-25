@@ -246,6 +246,8 @@ class ModelMap:
     """Meters along the route at now + LEAD_S, or None when the car is not on it."""
     fix_time = received - GPS_DELAY_S
     if self.progress is None or self.progress[0] != received:
+      if self.trained >= 2:  # the older heads keep the place that their maps had in training
+        self.tracker.look(self.course.degrees, self.driven_at(fix_time))
       s = self.tracker.project(gps.longitude, gps.latitude)
       point = local_meters([gps.longitude, gps.latitude], self.tracker.route[0])
       spot = [np.interp(s, self.tracker.distance, self.tracker.path[:, axis]) for axis in (0, 1)]
