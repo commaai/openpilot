@@ -6,6 +6,7 @@ import datetime
 import subprocess
 import shutil
 import signal
+import stat
 import fcntl
 import time
 import threading
@@ -30,6 +31,10 @@ OVERLAY_MERGED = os.path.join(STAGING_ROOT, "merged")
 FINALIZED = os.path.join(STAGING_ROOT, "finalized")
 
 OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
+
+# git and LFS objects are never written in place, only replaced
+OBJECT_FILE = re.compile(r"(.*/)?\.git/(.*/)?objects/(pack/pack-|[0-9a-f]{2}/).*")
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 
 # do not allow to engage after this many hours onroad and this many routes
 HOURS_NO_CONNECTIVITY_MAX = 27
@@ -174,6 +179,32 @@ def init_overlay() -> None:
   cloudlog.info(f"git diff output:\n{git_diff}")
 
 
+def is_missing(lfs_file: str) -> bool:
+  try:
+    with open(lfs_file, "rb") as f:
+      return f.read(len(LFS_POINTER)) == LFS_POINTER
+  except FileNotFoundError:
+    return True
+
+
+def link_or_copy(src: str, dst: str) -> str:
+  # Objects are most of the tree, so hard link them to the file below the overlay.
+  # Everything else must be a real copy, since it can be edited in BASEDIR.
+  path = os.path.relpath(src, OVERLAY_MERGED)
+  if OBJECT_FILE.fullmatch(path):
+    merged = os.lstat(src)
+    for layer in (OVERLAY_UPPER, BASEDIR):
+      layer_file = os.path.join(layer, path)
+      try:
+        st = os.lstat(layer_file)
+        if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (merged.st_size, merged.st_mtime_ns):
+          os.link(layer_file, dst)
+          return dst
+      except OSError:
+        continue
+  return shutil.copy2(src, dst)
+
+
 def finalize_update() -> None:
   """Take the current OverlayFS merged view and finalize a copy outside of
   OverlayFS, ready to be swapped-in at BASEDIR. Copy using shutil.copytree"""
@@ -185,7 +216,7 @@ def finalize_update() -> None:
   # Copy the merged overlay view and set the update ready flag
   if os.path.exists(FINALIZED):
     shutil.rmtree(FINALIZED)
-  shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True)
+  shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True, copy_function=link_or_copy)
 
   run(["git", "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
@@ -193,7 +224,9 @@ def finalize_update() -> None:
   cloudlog.info("Starting git cleanup in finalized update")
   t = time.monotonic()
   try:
-    run(["git", "gc"], FINALIZED)
+    # A full gc rewrites the whole history. Only repack once there are many
+    # loose objects or packs, and leave the big pack alone.
+    run(["git", "-c", "gc.auto=6700", "-c", "gc.bigPackThreshold=100m", "gc", "--auto"], FINALIZED)
     lfs = os.path.join(FINALIZED, "tools/lfs.sh")
     run([lfs, "prune"] if os.path.isfile(lfs) else ["git", "lfs", "prune"], FINALIZED)
     cloudlog.event("Done git cleanup", duration=time.monotonic() - t)
@@ -254,7 +287,7 @@ class Updater:
   def update_ready(self) -> bool:
     consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
     if consistent_file.is_file():
-      hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
+      hash_mismatch = self.get_commit_hash(BASEDIR) != self.get_commit_hash(FINALIZED)
       branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
       on_target_branch = self.get_branch(FINALIZED) == self.target_branch
       return ((hash_mismatch or branch_mismatch) and on_target_branch)
@@ -263,10 +296,24 @@ class Updater:
   @property
   def update_available(self) -> bool:
     if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
-      return hash_mismatch or branch_mismatch
+      return not self.up_to_date
     return False
+
+  @property
+  def up_to_date(self) -> bool:
+    # the target is ready to be swapped in, or already running
+    finalized = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
+    return self.is_target(OVERLAY_MERGED) and self.is_target(FINALIZED if finalized else BASEDIR)
+
+  def is_target(self, path: str) -> bool:
+    """The target branch is checked out at path, with all its submodules and LFS files"""
+    if (self.get_branch(path), self.get_commit_hash(path)) != (self.target_branch, self.branches[self.target_branch]):
+      return False
+
+    # don't write to BASEDIR's git index, that looks like a local modification
+    submodules = run(["git", "--no-optional-locks", "submodule", "status", "--recursive"], path)
+    lfs_files = run(["git", "ls-files", ":(attr:filter=lfs)"], path).splitlines()
+    return all(line.startswith(" ") for line in submodules.splitlines()) and not any(is_missing(os.path.join(path, f)) for f in lfs_files)
 
   def get_branch(self, path: str) -> str:
     return run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path).rstrip()
@@ -372,6 +419,10 @@ class Updater:
       cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
 
   def fetch_update(self) -> None:
+    if self.up_to_date:
+      cloudlog.info("already up to date, nothing to fetch")
+      return
+
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...", block=True)
@@ -412,6 +463,10 @@ class Updater:
     if AGNOS:
       handle_agnos_update()
 
+    if self.up_to_date:
+      cloudlog.info("already running this version, nothing to finalize")
+      return
+
     # Create the finalized, ready-to-swap update
     self.params.put("UpdaterState", "finalizing update...", block=True)
     finalize_update()
@@ -444,9 +499,6 @@ def main() -> None:
     updater = Updater()
     update_failed_count = 0 # TODO: Load from param?
     wait_helper = WaitTimeHelper()
-
-    # invalidate old finalized update
-    set_consistent_flag(False)
 
     # set initial state
     params.put("UpdaterState", "idle", block=True)
@@ -496,7 +548,9 @@ def main() -> None:
           returncode=e.returncode
         )
         exception = f"command failed: {e.cmd}\n{e.output}"
-        OVERLAY_INIT.unlink(missing_ok=True)
+        # a failed check doesn't touch the overlay, so keep it and an update that's ready
+        if e.cmd[:2] != ["git", "ls-remote"]:
+          OVERLAY_INIT.unlink(missing_ok=True)
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
