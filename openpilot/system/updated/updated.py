@@ -187,7 +187,7 @@ def is_missing(lfs_file: str) -> bool:
     return True
 
 
-def link_or_copy(src: str, dst: str) -> str:
+def link_or_copy(src: str, dst: str, link_dates: dict[str, int]) -> str:
   # Objects are most of the tree, so hard link them to the file below the overlay.
   # Everything else must be a real copy, since it can be edited in BASEDIR.
   path = os.path.relpath(src, OVERLAY_MERGED)
@@ -199,6 +199,7 @@ def link_or_copy(src: str, dst: str) -> str:
         st = os.lstat(layer_file)
         if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (merged.st_size, merged.st_mtime_ns):
           os.link(layer_file, dst)
+          link_dates[layer_file] = st.st_mtime_ns
           return dst
       except OSError:
         continue
@@ -216,7 +217,8 @@ def finalize_update() -> None:
   # Copy the merged overlay view and set the update ready flag
   if os.path.exists(FINALIZED):
     shutil.rmtree(FINALIZED)
-  shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True, copy_function=link_or_copy)
+  link_dates: dict[str, int] = {}
+  shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True, copy_function=lambda src, dst: link_or_copy(src, dst, link_dates))
 
   run(["git", "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
@@ -232,6 +234,16 @@ def finalize_update() -> None:
     cloudlog.event("Done git cleanup", duration=time.monotonic() - t)
   except subprocess.CalledProcessError:
     cloudlog.exception(f"Failed git cleanup, took {time.monotonic() - t:.3f} s")
+
+  # git and lfs.py set the date of objects they use, which also sets it in BASEDIR.
+  # launch_chffrplus.sh skips the update if anything in BASEDIR's .git is new.
+  for path, mtime in link_dates.items():
+    if os.path.isfile(path) and os.stat(path).st_mtime_ns != mtime:
+      os.utime(path, ns=(mtime, mtime))
+
+  new_files = run(["find", os.path.join(BASEDIR, ".git"), "-newer", str(OVERLAY_INIT)]).splitlines()
+  if new_files:
+    raise RuntimeError(f"openpilot was modified while finalizing the update: {new_files[:10]}")
 
   set_consistent_flag(True)
   cloudlog.info("done finalizing overlay")

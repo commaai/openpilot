@@ -189,6 +189,53 @@ class TestUpdated(OpenpilotTestCase):
           f.write(b"edited")
     device.check(device.finalized, commit)
 
+  @parameterized.expand([False, True])
+  def test_dates_set_while_finalizing(self, delete):
+    """git and lfs.py set the date of objects they use, or delete them after. BASEDIR has to stay as it was"""
+    device, monkeypatch = self._fixture("device"), self._fixture("monkeypatch")
+    run = updated.run
+
+    def run_and_touch(cmd, cwd=None):
+      if cwd == updated.FINALIZED and not (device.finalized / ".overlay_consistent").exists():
+        for path in (device.finalized / ".git").rglob("*"):
+          if path.is_file():
+            path.touch()
+        if delete:
+          (device.finalized / ".git/lfs/objects" / unused).unlink(missing_ok=True)
+      return run(cmd, cwd)
+
+    digest = hashlib.sha256(b"unused").hexdigest()
+    unused = f"{digest[:2]}/{digest[2:4]}/{digest}"
+    (device.basedir / ".git/lfs/objects" / unused).parent.mkdir(parents=True)
+    (device.basedir / ".git/lfs/objects" / unused).write_bytes(b"unused")
+    commit = device.commit("2")
+    monkeypatch.setattr(updated, "run", run_and_touch)
+    device.update()
+    assert device.installs_update
+    device.reboot()
+    device.check(device.basedir, commit)
+
+  def test_modified_while_finalizing(self, device, monkeypatch):
+    run = updated.run
+    edits = [lambda: git(device.basedir, "config", "edited.here", "1")]
+
+    def run_and_edit(cmd, cwd=None):
+      if cwd == updated.FINALIZED and edits:
+        edits.pop()()
+      return run(cmd, cwd)
+
+    monkeypatch.setattr(updated, "run", run_and_edit)
+    commit = device.commit("2")
+    with self.assertRaises(RuntimeError):
+      device.update()
+    assert not device.installs_update
+
+    # the next round has it
+    device.update()
+    assert device.installs_update
+    device.reboot()
+    device.check(device.basedir, commit)
+
   def test_changes_branch_and_goes_back(self, device):
     first = device.commit("2")
     git(device.remote, "checkout", "-qb", "other")
