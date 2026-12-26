@@ -106,6 +106,21 @@ def view_checks():
     path = reality_view.path_of(SimpleNamespace(position=big, parallaxPlan=SimpleNamespace(x=10 * np.sin(ours), y=-10 * (1 - np.cos(ours)))))
     np.testing.assert_allclose(path[1:], np.stack((10 * np.sin(ours), 10 * (1 - np.cos(ours)), -0.4 * ours), 1), atol=0.02)
 
+    # a flat road, the comma 1.5 degrees nose down: the view draws that road falling away, and the path stays on it
+    x, mount = np.linspace(0, 80, 33), np.radians(-1.5)
+
+    def flat(nod=0.0, end=80.0):
+      far = x * end / 80
+      model = SimpleNamespace(position=SimpleNamespace(x=far, y=0 * far, z=far * np.tan(nod)), parallaxPlan=SimpleNamespace(x=[], y=[]))
+      return reality_view.path_of(model, mount)
+    np.testing.assert_allclose(flat()[:, 2], x * np.tan(mount))
+    # a bump: 1 degree up and down 1.5 times a second. Then a short plan of a car that stops, and a long one again: no slope from before beyond its end
+    slopes, times = reality_view.Slopes(), np.arange(0, 4, 0.05)
+    ends = np.array([slopes.steady(flat(np.radians(np.sin(2 * np.pi * 1.5 * t))), t)[-1, 2] for t in times]) - 80 * np.tan(mount)
+    assert np.abs(ends[20:]).max() < 0.5 * 80 * np.tan(np.radians(1))
+    slopes.steady(flat(np.radians(3), end=5.0), 4.0)
+    np.testing.assert_allclose(slopes.steady(flat(), 4.05)[4:, 2], flat()[4:, 2])
+
     augmented_road_view.ui_state.started = True
 
     # draw all of it for real: the street with our car, the path and the map

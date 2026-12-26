@@ -6,6 +6,7 @@ import numpy as np
 import raylib_nb as rl
 
 from opendbc.car.structs import car
+from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.modeld.parallax.reality.memory import Pictures, Wish
 from openpilot.selfdrive.modeld.parallax.reality.pose import EYE, WIDTH, project, swung, wrap
@@ -30,6 +31,8 @@ FADE_SECONDS = 0.35  # from one picture to the next
 TURN_GAIN, TURN_MAX, TURN_DEADBAND = 1.7, np.radians(40), np.radians(4)  # the view turns into the planned path
 
 PATH_START, PATH_START_BACK, PATH_END, PATH_WIDTH, PATH_ALPHA = 2.4, 3.2, 90.0, 0.92, 0.62  # m, and PATH_WIDTH to each side
+SLOPES_AT = np.geomspace(1.0, PATH_END, 24)  # m along the path
+SLOPE_SECONDS = 0.3  # hills change more slowly than bumps
 PATH_COLORS = {UIStatus.DISENGAGED: rl.Color(205, 212, 220, 255), UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
                UIStatus.ENGAGED: rl.Color(40, 225, 130, 255)}
 BRAKE_ACCEL = -0.4  # m/s^2
@@ -72,8 +75,9 @@ def turn_of(path: np.ndarray, v_ego: float) -> float | None:
   return float(np.sign(a) * max(abs(a) - TURN_DEADBAND, 0.0))
 
 
-def path_of(model) -> np.ndarray | None:
-  """the planned path in the car's frame [n, 3] (ahead, left, up): the Parallax head's when modeld sends one"""
+def path_of(model, mount_pitch: float = 0.0) -> np.ndarray | None:
+  """the planned path in the view's frame [n, 3] (ahead, left, up): the Parallax head's when modeld sends one.
+  mount_pitch: the net draws the street level with the comma, not with the road"""
   plan, position = model.parallaxPlan, model.position
   x, y, z = np.array(position.x), -np.array(position.y), -np.array(position.z)
   if len(plan.x) and len(plan.x) == len(plan.y):
@@ -83,8 +87,27 @@ def path_of(model) -> np.ndarray | None:
   path = np.stack((x, y, z), 1)
   if len(path) < 2 or not np.isfinite(path).all():
     return None
-  path[:, 2] -= path[0, 2]
+  path[:, 2] += path[:, 0] * np.tan(mount_pitch) - path[0, 2]
   return path
+
+
+class Slopes:
+  """The plan's height nods with the car over bumps, the view does not. The path's mean slope up to each distance, made slow, keeps it on the road"""
+  def __init__(self):
+    self._slopes = np.zeros(len(SLOPES_AT))
+    self._known = 0  # so many of them the path before reached
+    self._last = float('-inf')
+
+  def steady(self, path: np.ndarray, now: float) -> np.ndarray:
+    far = path_meters(path[:, 0], path[:, 1])
+    if far[-1] < SLOPES_AT[0]:
+      return path
+    slopes = np.interp(SLOPES_AT, far, path[:, 2] / np.maximum(far, 0.1))
+    if now - self._last < 1.0:
+      known = slice(self._known)
+      slopes[known] += (self._slopes[known] - slopes[known]) * np.exp((self._last - now) / SLOPE_SECONDS)
+    self._slopes, self._known, self._last = slopes, np.searchsorted(SLOPES_AT, far[-1]) + 1, now
+    return np.column_stack((path[:, :2], far * np.interp(far, SLOPES_AT, slopes)))
 
 
 def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -115,6 +138,7 @@ class RealityView(Widget):
     self._last_step: tuple[float, float] = (0.0, 0.0)  # angle and height before the glide's newest step
     self._status = StatusFade(0.1)
     self._path: np.ndarray | None = None
+    self._slopes = Slopes()
     self._outlines: tuple[np.ndarray | None, dict] = (None, {})  # of this path, by where they are seen from
     self._turn = FirstOrderFilter(0.0, 0.7, 1 / gui_app.target_fps)  # radians that the view turns by itself
     self._turn_target = 0.0
@@ -190,10 +214,14 @@ class RealityView(Widget):
     sm = ui_state.sm
     CS = sm['carState']
     if sm.updated['modelV2']:
-      self._path = path_of(sm['modelV2'])
+      calibration = sm['extrinsicsCalibration']
+      calibrated = calibration.calStatus == log.ExtrinsicsCalibration.Status.calibrated and len(calibration.rpyCalib) == 3
+      self._path = path_of(sm['modelV2'], calibration.rpyCalib[1] if calibrated else 0.0)
       turn = turn_of(self._path, CS.vEgo) if self._path is not None else None
       if turn is not None:
         self._turn_target = turn
+      if self._path is not None and calibrated:
+        self._path = self._slopes.steady(self._path, rl.get_time())
     # backing up: from the front, so that the street behind the car is in the picture
     target = np.pi if CS.gearShifter == car.CarState.GearShifter.reverse else self._turn_target
     self._turn.x = float(wrap(self._turn.x + wrap(target - self._turn.x) * self._turn.alpha))
