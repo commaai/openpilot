@@ -123,6 +123,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   data of V4.2.22 (release freeze20261224d), so without the 2.4 h that V4.2.23 added.
 - V4.2.25: the net and the inputs of V4.2.24, trained on the data of V4.2.23 (release freeze20261225b), so with the 2.4 h that V4.2.23 added.
 - V4.3: the weights of V4.2.25, unchanged. New is the Reality View (reality/README.md): a picture of the street around the car, drawn from the vision features.
+- V4.3.1: the recipe of V4.2.25, trained from the start on release freeze20261226a, which has newer drives with 144 more takeovers. The stretches that serve
+  as tests are left out.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

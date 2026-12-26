@@ -1,23 +1,22 @@
 {
-  "name": "V4.3",
-  "id": "4e49f4939dae",
+  "name": "V4.3.1",
+  "id": "035b9d70eaba",
   "date": "2026-12-26",
-  "summary": "Reality View. It drives with the same weights as V4.2.25",
+  "summary": "Learned from your newest drives too",
   "sections": [
     {
       "title": "better",
       "items": [
-        "The street around you on screen",
-        "Swipe to look around"
+        "144 more of your takeovers"
       ]
     },
     {
       "title": "watch for",
       "items": [
-        "Picture is blurry and seconds old",
-        "Only a picture: it does not steer",
-        "Off: settings, developer",
-        "Fast bends can still run wide"
+        "Roundabouts right only sometimes",
+        "Fast bends can still run wide",
+        "May turn by itself",
+        "Still does not stop for walkers"
       ]
     }
   ]
