@@ -650,6 +650,15 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
   },
 
+  # the model wants the driver to stop backing up. A higher priority than "Reverse Gear", which is on the whole time in reverse
+  EventName.modelRequestDrive: {
+    ET.PERMANENT: Alert(
+      "Drive Requested",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+  },
+
   EventName.laneChangeBlocked: {
     ET.WARNING: Alert(
       "Car Detected in Blindspot",

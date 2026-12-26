@@ -1,7 +1,8 @@
 from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
-from openpilot.selfdrive.selfdrived.events import EVENTS, ET
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events
 from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, MAX_TIME, OFF_TIME, ON_TIME, RECENT_BLINKER_TIME,
                                                            RECENT_REVERSE_TIME, REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
 
@@ -202,3 +203,81 @@ def test_reverse_threshold():
   assert first_cycle(cycles(REVERSE_ON_PROB + 0.02), EventName.modelRequestReverse) is not None
   assert first_cycle(cycles(REVERSE_ON_PROB - 0.02), EventName.modelRequestReverse) is None
   assert first_cycle(cycles(0.99, REVERSE_HORIZON + 1.), EventName.modelRequestReverse) is None
+
+
+DRIVE = EventName.modelRequestDrive
+IN_REVERSE = car.CarState.new_message(gearShifter=GearShifter.reverse)
+
+
+def test_drive_request():
+  # high and then low while in reverse: asks for drive after ON_TIME, no matter the blinker setting
+  mr = ModelRequests()
+  assert first_cycle(run(mr, reverse_msg(0.9), 3., IN_REVERSE, enabled=False), DRIVE) is None
+  start = first_cycle(run(mr, reverse_msg(0.4), 2., IN_REVERSE, enabled=False), DRIVE)
+  assert start is not None and abs(start * DT_CTRL - ON_TIME) < 2 * DT_CTRL
+
+
+def test_drive_request_needs_high_first():
+  # never high in this stretch of reverse, or only for a moment
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 3.)
+  assert first_cycle(run(mr, reverse_msg(0.1), 5., IN_REVERSE), DRIVE) is None
+  run(mr, reverse_msg(0.9), ON_TIME * 0.6, IN_REVERSE)
+  assert first_cycle(run(mr, reverse_msg(0.1), 5., IN_REVERSE), DRIVE) is None
+
+
+def test_drive_request_flicker():
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+  for _ in range(10):
+    assert first_cycle(run(mr, reverse_msg(0.1), ON_TIME * 0.6, IN_REVERSE), DRIVE) is None
+    assert first_cycle(run(mr, reverse_msg(0.9), ON_TIME * 0.4, IN_REVERSE), DRIVE) is None
+
+
+def test_drive_request_clears():
+  for gear in (GearShifter.drive, GearShifter.park, GearShifter.neutral):
+    mr = ModelRequests()
+    run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+    assert DRIVE in run(mr, reverse_msg(0.1), 1., IN_REVERSE)[-1]
+    # at once when the driver leaves reverse, and the next stretch of reverse starts from scratch
+    assert first_cycle(run(mr, reverse_msg(0.1), 1., car.CarState.new_message(gearShifter=gear)), DRIVE) is None
+    assert first_cycle(run(mr, reverse_msg(0.1), 3., IN_REVERSE), DRIVE) is None
+
+  # the model wants to back up again: off after ON_TIME, on again when it falls again
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+  run(mr, reverse_msg(0.1), 1., IN_REVERSE)
+  cycles = run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+  cleared = next(i for i, e in enumerate(cycles) if DRIVE not in e)
+  assert abs(cleared * DT_CTRL - ON_TIME) < 2 * DT_CTRL
+  assert first_cycle(run(mr, reverse_msg(0.1), 1., IN_REVERSE), DRIVE) is not None
+
+  # the driver keeps backing up: not longer than MAX_TIME, and it does not come back by itself
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+  on = [DRIVE in e for e in run(mr, reverse_msg(0.1), 3 * MAX_TIME, IN_REVERSE)]
+  assert abs(sum(on) * DT_CTRL - MAX_TIME) < 2 * DT_CTRL and not on[-1]
+
+
+def test_drive_request_without_reverse_output():
+  # the other model takes over in reverse and has no reverse probabilities: no alert
+  mr = ModelRequests()
+  run(mr, reverse_msg(0.9), 1., IN_REVERSE)
+  assert first_cycle(run(mr, log.ModelDataV2.new_message().modelRequests, 3., IN_REVERSE), DRIVE) is None
+
+
+def test_drive_request_shows_over_reverse_gear():
+  # both events are on, as in the car: the alert on the screen is the request, and then "Reverse Gear" again
+  AM = AlertManager()
+  events = Events()
+  shown = []
+  for frame in range(300):
+    events.clear()
+    events.add(EventName.reverseGear)
+    if 100 <= frame < 200:
+      events.add(DRIVE)
+    AM.add_many(frame, events.create_alerts([ET.PERMANENT], [None, None, None, False, 0, None]))
+    AM.process_alerts(frame, set())
+    shown.append(AM.current_alert.alert_type)
+  assert "reverseGear" in shown[99] and "reverseGear" in shown[-1]
+  assert all("modelRequestDrive" in alert_type for alert_type in shown[101:200])

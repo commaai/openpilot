@@ -56,8 +56,10 @@ def look_checks():
       seen, request = look(f"parallaxBlinker{side}"), look(f"modelRequest{side}Blinker")
       assert seen[:2] == request[:2], (seen, request)
     reverse = look("modelRequestReverse", ET.PERMANENT)
-    assert reverse[0] == look("parallaxBlinkerLeft")[0]
-    for _, _, brightness, _, color in (request, reverse):
+    drive = look("modelRequestDrive", ET.PERMANENT)
+    assert reverse[0] == drive[0] == look("parallaxBlinkerLeft")[0]
+    assert reverse[1] == drive[1]
+    for _, _, brightness, _, color in (request, reverse, drive):
       assert brightness[1] < brightness[0] / 2, brightness
       assert color[1] > 200 and color[0] < 100, color
     assert request[3].max() < 60, f"not hollow: {request[3]}"

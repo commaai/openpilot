@@ -49,9 +49,11 @@ BLINKER_ALERTS = {
   'modelRequestLeftBlinker': IconSide.left,
   'modelRequestRightBlinker': IconSide.right,
   'modelRequestReverse': IconSide.left,
+  'modelRequestDrive': IconSide.left,
 }
 REQUEST_ARROW = 'icons_mici/onroad/turn_signal_request_left.png'
 REQUEST_REVERSE = 'icons_mici/onroad/reverse_request.png'
+REQUEST_DRIVE = 'icons_mici/onroad/drive_request.png'
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 
 
@@ -114,7 +116,7 @@ class AlertRenderer(Widget):
     self._txt_turn_signal_right = gui_app.texture('icons_mici/onroad/turn_signal_left.png', 104, 96, flip_x=True)
     self._txt_blind_spot_left = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150)
     self._txt_blind_spot_right = gui_app.texture('icons_mici/onroad/blind_spot_left.png', 134, 150, flip_x=True)
-    # a missing icon file must not stop the UI: the blinker requests then use the filled arrows, reverse shows no icon
+    # a missing icon file must not stop the UI: the blinker requests then use the filled arrows, reverse and drive show no icon
     request_left, request_right = self._txt_turn_signal_left, self._txt_turn_signal_right
     if is_png(REQUEST_ARROW):
       request_left = gui_app.texture(REQUEST_ARROW, 104, 96)
@@ -127,6 +129,8 @@ class AlertRenderer(Widget):
     }
     if is_png(REQUEST_REVERSE):
       self._txt_blinker_alerts['modelRequestReverse'] = gui_app.texture(REQUEST_REVERSE, 104, 96)
+    if is_png(REQUEST_DRIVE):
+      self._txt_blinker_alerts['modelRequestDrive'] = gui_app.texture(REQUEST_DRIVE, 104, 96)
 
   def set_background_rect(self, rect: rl.Rectangle | None):
     """Set a background that is larger than the area of the text and icon."""

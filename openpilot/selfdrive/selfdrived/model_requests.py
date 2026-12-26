@@ -8,6 +8,8 @@ last RECENT_BLINKER_TIME, and a blinker request clears when either blinker comes
 The model does not know the gear: its reverse probabilities stay high for some seconds after the driver leaves reverse. So a
 reverse request does not use the probability for now, and none starts in the RECENT_REVERSE_TIME after reverse, or before the
 probability has been low once since.
+In reverse the same probabilities tell when the model has backed up enough: once they were high and then fall, the drive
+request asks the driver to stop reversing. It says nothing about what is behind the car.
 To add a request: a probability list in ModelRequests, an event with its alert, and a row in REQUESTS."""
 import math
 from collections.abc import Callable
@@ -55,6 +57,7 @@ REQUESTS = (
   Request('rightBlinkerProbs', EventName.modelRequestRightBlinker, any_blinker, True, BLINKER_HORIZON, BLINKER_ON_PROB),
   Request('reverseProbs', EventName.modelRequestReverse, in_reverse, False, REVERSE_HORIZON, REVERSE_ON_PROB, now=False),
 )
+REVERSE = next(i for i, request in enumerate(REQUESTS) if request.event == EventName.modelRequestReverse)
 
 
 def request_score(t, probs, max_horizon: float, now: bool = True) -> float:
@@ -102,21 +105,57 @@ class RequestState:
     return self.active
 
 
+class DriveRequest:
+  """In reverse: on when the reverse probability was high in this stretch of reverse and then fell. Off when the driver leaves
+  reverse, when it is high again, or after a timeout. After that it needs to be high once more before it can come back."""
+  def __init__(self):
+    self.restart()
+
+  def restart(self):
+    self.active = False
+    self.seen_high = False
+    self.high_time = 0.
+    self.low_time = 0.
+    self.active_time = 0.
+
+  def update(self, score: float, reverse: bool) -> bool:
+    if not reverse:
+      self.restart()
+      return False
+
+    self.high_time = self.high_time + DT_CTRL if score > REVERSE_ON_PROB else 0.
+    self.low_time = self.low_time + DT_CTRL if score < REVERSE_ON_PROB else 0.
+    if self.high_time >= ON_TIME:
+      self.active = False
+      self.seen_high = True
+    elif self.active:
+      self.active_time += DT_CTRL
+      self.active = self.active_time < MAX_TIME
+    elif self.seen_high and self.low_time >= ON_TIME:
+      self.active = True
+      self.seen_high = False
+      self.active_time = 0.
+    return self.active
+
+
 class ModelRequests:
   """Call update() every selfdrived cycle (DT_CTRL). It returns the events of the requests that are on."""
   def __init__(self):
     self.states = [RequestState(request.on_prob) for request in REQUESTS]
     self.scores = [0.] * len(REQUESTS)
+    self.drive = DriveRequest()
+    self.has_reverse = False  # the last model frame had reverse probabilities
     self.blinker_off_time = float('inf')  # s since either blinker was last on
     self.reverse_off_time = float('inf')  # s since the car was last in reverse
 
   def update(self, requests: log.ModelDataV2.ModelRequests, updated: bool, CS: car.CarState, enabled: bool = True) -> list[int]:
     """enabled: the driver's setting for the blinker requests (param ParallaxModelRequests). Off still follows them, it only
-    shows nothing. The reverse request always shows."""
+    shows nothing. The reverse and drive requests always show."""
     if updated:
       t = list(requests.t)
       self.scores = [request_score(t, list(getattr(requests, request.field)), request.horizon, request.now)
                      for request in REQUESTS]
+      self.has_reverse = len(t) > 0 and len(t) == len(requests.reverseProbs)
     self.blinker_off_time = 0. if any_blinker(CS) else self.blinker_off_time + DT_CTRL
     blinker_quiet = self.blinker_off_time < RECENT_BLINKER_TIME
     self.reverse_off_time = 0. if in_reverse(CS) else self.reverse_off_time + DT_CTRL
@@ -128,4 +167,8 @@ class ModelRequests:
         state.restart()
       if state.update(score, request.done(CS), not (blinker_quiet if request.blinker else reverse_quiet)) and (enabled or not request.blinker):
         events.append(request.event)
+
+    # a model without reverse probabilities scores 0, that is not a model that wants to stop reversing
+    if self.drive.update(self.scores[REVERSE], in_reverse(CS) and self.has_reverse):
+      events.append(EventName.modelRequestDrive)
     return events

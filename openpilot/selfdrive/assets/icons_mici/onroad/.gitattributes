@@ -1,3 +1,4 @@
 # Small icons kept out of Git LFS, so every checkout has them (alert_renderer.py also falls back when one is missing)
 turn_signal_request_left.png -filter -diff -merge -text
 reverse_request.png -filter -diff -merge -text
+drive_request.png -filter -diff -merge -text
