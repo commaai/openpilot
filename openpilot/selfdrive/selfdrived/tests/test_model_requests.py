@@ -266,18 +266,33 @@ def test_drive_request_without_reverse_output():
   assert first_cycle(run(mr, log.ModelDataV2.new_message().modelRequests, 3., IN_REVERSE), DRIVE) is None
 
 
-def test_drive_request_shows_over_reverse_gear():
-  # both events are on, as in the car: the alert on the screen is the request, and then "Reverse Gear" again
+def test_alerts_in_reverse():
+  # the gear alone shows nothing, so the view behind the car is free. A request to drive and real faults do show
   AM = AlertManager()
   events = Events()
   shown = []
-  for frame in range(300):
+  for frame in range(500):
     events.clear()
     events.add(EventName.reverseGear)
     if 100 <= frame < 200:
       events.add(DRIVE)
+    if 300 <= frame < 400:
+      events.add(EventName.steerUnavailable)
     AM.add_many(frame, events.create_alerts([ET.PERMANENT], [None, None, None, False, 0, None]))
     AM.process_alerts(frame, set())
     shown.append(AM.current_alert.alert_type)
-  assert "reverseGear" in shown[99] and "reverseGear" in shown[-1]
-  assert all("modelRequestDrive" in alert_type for alert_type in shown[101:200])
+  assert not any(shown[:100]) and all("modelRequestDrive" in alert_type for alert_type in shown[101:200])
+  assert all("steerUnavailable" in alert_type for alert_type in shown[301:400]) and not shown[-1]
+
+
+def test_reverse_gear_still_disengages():
+  events = Events()
+  events.add(EventName.reverseGear)
+  assert events.contains(ET.NO_ENTRY) and events.contains(ET.USER_DISABLE)
+
+
+def test_no_reverse_request_in_reverse():
+  mr = ModelRequests()
+  assert EventName.modelRequestReverse in run(mr, reverse_msg(0.9), 1.)[-1]
+  assert first_cycle(run(mr, reverse_msg(0.9), 20., IN_REVERSE), EventName.modelRequestReverse) is None
+  assert first_cycle(run(ModelRequests(), reverse_msg(0.9), 20., IN_REVERSE), EventName.modelRequestReverse) is None
