@@ -1,20 +1,21 @@
 {
-  "name": "V4.2.23",
-  "id": "278811c6abda",
+  "name": "V4.2.24",
+  "id": "cbf2af8769b7",
   "date": "2026-12-25",
-  "summary": "2.4 more hours of your own driving",
+  "summary": "Sees through the car's windows with the driver camera",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Left back road bends less wide"
+        "Sees cars beside and behind you",
+        "Strip learns lane lines and edges"
       ]
     },
     {
       "title": "worse",
       "items": [
-        "Strong right bends run wider",
-        "Slow left turns a bit less exact"
+        "Wider in right back road bends",
+        "Without V4.2.23's new drives"
       ]
     },
     {
