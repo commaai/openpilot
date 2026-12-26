@@ -1,9 +1,12 @@
 import traceback
+import math
 import openpilot.cereal.messaging as messaging
 
 from opendbc.can.packer import CANPacker
 from opendbc.can.parser import CANParser
 from opendbc.car.honda.values import HondaSafetyFlags
+from opendbc.car.structs import car
+from opendbc.car.vehicle_model import VehicleModel
 from openpilot.common.params import Params
 from openpilot.selfdrive.pandad.pandad_api_impl import can_list_to_can_capnp
 from openpilot.tools.sim.lib.common import SimulatorState
@@ -20,6 +23,35 @@ class SimulatedCar:
     self.idx = 0
     self.params = Params()
     self.obd_multiplexing = False
+    self.vehicle_model = None
+    self.torque_tuning = None
+
+  def get_steer_angle(self, simulator_state):
+    cp = self.sm['carParams']
+    if cp.wheelbase > 0 and self.vehicle_model is None:
+      self.vehicle_model = VehicleModel(cp)
+      if cp.lateralTuning.which() == 'torque':
+        self.torque_tuning = (cp.lateralTuning.torque.latAccelFactor, cp.lateralTuning.torque.friction)
+    if self.vehicle_model is None:
+      raw = self.params.get('CarParams')
+      if raw:
+        with car.CarParams.from_bytes(raw) as cp:
+          self.vehicle_model = VehicleModel(cp)
+          if cp.lateralTuning.which() == 'torque':
+            self.torque_tuning = (cp.lateralTuning.torque.latAccelFactor, cp.lateralTuning.torque.friction)
+    actuators = self.sm['carControl'].actuators
+    if self.vehicle_model is None:
+      return actuators.steeringAngleDeg, 15.0
+    vm = self.vehicle_model
+    # Model an ideal EPS using the same torque-to-lateral-acceleration tuning
+    # as the controller. Reading only desired curvature bypasses its feedback.
+    if self.torque_tuning is None:
+      return actuators.steeringAngleDeg, vm.sR
+    lat_accel_factor, friction = self.torque_tuning
+    torque = math.copysign(max(abs(actuators.torque) - friction, 0.0), actuators.torque)
+    curvature = -torque * lat_accel_factor / max(simulator_state.speed ** 2, 1.0)
+    steer = math.degrees(vm.get_steer_from_curvature(-curvature, simulator_state.speed, 0.0))
+    return steer, vm.sR
 
   @staticmethod
   def get_car_can_parser():
