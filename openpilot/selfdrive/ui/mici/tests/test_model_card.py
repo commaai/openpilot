@@ -1,5 +1,5 @@
 """The new model alert shows until the driver slides to dismiss the card. Opening the card or backing out of the slider keeps it,
-and a card with a new id brings it back. The card is a few pages, each with all its text on the screen."""
+and a new version brings it back. The card is a few pages, each with all its text on the screen."""
 import multiprocessing
 import os
 
@@ -74,7 +74,7 @@ def card_checks():
     gui_app._nav_stack[-1]._slider._on_confirm()
     step(240)
     assert gui_app._nav_stack[-1] is base
-    assert not alert_shown() and params.get(model_card.SEEN) == card["id"]
+    assert not alert_shown() and params.get(model_card.SEEN) == model_card.card_key(card)
 
     # the next start keeps it dismissed, and the card opens again without the dismiss button
     model_card.update_alert(params)
@@ -83,8 +83,8 @@ def card_checks():
     step()
     assert not any(isinstance(item, BigPillButton) for item in gui_app._nav_stack[-1]._scroller.items)
 
-    # a card with a new id brings the alert back
-    params.put(model_card.SEEN, "000000000000", block=True)
+    # a new version brings the alert back, also with the same weights
+    params.put(model_card.SEEN, f"V0 {card['id']}", block=True)
     model_card.update_alert(params)
     assert alert_shown()
 

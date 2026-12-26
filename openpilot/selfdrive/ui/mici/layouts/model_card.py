@@ -9,14 +9,19 @@ from openpilot.system.ui.lib.application import gui_app, TextAlignmentVertical
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 ALERT = "Offroad_ParallaxModelCard"
-SEEN = "ParallaxModelCardSeen"  # id of the last card the driver dismissed
+SEEN = "ParallaxModelCardSeen"  # the last card the driver dismissed
 PAGE_WIDTH = 496  # the screen width less the scroller padding
 PAGE_HEIGHT = 200  # clear of the nav bar
 BODY_FONT_SIZE = 26  # four lines of up to card.MAX_ITEM_CHARS fit under the title
 
 
+def card_key(card: dict) -> str:
+  """A version can come with the weights of the one before"""
+  return f"{card['name']} {card['id']}"
+
+
 def card_dismissed(params: Params, card: dict) -> bool:
-  return params.get(SEEN) == card["id"]
+  return params.get(SEEN) == card_key(card)
 
 
 def update_alert(params: Params) -> None:
@@ -41,7 +46,7 @@ class ModelCardDialog(NavScroller):
     self._params = Params()
     self._card = card
 
-    cards = [CardPage(card["name"], [f"new model, {card['date']}", card["summary"]])]
+    cards = [CardPage(card["name"], [card["date"], card["summary"]])]
     cards += [CardPage(section["title"], section["items"]) for section in card["sections"]]
     if not card_dismissed(self._params, card):
       dismiss_button = BigPillButton("dismiss")
@@ -54,7 +59,7 @@ class ModelCardDialog(NavScroller):
     gui_app.push_widget(BigConfirmationDialog("slide to\ndismiss", icon, self._dismiss_card))
 
   def _dismiss_card(self):
-    self._params.put(SEEN, self._card["id"], block=True)
+    self._params.put(SEEN, card_key(self._card), block=True)
     set_offroad_alert(ALERT, False)
     self.dismiss()
 

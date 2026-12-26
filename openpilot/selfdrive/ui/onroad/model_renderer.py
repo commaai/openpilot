@@ -41,6 +41,11 @@ def monotone_cubic(t: np.ndarray, values: np.ndarray, t_new: np.ndarray) -> np.n
           (-2 * s**3 + 3 * s**2) * values[i + 1] + (s**3 - s**2) * h[i] * slopes[i + 1])
 
 
+def path_meters(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+  """How far along the path each point is, from the first one"""
+  return np.r_[0., np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+
+
 @dataclass
 class ModelPoints:
   raw_points: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float32))
@@ -222,8 +227,9 @@ class ModelRenderer(Widget):
     return True
 
   def _set_parallax_path(self, x_draw, y_draw, accel_draw):
-    # the head has no height, use Big's road height at the same distance
-    z_draw = np.interp(x_draw, self._path.raw_points[:, 0], self._path.raw_points[:, 2])
+    # the head has no height, use Big's road height after the same meters along the path. x can go back in a tight turn
+    big = self._path.raw_points
+    z_draw = np.interp(path_meters(x_draw, y_draw), path_meters(big[:, 0], big[:, 1]), big[:, 2])
     self._path.raw_points = np.column_stack((x_draw, y_draw, z_draw)).astype(np.float32)
     self._acceleration_x = accel_draw.astype(np.float32)
 

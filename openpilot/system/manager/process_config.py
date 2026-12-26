@@ -5,6 +5,7 @@ import platform
 from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE
+from openpilot.selfdrive.modeld.parallax.reality import programs as reality_programs
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
@@ -58,6 +59,10 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
+def reality_view(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # with the car off only until its programs are made
+  return params.get_bool("RealityView") and (reality_programs.WEIGHTS.exists() if started else reality_programs.missing())
+
 def dictation(started: bool, params: Params, CP: car.CarParams) -> bool:
   request = params.get("DictationSession")
   return not started and request is not None and not request.get('close', False)
@@ -90,6 +95,7 @@ procs = [
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
+  PythonProcess("realityviewd", "openpilot.selfdrive.modeld.parallax.reality.realityviewd", reality_view),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("dictationd", "openpilot.selfdrive.navigation.dictationd", dictation),

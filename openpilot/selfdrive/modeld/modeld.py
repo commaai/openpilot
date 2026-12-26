@@ -62,6 +62,7 @@ from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
@@ -794,6 +795,8 @@ def main(demo=False):
   side_process = SideProcess() if CHESTNUT and not n0_mode and has_side_net() else None
   # the same for the net on the driver camera's windows
   cabin_process = CabinProcess() if CHESTNUT and not n0_mode and has_cabin() else None
+  # for the Reality View (parallax/reality), only when its toggle is on: a copy of the vision features after the driving output is sent
+  reality_features = ModelFeatures() if params.get_bool("RealityView") else None
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -1237,6 +1240,8 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      if reality_features is not None:
+        reality_features.write(model.parallax_row, meta_main.frame_id)
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ class UIState:
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
+    self.reality_view: bool = self.params.get_bool("RealityView")
     self.nav_destination_set: bool = self.params.get("NavDestination") is not None
     self.nav_roads_only_time: float = float('-inf')  # when the model last read the map without a route
     self.chestnut_present: bool = False
@@ -279,6 +280,7 @@ class UIState:
     self.always_on_dm = self.params.get_bool("AlwaysOnDM")
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.navigation_enabled = self.params.get_bool("NavigationEnabled")
+    self.reality_view = self.params.get_bool("RealityView")
     self.nav_destination_set = self.params.get("NavDestination") is not None
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")

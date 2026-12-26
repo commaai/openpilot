@@ -11,7 +11,7 @@ from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.renderer import EGO, ROUTE_INTENSITY, SIZE
 from openpilot.selfdrive.ui.onroad.cameraview import CONNECTION_RETRY_INTERVAL
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical
+from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical, gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
@@ -39,6 +39,38 @@ def model_map_colors(picture: np.ndarray, used: bool = True) -> np.ndarray:
   return image
 
 
+# Over the Reality View: only the roads around the car, on a picture that gets darker to the right
+VIEW_MAP_SIZE, VIEW_MAP_CROP = 204, 190  # px on the screen, and of the model's picture
+STRIP_EDGE = 56, 20  # px over which the strip behind the arrival text fades out
+VIEW_ROADS, VIEW_ROADS_ALPHA, VIEW_ROUTE_ALPHA, VIEW_SHADE = (200, 208, 216), 0.5, 0.95, 0.84
+
+
+def view_map(picture: np.ndarray, used: bool = True) -> np.ndarray:
+  """The model's uint8 [3, PX, PX] layers as RGBA [VIEW_MAP_CROP, VIEW_MAP_CROP, 4]: it fades out to the left, and at the top and the bottom."""
+  n = VIEW_MAP_CROP
+  y0, x0 = int(PX * CAR_AT - 0.72 * n), (PX - n) // 2
+  roads, route, change = picture[:, y0:y0 + n, x0:x0 + n].astype(np.float32) / 255
+  t = np.linspace(0, 1, n, dtype=np.float32)
+  fade = np.clip((t - 0.12) / 0.45, 0, 1) ** 1.3 * np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / 24, 0, 1)[:, None]
+  alpha, color = roads ** 0.6 * VIEW_ROADS_ALPHA, np.full((n, n, 3), VIEW_ROADS, np.float32)
+  for layer, c in ((route, MODEL_ROUTE if used else SCREEN_ROUTE), (change, MODEL_CHANGE)):
+    color += (np.array(c, np.float32) - color) * layer[..., None]
+    alpha = np.maximum(alpha, layer * VIEW_ROUTE_ALPHA)
+  return np.dstack((color, 255 * alpha * fade)).round().astype(np.uint8)
+
+
+def draw_soft_strip(rect: rl.Rectangle):
+  """Black behind a scrolling text, whose own ends are black: soft to the left and at the top, on to the edge of the screen at the right and the bottom."""
+  black, clear = rl.BLACK, rl.BLANK
+  x, y, w, h = rect.x, rect.y, gui_app.width - rect.x, gui_app.height - rect.y
+  dx, dy = STRIP_EDGE
+  rl.draw_rectangle_rec(rl.Rectangle(x, y, w, h), black)
+  # colors: top left, bottom left, bottom right, top right
+  rl.draw_rectangle_gradient_ex(rl.Rectangle(x - dx, y, dx, h), clear, clear, black, black)
+  rl.draw_rectangle_gradient_ex(rl.Rectangle(x, y - dy, w, dy), clear, black, black, clear)
+  rl.draw_rectangle_gradient_ex(rl.Rectangle(x - dx, y - dy, dx, dy), clear, clear, black, clear)
+
+
 def format_distance(meters: float) -> str:
   """m / ft under 1000 m / 300 m, km / mi beyond."""
   if ui_state.is_metric:
@@ -57,9 +89,15 @@ class NavigationPanel(Widget):
     self._texture = None
     self._model_texture = None
     self._model_time = 0.0
+    self._view_texture = None
+    self._over_view = False
     self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE, scroll=True)
     self._accent = rl.Color(155, 230, 185, 255)
     self._muted = rl.Color(162, 175, 185, 255)
+
+  def set_over_view(self, over_view: bool):
+    """Draw on the Reality View instead of on a panel of its own"""
+    self._over_view = over_view
 
   def _update_model_map(self):
     if not ui_state.sm.updated['navModelInput']:
@@ -70,7 +108,13 @@ class NavigationPanel(Widget):
         self._model_texture = rl.load_texture_from_image(rl.Image(None, PX, PX, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8))
         rl.set_texture_filter(self._model_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
       picture = np.frombuffer(zlib.decompress(message.picture), dtype=np.uint8).reshape(3, PX, PX)
-      rl.update_texture(self._model_texture, model_map_colors(picture, ui_state.sm.valid['navModelInput'] and not message.roadsOnly))
+      used = ui_state.sm.valid['navModelInput'] and not message.roadsOnly
+      rl.update_texture(self._model_texture, model_map_colors(picture, used))
+      if self._over_view:
+        if self._view_texture is None:
+          self._view_texture = rl.load_texture_from_image(rl.Image(None, VIEW_MAP_CROP, VIEW_MAP_CROP, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
+          rl.set_texture_filter(self._view_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+        rl.update_texture(self._view_texture, np.ascontiguousarray(view_map(picture, used)))
       self._model_time = rl.get_time()
 
   def _update_state(self):
@@ -115,6 +159,18 @@ class NavigationPanel(Widget):
     for strip in (rl.Rectangle(rect.x, rect.y, rect.width, 56), rl.Rectangle(rect.x, rect.y + rect.height - 44, rect.width, 44)):
       rl.draw_rectangle_rec(strip, rl.Color(7, 13, 18, 170))
 
+  def _draw_view_map(self, rect):
+    right, size = rect.x + rect.width, VIEW_MAP_SIZE
+    rl.draw_rectangle_gradient_h(int(right - size), int(rect.y), size, int(rect.height), rl.Color(0, 0, 0, 0), rl.Color(0, 0, 0, round(255 * VIEW_SHADE)))
+    if self._view_texture is None or not self.model_map_ready:
+      return
+    left, top = right - size, rect.y + (rect.height - size) / 2
+    source, target = rl.Rectangle(0, 0, VIEW_MAP_CROP, VIEW_MAP_CROP), rl.Rectangle(left, top, size, size)
+    rl.draw_texture_pro(self._view_texture, source, target, rl.Vector2(0, 0), 0, rl.WHITE)
+    x, y = left + size / 2, top + 0.72 * size
+    arrow = [rl.Vector2(x, y + 3), rl.Vector2(x + 7, y + 7), rl.Vector2(x, y - 9), rl.Vector2(x - 7, y + 7)]
+    rl.draw_triangle_fan(arrow, len(arrow), rl.WHITE)
+
   def _draw_status(self, rect):
     """What the map is waiting on, in place of the map."""
     statuses = (
@@ -139,9 +195,12 @@ class NavigationPanel(Widget):
 
   def _render(self, rect):
     x, y = rect.x, rect.y
-    rl.draw_rectangle_rec(rect, rl.Color(7, 13, 18, 255))
     model_map = self.model_map_ready
-    if model_map:
+    if self._over_view:
+      self._draw_view_map(rect)
+    else:
+      rl.draw_rectangle_rec(rect, rl.Color(7, 13, 18, 255))
+    if model_map and not self._over_view:
       self._draw_model_map(rect)
     instruction = ui_state.sm['navInstruction']
     if self.routing:
@@ -159,21 +218,27 @@ class NavigationPanel(Widget):
         rl.draw_circle_v(point, 3.5, self._accent)
       gui_label(rl.Rectangle(x+64, y+11, rect.width-72, 40), format_distance(max(0, instruction.maneuverDistance)), 34, rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
-    elif not model_map or ui_state.nav_destination_set:
+    elif (not model_map and not self._over_view) or ui_state.nav_destination_set:
       gui_label(rl.Rectangle(x+12, y+18, rect.width-24, 30), 'Waiting for route', 26, rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
-    if not model_map:
+    if not model_map and not self._over_view:
       self._draw_map(rl.Rectangle(x+8, y+61, rect.width-16, rect.height-111))
     if self.routing:
       seconds = max(0, instruction.timeRemaining)
       remaining = max(0, instruction.distanceRemaining)
       self._eta_label.set_text(f'{max(1, round(seconds / 60))} min / {format_distance(remaining)}')
-      self._eta_label.render(rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40))
+      place = rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40)
+      if self._over_view:
+        draw_soft_strip(place)
+      self._eta_label.render(place)
 
   def _unload_model_texture(self):
     if self._model_texture:
       rl.unload_texture(self._model_texture)
       self._model_texture = None
+    if self._view_texture:
+      rl.unload_texture(self._view_texture)
+      self._view_texture = None
 
   def _unload_texture(self):
     if self._texture:

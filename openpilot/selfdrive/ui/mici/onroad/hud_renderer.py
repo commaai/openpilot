@@ -35,6 +35,8 @@ class FontSizes:
   max_speed: int = 36
   set_speed: int = 112
   personality: int = 72
+  view_speed: int = 84
+  view_speed_unit: int = 27
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,8 @@ class HudRenderer(Widget):
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
     self._wheel_over_camera = False
+    self._show_speed = False
+    self._view_speed: float = 0.0  # backing up too
 
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
@@ -133,6 +137,10 @@ class HudRenderer(Widget):
     """Set whether the steering wheel is in the bottom left corner of the camera view, in place of the side panel."""
     self._wheel_over_camera = wheel_over_camera
 
+  def set_show_speed(self, show_speed: bool):
+    """Set whether the car's speed is at the top left while the set speed is not."""
+    self._show_speed = show_speed
+
   def set_torque_bar_hidden(self, hidden: bool):
     self._torque_bar.set_hidden(hidden)
 
@@ -155,7 +163,7 @@ class HudRenderer(Widget):
     if not ui_state.received_since_started("carState"):
       self.is_cruise_set = False
       self.set_speed = SET_SPEED_NA
-      self.speed = 0.0
+      self.speed = self._view_speed = 0.0
       return
 
     car_state = sm['carState']
@@ -179,6 +187,7 @@ class HudRenderer(Widget):
     v_ego = v_ego_cluster if self.v_ego_cluster_seen else car_state.vEgo
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
+    self._view_speed = abs(v_ego * speed_conversion)
 
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
@@ -187,6 +196,9 @@ class HudRenderer(Widget):
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)
+
+    if self._show_speed and self._can_draw_top_icons:
+      self._draw_speed_top_left(rect, 1 - (self._set_speed_alpha if self.is_cruise_set else 0.0))
 
     self._draw_model_source(rect)
 
@@ -266,6 +278,13 @@ class HudRenderer(Widget):
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
     _draw_text(self._font_display, set_speed_text, rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4), FONT_SIZES.set_speed, alpha, rect)
     _draw_text(self._font_semi_bold, tr("MAX"), rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4), FONT_SIZES.max_speed, alpha, rect)
+
+  def _draw_speed_top_left(self, rect: rl.Rectangle, alpha: float) -> None:
+    if alpha < 1e-2:
+      return
+    _draw_text(self._font_display, str(round(self._view_speed)), rl.Vector2(rect.x + 17, rect.y - 3), FONT_SIZES.view_speed, alpha, rect)
+    _draw_text(self._font_semi_bold, tr("km/h") if ui_state.is_metric else tr("mph"), rl.Vector2(rect.x + 21, rect.y + 78), FONT_SIZES.view_speed_unit,
+               0.8 * alpha, rect)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
