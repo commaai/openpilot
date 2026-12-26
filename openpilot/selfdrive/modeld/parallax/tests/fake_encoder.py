@@ -1,6 +1,5 @@
-"""A stand-in encoder for the N0 encoder process tests (test_n0.py): features = the mean of the planes, after a delay. The encoder
-path's file name gives the delay in seconds ('0', '0.3'); 'fail' makes the load fail, 'runfail' every run after the warm-up (an OSError,
-as a USB error of the Chestnut)."""
+"""A stand-in net for the tests of the frame process (test_frameworker.py): its answer = the mean of the input, after a delay. The path's
+file name gives the delay in seconds ('0', '0.3'); 'fail' makes the load fail, 'runfail' every run after the warm-up."""
 import time
 from pathlib import Path
 

@@ -3,7 +3,4 @@ context/stats.npz -filter -diff -merge -text
 heads/parallax_v2.npz -filter -diff -merge -text
 heads/parallax_v4.npz -filter -diff -merge -text
 vision/projection.npz -filter -diff -merge -text
-tests/fixtures_n0crops.npz -filter -diff -merge -text
-n0/parallax_v4.npz -filter -diff -merge -text
-vision/n0_encoder_tinygrad.pkl -filter -diff -merge -text
 tests/path_own_speed.npz -filter -diff -merge -text

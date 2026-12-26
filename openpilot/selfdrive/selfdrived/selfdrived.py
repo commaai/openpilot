@@ -108,7 +108,6 @@ class SelfdriveD:
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_active = self.params.get("ChestnutActive")
-    self.own_vision = self.params.get_bool("ParallaxOwnVision")
     openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
 
     car_recognized = self.CP.brand != 'mock'
@@ -179,8 +178,6 @@ class SelfdriveD:
     chestnut_present = self.sm['deviceState'].chestnutPresent
     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
     big_failed = big_active is False or model_unavailable or (self.big_model_active and not chestnut_present)
-    # an own-vision head (N0) has no Big and no small-model fallback: its failure is ownVisionUnavailable (modelV2.parallaxFallback)
-    big_failed = big_failed and not self.own_vision
     if big_failed and not self.big_model_failed:
       self.events.add(EventName.bigModelFailed)
       self.big_model_ready_t = time.monotonic()
@@ -352,10 +349,6 @@ class SelfdriveD:
     # what the model asks the driver to do
     for event in self.model_requests.update(self.sm['modelV2'].modelRequests, self.sm.updated['modelV2'], CS, self.model_requests_enabled):
       self.events.add(event)
-
-    # an own-vision head (N0) without a command: modeld sends the neutral command and the driver takes control
-    if self.sm['modelV2'].parallaxFallback:
-      self.events.add(EventName.ownVisionUnavailable)
 
     for i, pandaState in enumerate(self.sm['pandaStates']):
       # All pandas must match the list of safetyConfigs, and if outside this list, must be silent or noOutput
@@ -608,7 +601,6 @@ class SelfdriveD:
     while not evt.is_set():
       self.chestnut_loading = self.params.get_bool("ChestnutLoading")
       self.chestnut_active = self.params.get("ChestnutActive")
-      self.own_vision = self.params.get_bool("ParallaxOwnVision")
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.model_requests_enabled = self.params.get("ParallaxModelRequests", return_default=True)

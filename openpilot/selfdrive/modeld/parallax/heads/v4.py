@@ -90,7 +90,7 @@ class PastTable:
 
 
 def use_package(npz, manifest):
-  """the head's weights from another package file (modeld: the own-vision steering switch), before any head or context is made"""
+  """the head's weights from another file (the side view's process gets the path from modeld), before they are read"""
   global WEIGHTS, MANIFEST
   WEIGHTS, MANIFEST = Path(npz), Path(manifest)
   weights.cache_clear()

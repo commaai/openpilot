@@ -6,7 +6,7 @@ Wide weights ('wide10r', a read over 380 places): the same net on three wide pic
 right in one, in place of the two sides: 10 x 38 cells, the slot has 5 x 19 look cells. The older slots read the strips as before.
 
 SideNet is the net in NumPy (offline replay, tests), GpuSideNet the same on the comma's GPU, SideProcess runs GpuSideNet in a process of
-its own (n0worker.FrameWorker). modeld sends the number of frame f in frame f and reads the answer in frame f + 1, whose forecast
+its own (frameworker.FrameWorker). modeld sends the number of frame f in frame f and reads the answer in frame f + 1, whose forecast
 reads frame f (SOURCE_LAG), so the process has a whole frame of time and nothing is older than in training. The process reads that frame of
 the wide camera, cuts its pictures and also makes the frame's tokens of the head's small encoder (heads/edge.py, the older history slots):
 work that modeld's own core has no time for (SideViews).
@@ -28,7 +28,7 @@ from msgq.visionipc import VisionIpcClient
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.swaglog import cloudlog
 from . import cabin
-from .n0worker import FrameWorker, N0WorkerError
+from .frameworker import FrameWorker, FrameWorkerError
 from ..context.indexes import SIDE_LOOKS
 from ..context.runtime import SidePictures
 from .side import SideStrips
@@ -353,21 +353,21 @@ class SideProcess:
   def free(self):
     try:
       return self.worker is not None and self.worker.free()
-    except N0WorkerError as e:
+    except FrameWorkerError as e:
       self.failed(e)
       return False
 
   def enqueue(self, job, frame_id):
     try:
       self.worker.enqueue(job, frame_id)
-    except N0WorkerError as e:
+    except FrameWorkerError as e:
       self.failed(e)
 
   def newest(self, timeout=0.):
     """(frame id, all that the process gave) or None"""
     try:
       return None if self.worker is None else self.worker.collect(timeout)
-    except N0WorkerError as e:
+    except FrameWorkerError as e:
       self.failed(e)
       return None
 

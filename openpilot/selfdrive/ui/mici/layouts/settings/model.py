@@ -5,7 +5,6 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_head
 from openpilot.selfdrive.modeld.parallax.heads.card import load as load_card
 from openpilot.selfdrive.modeld.parallax.plan_view import PlanView, head_views, next_view
-from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.mici.layouts.model_card import show_card
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -15,9 +14,6 @@ PLAN_VIEW_NAMES = {
   PlanView.DISTANCE: "metre path",
 }
 NOT_AVAILABLE = "not in this model"
-# the driving models of the model selector, by the value of ParallaxOwnVisionSteer (False, True)
-OWN_VISION = "Own vision (fleet, quick)"
-DRIVING_MODELS = (v4_head.NAME, OWN_VISION)
 
 
 @functools.cache
@@ -71,36 +67,12 @@ class PlanViewToggle(BigMultiToggle):
       self._draw_pill(x, btn_y + 35 * i, False)
 
 
-class ModelSelector(BigMultiToggle):
-  """Param ParallaxOwnVisionSteer, read by modeld at start. Like the stock toggles that need a restart: a change requests an onroad
-  cycle, and the row is greyed out while engaged."""
-  def __init__(self):
-    super().__init__("driving model", list(DRIVING_MODELS), toggle_callback=restart_needed_callback,
-                     description=f"The model that drives. {v4_head.NAME}: the normal model.\n" +
-                                 "Own vision: experimental. Our own camera model steers and drives gas and brake.\n" +
-                                 "Its gas and brake are unreliable. Not validated.\n" +
-                                 "A change applies after openpilot restarts.")
-    self.set_enabled(lambda: not ui_state.engaged)
-    self.refresh()
-
-  def refresh(self):
-    self.set_value(DRIVING_MODELS[int(ui_state.params.get_bool("ParallaxOwnVisionSteer"))])
-
-  def _handle_mouse_release(self, mouse_pos):
-    # the choice is written before the toggle callback requests the onroad cycle
-    BigButton._handle_mouse_release(self, mouse_pos)
-    self.set_value(DRIVING_MODELS[(DRIVING_MODELS.index(self.value) + 1) % len(DRIVING_MODELS)])
-    ui_state.params.put_bool("ParallaxOwnVisionSteer", self.value == OWN_VISION)
-    if self._toggle_callback:
-      self._toggle_callback(self.value)
-
-
 class SceneToggle(BigToggle):
-  """Param ParallaxScene (on by default), read live by the road view: lane lines, road edges and leads from the driving model you
-  picked where it has them, else from the big model."""
+  """Param ParallaxScene (on by default), read live by the road view: lane lines, road edges and leads from the driving model
+  where it has them, else from the big model."""
   def __init__(self):
     super().__init__("road lines, leads", "from this model", initial_state=ui_state.params.get("ParallaxScene", return_default=True),
-                     description="The lane lines, road edges and lead cars on the road view come from the driving model you picked.\n" +
+                     description="The lane lines, road edges and lead cars on the road view come from the driving model.\n" +
                                  "Off, or with a model that does not have them: from the big model.")
 
   def refresh(self):
@@ -130,7 +102,6 @@ class ModelLayoutMici(NavScroller):
                                   toggle_callback=lambda checked: ui_state.params.put_bool("ParallaxLaneAssist", checked),
                                   description="A small, bounded push toward the lane center on the highway, from the lane lines.\n" +
                                               "Off: the driving model steers alone.")
-    self._model = ModelSelector()
     # the card of the shipped model, also after its alert is dismissed
     card = load_card()
     self._whats_new = BigButton("what's new", card["name"] if card is not None else "")
@@ -145,7 +116,6 @@ class ModelLayoutMici(NavScroller):
       self._blinker_alerts,
       self._scene,
       self._lane_assist,
-      self._model,
       self._whats_new,
       self._model_name,
     ])
@@ -168,4 +138,3 @@ class ModelLayoutMici(NavScroller):
     self._blinker_alerts.set_checked(ui_state.params.get("ParallaxModelRequests", return_default=True))
     self._scene.refresh()
     self._lane_assist.set_checked(ui_state.params.get("ParallaxLaneAssist", return_default=True))
-    self._model.refresh()

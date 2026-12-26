@@ -193,18 +193,6 @@ class ParallaxRunner:
       self.reset()
       raise
 
-  def finish_features(self, grid, early):
-    """Add this frame's own-encoder outputs (N0: grid [32, 256], early [128, 256]; no Big row) to the context begin() advanced."""
-    try:
-      self.context.finish(None, None, grid, early, None)
-    except Exception:
-      self.reset()
-      raise
-
-  def step_features(self, frame_id, timestamp_ns, speed, curvature, left, right, grid, early, *, audio=None):
-    """step() on one frame's own-encoder outputs (N0: no Big row, no lanes or path)"""
-    return self.step(frame_id, timestamp_ns, speed, curvature, left, right, None, None, grid, early, None, audio=audio)
-
   def finish_missing(self):
     """This frame has no Big row: the context holds the last one, as for a skipped frame."""
     try:

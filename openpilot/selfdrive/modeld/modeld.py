@@ -19,7 +19,6 @@ from tinygrad.helpers import round_up
 from tinygrad.uop.ops import UOp
 if TYPE_CHECKING:
   from tinygrad.runtime.ops_amd import AMDDevice
-import json
 import math
 import pickle
 import threading
@@ -50,22 +49,18 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
 from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
-from openpilot.selfdrive.modeld.parallax.context.n0 import N0Context, is_n0, two_frame
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
-from openpilot.selfdrive.modeld.parallax.heads import v4 as v4_module
-from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head, weights as v4_weights
+from openpilot.selfdrive.modeld.parallax.heads.v4 import LEAD_T, V4Head
 from openpilot.selfdrive.modeld.parallax.navinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.plan_view import format_views
 from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
-from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
-from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
-from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
+from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.tools.longitudinal_maneuvers.revanced.live import load_fits
@@ -449,125 +444,8 @@ def parallax_output(runner, model_v2, fallback):
   return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 
-# N0: the V4 head on our own vision encoder (EfficientNet-B0 on Big's warped crops) on the Chestnut. Big's network never runs; the
-# stock small model runs on the comma's GPU for the pose (calibration, localizer), the UI's lane lines, the leads of the FCW alerts and
-# the driver monitoring's disengage predictions, never for the command
-N0_RESTART_CORES = {0, 1, 2, 3}   # the little cores: where the thread that starts a new N0 encoder process runs
-N0_ENCODER_PATH = Path(__file__).parent / 'parallax' / 'vision' / 'n0_encoder_tinygrad.pkl'
-# the own-vision steering switch (model settings, ParallaxOwnVisionSteer): the N0 head's package beside the V4 head's
-N0_WEIGHTS = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.npz'
-N0_MANIFEST = Path(__file__).parent / 'parallax' / 'n0' / 'parallax_v4.json'
-N0_NAME = "Own vision (fleet, quick)"   # shown on the home screen and logged as modelV2.parallaxHead while the switch is on
-# where gas and brake come from under N0: 'n0' (the N0 head drives both axes) or 'small' (the stock small model's own action)
-N0_LONG = 'n0'
-
-
-def n0_selected(params) -> bool:
-  """the own-vision steering switch is on and the N0 package is an own-vision head: the V4 head module then reads the N0 package"""
-  try:
-    if not (params.get_bool("ParallaxOwnVisionSteer") and N0_WEIGHTS.exists() and N0_MANIFEST.exists()):
-      return False
-    v4_module.use_package(N0_WEIGHTS, N0_MANIFEST)
-    if is_n0(v4_weights()):
-      return True
-    v4_module.use_package(v4_module.PACKAGE_WEIGHTS, v4_module.PACKAGE_MANIFEST)
-    return False
-  except Exception:
-    cloudlog.exception('Parallax: cannot read the N0 package')
-    v4_module.use_package(v4_module.PACKAGE_WEIGHTS, v4_module.PACKAGE_MANIFEST)
-    return False
-
-
-def n0_runner():
-  try:
-    runner = ParallaxRunner(context=N0Context(max_bridge=PARALLAX_MAX_BRIDGE), heads=V4Head())
-    runner.heads.name = N0_NAME
-    cloudlog.info("Parallax: N0 head (own vision)")
-    return runner
-  except Exception:
-    cloudlog.exception('Parallax: N0 head unavailable')
-    return None
-
-
-def n0_carry(runner, features):
-  """N0: add the encoder outputs (frame id, grid, early) of the frame begin() started last (the frame before this one; None = it has
-  none: held as a skipped frame) to the head's context. modeld does it in the small model's wait, before this frame's begin(): the
-  context begin() reads is the same as when the outputs are added at the end of their own frame. Outputs of any other frame than the
-  one begin() started are not added (held as missing). True when that frame's outputs were added."""
-  if runner.context.pending is None:   # no frame was started (invalid, or reset): nothing to add
-    return False
-  try:
-    started = runner.context.pending[1]   # the frame id begin() started
-    if features is not None and features[0] == started:
-      runner.finish_features(features[1], features[2])
-      return True
-    if features is not None:
-      cloudlog.error(f"N0 encoder outputs of frame {features[0]}, the context waits for frame {started}: held as missing")
-    if runner.context.last_inputs is None:   # no frame to hold yet (the first frame of a context): start over
-      runner.reset()
-      return False
-    runner.finish_missing()
-  except Exception:
-    runner.reset()
-    parallax_log_failure()
-  return False
-
-
-def n0_step(runner, model_v2, early, carried):
-  """N0's parallax_step: this frame's forecast is the command when its begin() ran and the frame before had its encoder outputs
-  (as V4 drops the forecast of a frame without Big's row); else the last command is held through a short skip"""
-  model_v2.parallaxHead = runner.heads.name
-  begun, forecast = early if early is not None else (False, None)
-  return parallax_hold(runner, forecast if begun and carried else None)
-
-
-def n0_fallback(curvature):
-  """the command while the N0 head has none: the measured curvature and no accel (selfdrived asks for a takeover); never another
-  model's action"""
-  return log.ModelDataV2.Action(desiredCurvature=float(curvature) if math.isfinite(curvature) else 0., desiredAcceleration=0.,
-                                shouldStop=False)
-
-
-def n0_plan_fields(model_v2, plan, v_ego):
-  """modelV2's plan fields (the UI path, curve_speed's speed and yaw rate, radard's speed) from the N0 head's own plan (Forecast.ui_plan:
-  t, x, y right, speed, accel, heading right in deg at the head's horizons), on the stock times. Without a plan (the neutral command):
-  straight ahead at the measured speed, so no other model's plan reaches curve_speed"""
-  if plan is None:
-    t = np.asarray(ModelConstants.T_IDXS, np.float64)
-    plan = np.column_stack((t, v_ego * t, 0. * t, np.full(len(t), v_ego), 0. * t, 0. * t))
-  t, x, y, speed, accel, heading = (np.asarray(c, np.float64) for c in np.asarray(plan, np.float64).T)
-  if t[0] > 0.:   # the plan starts at the car: t = 0 at the head's reference point, with the first speed and accel
-    t, x, y, heading = np.r_[0., t], np.r_[0., x], np.r_[0., y], np.r_[0., heading]
-    speed, accel = np.r_[speed[0], speed], np.r_[accel[0], accel]
-  ts = np.asarray(ModelConstants.T_IDXS, np.float64)
-  times = ts.tolist()
-  zero = np.zeros(len(ts), np.float32)
-  psi = np.radians(np.interp(ts, t, heading))
-  # the head gives no spread: the stds the small model filled are replaced by 0, so no field mixes the two models
-  fill_xyzt(model_v2.position, times, np.interp(ts, t, x), np.interp(ts, t, y), zero, zero, zero, zero)
-  fill_xyzt(model_v2.velocity, times, np.interp(ts, t, speed), zero, zero)
-  fill_xyzt(model_v2.acceleration, times, np.interp(ts, t, accel), zero, zero)
-  fill_xyzt(model_v2.orientation, times, zero, zero, psi)
-  fill_xyzt(model_v2.orientationRate, times, zero, zero, np.gradient(psi, ts))
-
-
-def n0_small_long(action, small):
-  """N0 steering with the stock small model's gas and brake: the N0 command's curvature, the small model's accel and stop request. The
-  plan fields of modelV2 stay the small model's, so the planner's speed limits read the model whose accel it follows."""
-  action.desiredAcceleration, action.shouldStop = small.desiredAcceleration, small.shouldStop
-  return action
-
-
-def n0_encoder():
-  """N0's encoder process (vision/n0worker.py): the Chestnut runs in it, never in modeld; the encoder file is checked against the head's
-  manifest there; a two-frame package's encoder takes the newest frame's crops and those of the frame before it"""
-  return N0Worker(N0_ENCODER_PATH, json.loads(v4_module.MANIFEST.read_text()).get('encoder_sha256', ''),
-                  planes_shape=N0_TWO_FRAMES if two_frame(v4_weights()) else N0_PLANES)
-
-
 def lane_assist_step(action, assist, switch_on, drives, model_output, v_ego, lane_x, blinker, lane_change, lat_active):
-  """The head's command plus the lane centering correction toward the ego lane lines of the model that ran on the comma (Big on V4,
-  the stock small model under own vision), while the driver's switch is on. The same for every head the selector picks."""
+  """The head's command plus the lane centering correction toward the ego lane lines of the big model, while the driver's switch is on."""
   action.headCurvature = action.desiredCurvature
   action.laneAssistOn = switch_on
   if drives:
@@ -711,7 +589,7 @@ def model_submaster() -> SubMaster:
 class Ahead:
   """A second thread of modeld: the parts of a forecast that need nothing of this frame's pictures, on another core while modeld's own waits for the
   Chestnut's USB in the upload (it does not hold Python then). The forecast waits for them, so they change nothing but the time."""
-  CORE = 6   # camerad's: the encoder of an own-vision model runs there too, and never together with this
+  CORE = 6   # camerad's
 
   def __init__(self):
     self.work, self.done, self.busy = SimpleQueue(), SimpleQueue(), False
@@ -779,22 +657,10 @@ def main(demo=False):
   st = time.monotonic()
   cloudlog.warning("loading model")
   model = None
-  # N0 (own vision): the head drives from our encoder on the Chestnut, the small model runs on the comma's GPU for everything else,
-  # and neither Big's nor the small model's action is ever the command (without the encoder: the neutral command and a takeover alert)
-  n0_mode = n0_selected(params)
-  # before ChestnutActive: selfdrived raises no Big model alert under N0, and the model settings show the lane centering assist as
-  # unavailable (it reads another model's lane lines)
-  params.put_bool("ParallaxOwnVision", n0_mode)
-  n0 = None
-  head_n0 = n0_runner() if n0_mode else None
-  n0_carried = False   # the frame before this one had its encoder outputs added
-  n0_crops = N0Crops() if n0_mode else None   # the encoder's input: both cameras' crops, made on the CPU
-  # a two-frame encoder's input: this frame's crops and the frame before's (crops are made for every valid frame)
-  n0_pair = N0TwoFrames() if n0_mode and two_frame(v4_weights()) else None
   # the side view's net on the comma's own GPU, in a process of its own: it makes its graph (17 s) while Big loads
-  side_process = SideProcess() if CHESTNUT and not n0_mode and has_side_net() else None
+  side_process = SideProcess() if CHESTNUT and has_side_net() else None
   # the same for the net on the driver camera's windows
-  cabin_process = CabinProcess() if CHESTNUT and not n0_mode and has_cabin() else None
+  cabin_process = CabinProcess() if CHESTNUT and has_cabin() else None
   # for the Reality View (parallax/reality), only when its toggle is on: a copy of the vision features after the driving output is sent
   reality_features = ModelFeatures() if params.get_bool("RealityView") else None
   if CHESTNUT:
@@ -803,21 +669,15 @@ def main(demo=False):
       nonlocal big_model
       try:
         wait_for_chestnut()
-        if n0_mode:   # the encoder process loads and warms up the encoder itself
-          big_model = n0_encoder()
-          return
         m = ModelState(cam_w, cam_h, True)
         m.warmup()
         big_model = m
       except Exception:
-        cloudlog.exception("N0 encoder load failed" if n0_mode else "big model load failed")
+        cloudlog.exception("big model load failed")
     loader = threading.Thread(target=load_big, daemon=True)
     loader.start()
     loader.join(BIG_MODEL_TIMEOUT)
-    if n0_mode:
-      n0 = big_model
-    else:
-      model = big_model
+    model = big_model
     if big_model is None and not params.get_bool("ChestnutRetry"):
       # a crank can cut the chestnut power during the load, retry once with an onroad cycle
       cloudlog.error("chestnut model load failed, cycling onroad to retry")
@@ -841,7 +701,7 @@ def main(demo=False):
     else:
       cabin_process.close()
   params.put_bool("ChestnutLoading", False)
-  cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting{' (N0)' if n0_mode else ''}")
+  cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
   config_realtime_process(7, 54)
 
@@ -853,65 +713,14 @@ def main(demo=False):
   publish_state = PublishState()
   params = Params()
   # the home screen and the model settings show which Parallax head drives and the plan views it fills, nothing with the stock model
-  shown = head_n0 if n0_mode else model.parallax_runner
+  shown = model.parallax_runner
   if shown is not None:
     params.put("ParallaxModelName", shown.heads.name)
     params.put("ParallaxPlanViews", format_views(shown.plan_views()))
   else:
     params.remove("ParallaxModelName")
     params.remove("ParallaxPlanViews")
-  # under N0 modeld never opens the Chestnut (its encoder process does): no GPU state to send from here
-  chestnut_state = ChestnutGpuState(pm, False if n0_mode else model.chestnut) if CHESTNUT else None
-  n0_restart = {'count': 0, 'worker': None}   # one restart of a failed encoder process, made beside the frames
-
-  def n0_fail(why):
-    """the encoder process failed (dead, hung, wrong frame): no features from now on (the head holds its last command, then the neutral
-    one and the takeover alert); the process is stopped and started again once, beside the frames"""
-    nonlocal n0
-    cloudlog.error(f"N0 encoder failed: {why}")
-    old, n0 = n0, None
-    params.put_bool("ChestnutActive", False)
-
-    def restart(old=old):
-      try:   # this thread has modeld's realtime scheduling and core: the new encoder process must start as an ordinary process
-        os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
-        os.sched_setaffinity(0, N0_RESTART_CORES)
-      except OSError:
-        pass
-      if old is not None:
-        old.close()   # the Chestnut is free again before the new process opens it
-      if n0_restart['count'] < 1:
-        n0_restart['count'] += 1
-        try:
-          n0_restart['worker'] = n0_encoder()
-        except Exception:
-          cloudlog.exception("N0 encoder restart failed")
-    threading.Thread(target=restart, daemon=True).start()
-
-  def n0_in_wait(runner, fid, valid, cams, warps):
-    """N0, all in the small model's wait: the encoder outputs of the frame before (done in the encoder process long ago) go into the
-    context; then this frame's crops (made on the CPU as the training store makes them) go to the encoder process, whose outputs go
-    into the context in the next frame's wait. An answer that is late, or for another frame, is held as a frame with no outputs."""
-    nonlocal n0_carried
-    features = None
-    if n0 is not None:
-      try:
-        features = n0.collect()   # (frame id, grid, early) of the frame sent last, or None
-      except Exception as e:
-        n0_fail(e)
-    n0_carried = n0_carry(runner, features)
-    if n0 is not None and valid:
-      try:
-        free = n0.free()   # False: both slots still on earlier frames, this frame has no outputs
-        if free or n0_pair is not None:   # a two-frame encoder keeps every frame's crops for the next frame
-          planes = n0_crops.planes(cams, warps)
-          if n0_pair is not None:
-            planes = n0_pair.planes(planes, fid)
-          if free:
-            n0.enqueue(planes, fid)
-      except Exception as e:
-        n0_fail(e)
-
+  chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
   frame_id = 0
@@ -1061,8 +870,8 @@ def main(demo=False):
     }
 
     parallax_valid = False
-    # the head that drives: N0's on our encoder, else the one on Big (model.parallax_runner), else none (the stock model drives)
-    head_runner = head_n0 if n0_mode else model.parallax_runner
+    # the head that drives: the one on Big, else none (the stock model drives)
+    head_runner = model.parallax_runner
     if head_runner is not None:
       head_runner.context.rhd = is_rhd
       if nav_reader is not None:
@@ -1072,9 +881,9 @@ def main(demo=False):
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
       try:
         if head_runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
-          head_runner.reset() if n0_mode else model.reset_parallax()
+          model.reset_parallax()
       except ValueError:
-        head_runner.reset() if n0_mode else model.reset_parallax()
+        model.reset_parallax()
         parallax_valid = False
 
     mt1 = time.perf_counter()
@@ -1083,10 +892,6 @@ def main(demo=False):
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       after = chestnut_state.send if send_chestnut else None
       runner = head_runner
-      if n0_mode and n0 is None and n0_restart['worker'] is not None:   # the restarted encoder process is ready
-        n0, n0_restart['worker'] = n0_restart['worker'], None
-        params.put_bool("ChestnutActive", True)
-        cloudlog.warning("N0 encoder restarted")
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
       if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
         # cut and encode the side strips while the GPU runs Big
@@ -1117,18 +922,15 @@ def main(demo=False):
       early_mode = runner is not None and getattr(runner.context, 'EARLY', False)
       early = (False, None) if early_mode else None
 
-      def after(send=after, runner=runner, early_mode=early_mode, fid=meta_main.frame_id, eof=meta_main.timestamp_eof, valid=parallax_valid,
-                cams=(buf_main, buf_extra), warps=(model_transform_main, model_transform_extra)):
+      def after(send=after, runner=runner, early_mode=early_mode, fid=meta_main.frame_id, eof=meta_main.timestamp_eof, valid=parallax_valid):
         nonlocal early
         if send is not None:
           send()
         ahead.wait()
         audio = audio_features()
-        if n0_mode and runner is not None:
-          n0_in_wait(runner, fid, valid, cams, warps)
         if early_mode:
           early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
-      if early_mode and not n0_mode:
+      if early_mode:
         ahead.start(runner.finish_ahead, audio_features)
       model_output = model.run(bufs, transforms, inputs, after)
     except Exception:
@@ -1166,8 +968,7 @@ def main(demo=False):
       fill_model_msg(modelv2_send, model_output, prev_fit_action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
-      # the Chestnut runs the driving vision: Big, or under N0 our encoder
-      modelv2_send.modelV2.big = (n0 is not None) if n0_mode else model.chestnut
+      modelv2_send.modelV2.big = model.chestnut
 
       # Never pair a new plan with a stale action. LongFit checks camera continuity.
       fit_warm = False
@@ -1180,21 +981,15 @@ def main(demo=False):
 
       # While v3 drives, the fits only keep their history. Their predictions cost about as much CPU as v3, and a frame over
       # 50 ms makes modeld skip a camera frame, which jerks Big's plan and so the wheel.
-      if n0_mode:
-        # N0: the forecast of this frame's begin() (its encoder outputs are added in the next frame's wait)
-        parallax_drives = head_runner is not None and n0_step(head_runner, modelv2_send.modelV2, early if head_runner is runner else None,
-                                                             n0_carried and parallax_valid and modelv2_send.valid)
-      else:
-        parallax_drives = model.parallax_runner is not None and parallax_step(
-          model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
-          parallax_valid and modelv2_send.valid, audio_features(), early if model.parallax_runner is runner else None)
+      parallax_drives = model.parallax_runner is not None and parallax_step(
+        model.parallax_runner, modelv2_send.modelV2, model.parallax_row, sm['carState'], sm['controlsState'].curvature,
+        parallax_valid and modelv2_send.valid, audio_features(), early if model.parallax_runner is runner else None)
       if nav_reader is not None and head_runner is not None:
         modelv2_send.modelV2.parallaxNav = parallax_drives and head_runner.nav is not None
-      # under N0 the fits never drive: they are not run
-      fit_accel = long_fit.estimate() if fit_warm and not parallax_drives and not n0_mode else None
+      fit_accel = long_fit.estimate() if fit_warm and not parallax_drives else None
 
       fit_curvature = None
-      if lateral_fit is not None and long_fit is not None and not n0_mode:
+      if lateral_fit is not None and long_fit is not None:
         ready = fit_warm and v_ego > MIN_LAT_CONTROL_SPEED
         active = ready and controls_valid and math.isfinite(sm['controlsState'].curvature)
         # Use this frame's input, before DesireHelper consumes the new predictions.
@@ -1203,20 +998,10 @@ def main(demo=False):
           fit_curvature = lateral_fit.curvature(long_fit.frames, v_ego, command, age)
 
       lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
-      if n0_mode:
-        # N0: the head's command, else the neutral one
-        action = parallax_output(head_runner, modelv2_send.modelV2, n0_fallback(sm['controlsState'].curvature))
-        modelv2_send.modelV2.parallaxFallback = not parallax_drives
-        if N0_LONG == 'small':
-          n0_small_long(action, get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset,
-                                                      lane_offset, False, None, fit_slowdown, None))
-        else:
-          n0_plan_fields(modelv2_send.modelV2, head_runner.last_plan if parallax_drives else None, v_ego)
-      else:
-        action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
-                                       lane_change, fit_accel, fit_slowdown, fit_curvature)
-        action = parallax_output(model.parallax_runner, modelv2_send.modelV2, action)
-      # the ego lane lines keep the head's command near the lane center on the highway, while the driver's switch is on, for every head
+      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, plan_offset, lane_offset,
+                                     lane_change, fit_accel, fit_slowdown, fit_curvature)
+      action = parallax_output(model.parallax_runner, modelv2_send.modelV2, action)
+      # the ego lane lines keep the head's command near the lane center on the highway, while the driver's switch is on
       action = lane_assist_step(action, lane_assist, lane_switch.update(time.monotonic()), parallax_drives, model_output, v_ego, lane_x,
                                 sm['carState'].leftBlinker or sm['carState'].rightBlinker, lane_change, sm['carControl'].latActive)
       prev_action = action
@@ -1226,14 +1011,9 @@ def main(demo=False):
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
-      if n0_mode:
-        # no model starts a lane change or sets the blinkers under N0 (controlsd sets them from laneChangeState)
-        modelv2_send.modelV2.meta.laneChangeState = log.LaneChangeState.off
-        modelv2_send.modelV2.meta.laneChangeDirection = log.LaneChangeDirection.none
-      else:
-        DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
-        modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
-        modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
+      modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
+      modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)

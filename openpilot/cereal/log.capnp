@@ -1128,8 +1128,7 @@ struct ModelDataV2 {
   # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model
   parallaxHead @30 :Text;
 
-  # an own-vision head (N0) has no command for this frame: the action is the neutral one (the measured curvature, no accel) and
-  # selfdrived asks the driver to take control. No other model's action is used
+  # not used any more: an own-vision head had no command for this frame
   parallaxFallback @32 :Bool;
 
   # the Parallax head read the map (navModelInput) for this frame

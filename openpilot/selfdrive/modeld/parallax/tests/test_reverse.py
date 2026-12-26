@@ -90,12 +90,11 @@ class TestReverse(unittest.TestCase):
       if signed is not None:
         np.testing.assert_array_equal(signed[0], standing[0], err_msg=str(f))
 
-  def test_modeld_and_the_offline_replay_keep_the_sign(self):
-    # modeld and vision/n0offline.py each give the runner the speed: a clamp in one of them would hide reverse from the history
-    for path in (ROOT.parent / 'modeld.py', ROOT / 'vision/n0offline.py'):
-      text = path.read_text()
-      self.assertIsNone(re.search(r'speed = max\(0', text), path)
-      self.assertIn('runner.begin(', text)
+  def test_modeld_keeps_the_sign(self):
+    # modeld gives the runner the speed: a clamp there would hide reverse from the history
+    text = (ROOT.parent / 'modeld.py').read_text()
+    self.assertIsNone(re.search(r'speed = max\(0', text))
+    self.assertIn('runner.begin(', text)
 
 
 if __name__ == '__main__':

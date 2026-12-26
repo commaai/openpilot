@@ -1,7 +1,9 @@
 import numpy as np
 
+from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.modeld import lane_assist as la
+from openpilot.selfdrive.modeld import lane_assist as la, modeld
+from openpilot.selfdrive.modeld.constants import ModelConstants
 
 X = np.array([0., 6.75, 18.75, 36.75, 60.75])
 V = 30.
@@ -118,3 +120,24 @@ def test_off_gives_the_head_command_unchanged():
   assert np.abs(np.diff(np.r_[out, seq])).max() * V ** 2 <= 0.1 * la.MAX_LAT_ACCEL
   head = 1.2345e-4
   assert all(head + assist.update(V, *lines(0.5), 0.95, 0.95, False, False, False) == head for _ in range(50))
+
+
+def test_acts_on_the_heads_command():
+  """the lane centering assist acts on the driving head's command: on, a car left of the lane center gets a push to the right; off, or while
+  no head drives, the head's command goes out unchanged"""
+  x = np.array(ModelConstants.X_IDXS)
+  lines = np.zeros((1, ModelConstants.NUM_LANE_LINES, ModelConstants.IDX_N, ModelConstants.LANE_LINES_WIDTH), np.float32)
+  lines[0, 1, :, 0], lines[0, 2, :, 0] = .5 - 1.75, .5 + 1.75   # the car 0.5 m left of the lane center
+  output = {'lane_lines': lines, 'lane_lines_prob': np.full((1, 2 * ModelConstants.NUM_LANE_LINES), .95, np.float32)}
+
+  def final(switch_on, drives):
+    assist = modeld.LaneAssist()
+    for _ in range(100):
+      action = modeld.lane_assist_step(log.ModelDataV2.Action(desiredCurvature=.001), assist, switch_on, drives, output, 30., x,
+                                       False, False, True)
+    return action
+
+  on, off, idle = final(True, True), final(False, True), final(True, False)
+  assert on.laneAssistOn and on.headCurvature == np.float32(.001) and on.desiredCurvature > on.headCurvature
+  assert not off.laneAssistOn and off.desiredCurvature == off.headCurvature == np.float32(.001)
+  assert idle.desiredCurvature == idle.headCurvature
