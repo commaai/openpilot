@@ -1,21 +1,20 @@
 {
-  "name": "V4.2.22",
-  "id": "0e0a8925d41a",
+  "name": "V4.2.23",
+  "id": "278811c6abda",
   "date": "2026-12-25",
-  "summary": "Sees one wide strip in place of two side pictures",
+  "summary": "2.4 more hours of your own driving",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Keeps the route in sharp corners",
-        "Low speed labels are right now"
+        "Left back road bends less wide"
       ]
     },
     {
       "title": "worse",
       "items": [
-        "Drifts out in fast right ramps",
-        "Wider in left highway bends"
+        "Strong right bends run wider",
+        "Slow left turns a bit less exact"
       ]
     },
     {

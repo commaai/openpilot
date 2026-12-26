@@ -115,6 +115,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.2.22: one small net of our own sees one strip across the wide camera, 58 deg left to 58 deg right, in place of the two side pictures. Trained from the
   start on data with corrected labels at low speed; the path recovery is that of V4.2.20. The place on the route moves on by the metres driven: a sharp corner
   does not lose the route any more.
+- V4.2.23: the recipe of V4.2.22, trained from the start on release freeze20261225b: 144 more one-minute segments of the owner's driving by hand
+  (2.4 h). Two trainings with different starts were made for the car and compared; this is one of them.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
