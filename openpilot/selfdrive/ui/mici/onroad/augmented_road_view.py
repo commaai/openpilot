@@ -16,6 +16,7 @@ from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.mici.onroad.curve_speed_icon import CurveSpeedIcon
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
@@ -184,6 +185,7 @@ class AugmentedRoadView(CameraView):
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
     self._long_indicator = LongIndicator()
+    self._curve_speed_icon = CurveSpeedIcon()
     self._alert_renderer = AlertRenderer()
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
@@ -296,6 +298,11 @@ class AugmentedRoadView(CameraView):
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
+
+    # left of the confidence ball, which is not drawn beside the map
+    self._curve_speed_icon.set_can_draw(alert_to_render is None)
+    self._curve_speed_icon.render(rl.Rectangle(self._content_rect.x, self._content_rect.y,
+                                               self._content_rect.width - (0 if show_navigation else SIDE_PANEL_WIDTH), self._content_rect.height))
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

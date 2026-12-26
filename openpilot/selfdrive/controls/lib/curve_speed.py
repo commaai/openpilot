@@ -13,6 +13,11 @@ STEER_LIMIT_MARGIN = 0.85  # share of the steering lateral accel limit the speed
 STEER_LIMIT_TIME = 1.0  # s, time to slow down to the speed that fits the steering limit
 STEER_LIMIT_ACCEL_TIME = 1.5  # s, speeding up must not reach the steering limit sooner than this
 
+# for the icon on the screen
+LIMITED_MARGIN = 0.3  # m/s^2
+LIMITED_TIME = 0.25  # s
+LIMITED_HOLD = 1.5  # s, long enough to see it at a glance
+
 
 def driven_plan(model):
   """times, speed and yaw rate (right positive) of the path of the model that drives: the Parallax head's own plan when it drives, else the
@@ -61,3 +66,26 @@ class CurveSpeed:
     # the model often doesn't slow down later like it plans, so stop accelerating first
     coast = max(a_e2e, 0.0) * np.interp(self.correction, [0.0, COAST_CORRECTION], [1.0, 0.0]) + min(a_e2e, 0.0)
     return min(coast, max(a_e2e - self.correction, MIN_CURVE_ACCEL))
+
+
+class CurveSpeedLimited:
+  # whether the curve speed is clearly what slows the car. only shown, it does not change the accel
+  def __init__(self, dt):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.frames = 0
+    self.hold_frames = 0
+
+  @property
+  def active(self):
+    return self.hold_frames > 0
+
+  def update(self, a_without, a_target):
+    limited = a_without - a_target > LIMITED_MARGIN and a_target <= 0.0
+    self.frames = self.frames + 1 if limited else 0
+    if self.frames >= round(LIMITED_TIME / self.dt):
+      self.hold_frames = round(LIMITED_HOLD / self.dt)
+    else:
+      self.hold_frames = max(self.hold_frames - 1, 0)

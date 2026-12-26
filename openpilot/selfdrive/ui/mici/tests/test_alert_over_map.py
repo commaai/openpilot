@@ -11,8 +11,9 @@ def draw(navigation, alert):
   view = arv.AugmentedRoadView.__new__(arv.AugmentedRoadView)
   rect = raylib.Rectangle(0, 0, 536, 240)
   calls = []
-  for name in ('_model_renderer', '_hud_renderer', '_long_indicator', '_driver_state_renderer', '_confidence_ball', '_map_pin', '_bookmark_icon',
-               '_status', '_fade_texture', '_navigation', '_alert_renderer', '_switch_stream_if_needed', '_update_calibration', '_render_left_panel'):
+  for name in ('_model_renderer', '_hud_renderer', '_long_indicator', '_driver_state_renderer', '_confidence_ball', '_curve_speed_icon', '_map_pin',
+               '_bookmark_icon', '_status', '_fade_texture', '_navigation', '_alert_renderer', '_switch_stream_if_needed', '_update_calibration',
+               '_render_left_panel'):
     setattr(view, name, MagicMock())
   view._rect, view.available_streams, view._clients = rect, set(), {}
   view._navigation.render.side_effect = lambda r: calls.append(('map', r.x, r.width))

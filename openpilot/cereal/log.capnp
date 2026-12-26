@@ -1322,6 +1322,7 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   shouldStop @37: Bool;
   allowThrottle @38: Bool;
   allowBrake @39: Bool;
+  curveSpeedLimited @41 :Bool;  # the curve speed holds the car back, clearly more than the model asked for
 
 
   solverExecutionTime @35 :Float32;
