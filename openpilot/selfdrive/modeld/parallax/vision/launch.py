@@ -5,14 +5,55 @@ and model were three launches in a row. Here their kernels are in one queue prog
 there. compile_launch.py makes the file with this program."""
 import io
 import pickle
+import struct
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from unittest import mock
 
 from tinygrad.codegen.compile import lower_and_compile
+from tinygrad.dtype import truncate
 from tinygrad.engine.jit import CapturedJit
+from tinygrad.runtime.support import hcq2
+from tinygrad.runtime.support.hcq2 import unwrap_view
 from tinygrad.tensor import Tensor
+from tinygrad.uop.ops import Ops, PatternMatcher, UOp, UPat
 
 from openpilot.selfdrive.modeld.parallax.vision.cache_clear import clear_caches_when_idle
+
+
+# For the first run of a launch. tinygrad then writes each address in its commands to the Chestnut by itself, 3,700 small USB transfers for the big model.
+# These rules come before its own ones: the addresses go into a copy in our memory first, and from there in one piece, while the driver waits.
+def write_all(ctx, place, blob):
+  base, start = unwrap_view(place)
+  if start == 0 and len(blob.arg) == base.buffer.nbytes:
+    vars(ctx).setdefault('contents', {})[base] = bytearray(blob.arg)  # all of its content is known from here on
+  return hcq2._write_host(place, [(0, blob.arg)])
+
+
+def write_words(ctx, place, offsets, words):
+  base, start = unwrap_view(place)
+  content = vars(ctx).get('contents', {}).get(base)
+  if content is None:
+    return hcq2.fold_words(place, offsets, words)
+  size = words.src[0].dtype.itemsize
+  at = [start + offset.val * size for offset in offsets.src]
+  for first, word in zip(at, words.src, strict=True):
+    content[first:first + size] = struct.pack(word.dtype.fmt, truncate[word.dtype](word.val))
+  first, last = min(at) // 4 * 4, max(at) + size
+  base.buffer.ensure_allocated().host.view(fmt='B')[first:last] = bytes(content[first:last])
+  return UOp(Ops.NOOP)
+
+
+ONE_PIECE = PatternMatcher([
+  (UPat(name='place').store(UPat(Ops.BINARY, name='blob').or_bitcasted()), write_all),
+  (UPat(name='place').index(UPat(Ops.STACK, src=UPat.cvar(), name='offsets')).store(UPat(Ops.STACK, src=UPat.cvar().or_casted(), name='words')), write_words),
+  (UPat(name='place').index(UPat.cvar('offset')).store(UPat.cvar().or_casted('word')),
+   lambda ctx, place, offset, word: write_words(ctx, place, UOp.stack(offset), UOp.stack(word))),
+]) + hcq2.pm_resolve_link
+
+
+def addresses_in_one_piece():
+  return mock.patch.object(hcq2, 'pm_resolve_link', ONE_PIECE)
 
 
 def launch_path(cam_w: int, cam_h: int) -> Path:

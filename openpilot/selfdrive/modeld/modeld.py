@@ -2,6 +2,7 @@
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
 import base64
+from contextlib import suppress
 import ctypes
 import gc
 import hashlib
@@ -61,7 +62,7 @@ from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.parallax.vision.cache_clear import clear_caches_when_idle
-from openpilot.selfdrive.modeld.parallax.vision.launch import launch_path, one_launch
+from openpilot.selfdrive.modeld.parallax.vision.launch import addresses_in_one_piece, launch_path, one_launch
 from openpilot.selfdrive.modeld.parallax.vision.window import SIZES as WINDOW_SIZES, cut, window_bytes, window_start, window_warp_path
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -234,10 +235,18 @@ def replay_graph(chestnut: bool):
   if not (chestnut and path):
     return None
   try:
-    with Path(path).open('rb') as graph:
-      if hashlib.file_digest(graph, 'sha256').hexdigest() != PARALLAX_AMD_SHA256:
-        raise ValueError('Unrecognized Parallax replay graph')
+    # the checksum of 767 MB takes 1.2 s, so it is made while the file goes to the Chestnut
+    digest = []
+
+    def check():
+      with suppress(OSError), Path(path).open('rb') as graph:
+        digest.append(hashlib.file_digest(graph, 'sha256').hexdigest())
+    checker = threading.Thread(target=check, daemon=True)
+    checker.start()
     jits = load_oob(Path(path), True)
+    checker.join()
+    if digest != [PARALLAX_AMD_SHA256]:
+      raise ValueError('Unrecognized Parallax replay graph')
     metadata = jits['metadata']['metadata']
     if (metadata['model_checkpoint'] != CHECKPOINT or metadata['parallax_schema'] != SCHEMA or
         tuple(jits['output_specs']['outputs'][0]) != (1, WIDTH)):
@@ -644,7 +653,8 @@ class ModelState:
     # the one launch in both orders of the states, then a transform that needs more than the window: the way of the whole pictures is ready too
     self.whole_pictures = -1  # the one of the warm-up is not logged
     for tfm in (eye, eye, np.diag([3., 3., 1.]).astype(np.float32)) if self.run_window is not None else (eye,):
-      self.run(dummy_frames, dict.fromkeys(self.vision_input_names, tfm), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+      with addresses_in_one_piece():
+        self.run(dummy_frames, dict.fromkeys(self.vision_input_names, tfm), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
     self.whole_pictures = 0
     self.packed_input[:] = 0
     self.reset_queues()
