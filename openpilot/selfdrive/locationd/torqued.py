@@ -137,6 +137,8 @@ class TorqueEstimator(ParameterEstimator):
     self.resets += 1.0
     self.decay = MIN_FILTER_DECAY
     self.raw_points = defaultdict(lambda: deque(maxlen=self.hist_len))
+    self.last_lat_inactive_t = 0.0
+    self.last_steering_pressed_t = 0.0
     self.filtered_points = TorqueBuckets(x_bounds=STEER_BUCKET_BOUNDS,
                                          min_points=self.min_bucket_points,
                                          min_points_total=self.min_points_total,
@@ -166,8 +168,8 @@ class TorqueEstimator(ParameterEstimator):
 
   def handle_log(self, t, which, msg):
     if which == "carControl":
-      self.raw_points["carControl_t"].append(t + self.lag)
-      self.raw_points["lat_active"].append(msg.latActive)
+      if not msg.latActive:
+        self.last_lat_inactive_t = t
     elif which == "carOutput":
       self.raw_points["carOutput_t"].append(t + self.lag)
       self.raw_points["steer_torque"].append(-msg.actuatorsOutput.torque)
@@ -175,7 +177,8 @@ class TorqueEstimator(ParameterEstimator):
       self.raw_points["carState_t"].append(t + self.lag)
       # TODO: check if high aEgo affects resulting lateral accel
       self.raw_points["vego"].append(msg.vEgo)
-      self.raw_points["steer_override"].append(msg.steeringPressed)
+      if msg.steeringPressed:
+        self.last_steering_pressed_t = t
     elif which == "extrinsicsCalibration":
       self.calibrator.feed_extrinsics_calibration(msg)
     elif which == "lateralDelay":
@@ -191,15 +194,12 @@ class TorqueEstimator(ParameterEstimator):
 
         yaw_rate = angular_velocity_calibrated.yaw
         roll = device_motion.orientation.roll
-        # check lat active up to now (without lag compensation)
-        lat_active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t + self.lag, DT_MDL),
-                               self.raw_points['carControl_t'], self.raw_points['lat_active']).astype(bool)
-        steer_override = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t + self.lag, DT_MDL),
-                                   self.raw_points['carState_t'], self.raw_points['steer_override']).astype(bool)
+        # check lat active and no override from before the lagged steering command up to now
+        has_recovered = t - max(self.last_lat_inactive_t, self.last_steering_pressed_t) > MIN_ENGAGE_BUFFER + self.lag
         vego = np.interp(t, self.raw_points['carState_t'], self.raw_points['vego'])
         steer = np.interp(t, self.raw_points['carOutput_t'], self.raw_points['steer_torque']).item()
         lateral_acc = (vego * yaw_rate) - (np.sin(roll) * ACCELERATION_DUE_TO_GRAVITY).item()
-        if all(lat_active) and not any(steer_override) and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
+        if has_recovered and (vego > MIN_VEL) and (abs(steer) > STEER_MIN_THRESHOLD):
           if abs(lateral_acc) <= LAT_ACC_THRESHOLD:
             self.filtered_points.add_point(steer, lateral_acc)
 
@@ -251,15 +251,21 @@ def main():
 
   pm = messaging.PubMaster(['lateralTorqueParameters'])
   sm = messaging.SubMaster(['carControl', 'carOutput', 'carState', 'extrinsicsCalibration', 'deviceMotion', 'lateralDelay'], poll='deviceMotion')
+  # separate sockets to not miss short steeringPressed/latActive events, SubMaster only keeps the latest message
+  car_sockets = {which: messaging.sub_sock(which) for which in ['carControl', 'carState']}
 
   params = Params()
   estimator = TorqueEstimator(messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams))
 
   while True:
     sm.update()
+    car_msgs = {which: messaging.drain_sock(sock) for which, sock in car_sockets.items()}
     if sm.all_checks():
+      for which, msgs in car_msgs.items():
+        for msg in msgs:
+          estimator.handle_log(msg.logMonoTime * 1e-9, which, getattr(msg, which))
       for which in sm.updated.keys():
-        if sm.updated[which]:
+        if sm.updated[which] and which not in car_sockets:
           t = sm.logMonoTime[which] * 1e-9
           estimator.handle_log(t, which, sm[which])
 
