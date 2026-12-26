@@ -61,6 +61,7 @@ from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.parallax.vision.cache_clear import clear_caches_when_idle
+from openpilot.selfdrive.modeld.parallax.vision.launch import launch_path, one_launch
 from openpilot.selfdrive.modeld.parallax.vision.window import SIZES as WINDOW_SIZES, cut, window_bytes, window_start, window_warp_path
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -508,6 +509,20 @@ class ModelState:
           run.captured._linear = clear_caches_when_idle(run.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
+    self.launch: Callable[[], None] | None = None
+    self.next_launch: Callable[[], None] | None = None
+    # only for the big model with our taps: the file names the places of the weights in that model's file
+    if self.run_window is not None and self.parallax_runner is not None and (path := launch_path(cam_w, cam_h)).is_file():
+      try:
+        shape, dtype = self.input_shapes['new_img']
+        image = Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
+        buffers = {'upload': self.input_device, 'upload_host': self.input_host, 'new_img': image}
+        buffers |= {name: self.input_queues[name] for name in self.state_pairs} | self.outputs
+        self.launch, self.next_launch = one_launch(path, self.run_model, self.offsets, buffers, self.state_pairs)
+      except Exception:
+        cloudlog.exception("the one launch does not load")
+    if chestnut:
+      cloudlog.warning(f"launches on the Chestnut for a frame: {'upload, warp and model apart' if self.launch is None else 'one'}")
     self.parser = Parser()
 
   def pack_inputs(self) -> None:
@@ -527,7 +542,9 @@ class ModelState:
     self.copy_inputs()
     self.npy = {}
     offset = 0
+    self.offsets = {'input_frame': npy_size}
     for name, shape in shapes.items():
+      self.offsets['M_inv' if name == 'tfm' else name] = offset
       self.npy[name] = np.ndarray(shape, dtype=np.int32 if name == 'start' else np.float32, buffer=self.packed_input, offset=offset)
       self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.int32 if name == 'start' else dtypes.float32, offset)
       offset += round_up(self.npy[name].nbytes, 128)
@@ -581,14 +598,17 @@ class ModelState:
     self.npy['action_t'][:] = inputs['action_t']
 
     for attempt in range(NOT_FINITE_RETRIES + 1):
-      self.copy_inputs()
-      if window:
-        self.input_queues['new_img'] = self.run_window(**self.window_inputs)
+      if window and self.launch is not None:
+        self.launch()
       else:
-        if self.run_window is not None:
-          self.copy_frames()
-        self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-      self.run_model(output_buffers=self.outputs, **self.input_queues)
+        self.copy_inputs()
+        if window:
+          self.input_queues['new_img'] = self.run_window(**self.window_inputs)
+        else:
+          if self.run_window is not None:
+            self.copy_frames()
+          self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+        self.run_model(output_buffers=self.outputs, **self.input_queues)
       if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
         raise RuntimeError(f"chestnut failed with {err}")
       if after_enqueue is not None and attempt == 0:
@@ -603,6 +623,7 @@ class ModelState:
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    self.launch, self.next_launch = self.next_launch, self.launch
     return self._decode_output(model_output)
 
   def _decode_output(self, model_output: np.ndarray) -> dict[str, np.ndarray]:
@@ -620,9 +641,9 @@ class ModelState:
     dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
     eye = np.eye(3, dtype=np.float32)
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
-    # the second transform needs more than the window: the way of the whole pictures is ready too
+    # the one launch in both orders of the states, then a transform that needs more than the window: the way of the whole pictures is ready too
     self.whole_pictures = -1  # the one of the warm-up is not logged
-    for tfm in (eye, np.diag([3., 3., 1.]).astype(np.float32)) if self.run_window is not None else (eye,):
+    for tfm in (eye, eye, np.diag([3., 3., 1.]).astype(np.float32)) if self.run_window is not None else (eye,):
       self.run(dummy_frames, dict.fromkeys(self.vision_input_names, tfm), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
     self.whole_pictures = 0
     self.packed_input[:] = 0

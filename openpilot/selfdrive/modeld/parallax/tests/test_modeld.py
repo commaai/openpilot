@@ -99,9 +99,9 @@ def test_bad_graph_falls_back(monkeypatch, tmp_path):
   assert modeld.replay_graph(True) is None
 
 
-def big_model(monkeypatch, bad_runs, window):
+def big_model(monkeypatch, bad_runs, window, one=False):
   """A ModelState whose graph adds 1 to its queue on each run and gives a non-finite plan on its first bad_runs runs. window: only the part of the
-  pictures that the warp reads goes to the Chestnut, else the whole ones"""
+  pictures that the warp reads goes to the Chestnut, else the whole ones. one: upload, warp and model are one launch"""
   state, runs = modeld.ModelState.__new__(modeld.ModelState), []
   state.chestnut, state.vision_input_names, state.frame_copy_size = True, (), 0
   state.npy = {'desire': np.zeros(8), 'traffic_convention': np.zeros((1, 2)), 'action_t': np.zeros((1, 2))}
@@ -115,7 +115,12 @@ def big_model(monkeypatch, bad_runs, window):
   def run_model(output_buffers, state_q, new_img):
     runs.append(float(state_q[0]))
     output_buffers['next_state_q'][0] = state_q[0] + 1
-  state.run_model = run_model
+  state.run_model, state.launch, state.next_launch = run_model, None, None
+  if one:
+    # each of the two launches has its own order of the state buffers for good
+    now, after_now = state.input_queues['state_q'], state.outputs['next_state_q']
+    state.launch, state.next_launch = lambda: run_model({'next_state_q': after_now}, now, None), lambda: run_model({'next_state_q': now}, after_now, None)
+    state.run_model = state.run_window = state.copy_inputs = other
   state.copy_outputs = lambda: SimpleNamespace(numpy=lambda: np.array([[np.nan if len(runs) <= bad_runs else 0., 0., 0., 0.]]))
   state._decode_output = lambda output: output
   device = MagicMock()
@@ -127,15 +132,33 @@ def big_model(monkeypatch, bad_runs, window):
   return state, runs, errors, after, lambda: state.run({}, {}, inputs, after)
 
 
-@pytest.mark.parametrize('window', [False, True])
-def test_not_finite_output_runs_again_from_the_same_queues(monkeypatch, window):
-  state, runs, errors, after, run = big_model(monkeypatch, 1, window)
+@pytest.mark.parametrize('window,one', [(False, False), (True, False), (True, True)])
+def test_not_finite_output_runs_again_from_the_same_queues(monkeypatch, window, one):
+  state, runs, errors, after, run = big_model(monkeypatch, 1, window, one)
   assert np.isfinite(run()).all()
   assert runs == [0., 0.] and state.input_queues['state_q'][0] == 1.
   assert errors == ["big model output not finite, attempt 1: ['plan']"]
   after.assert_called_once()
   run()
-  assert runs == [0., 0., 1.] and len(errors) == 1
+  run()
+  assert runs == [0., 0., 1., 2.] and len(errors) == 1
+
+
+def test_whole_pictures_with_one_launch(monkeypatch):
+  # a transform that does not fit the window goes the separate way, from the states of the launch before, and the next launch from its states
+  state, runs, _, _, run = big_model(monkeypatch, 0, True, True)
+  run()
+
+  def run_model(output_buffers, state_q, new_img):
+    runs.append(float(state_q[0]))
+    output_buffers['next_state_q'][0] = state_q[0] + 1
+  state.whole_pictures, state.run_model = 0, run_model
+  state.copy_inputs = state.copy_frames = state.run_warp = lambda: None
+  state.cut_windows = lambda bufs: False
+  run()
+  state.cut_windows = lambda bufs: True
+  run()
+  assert runs == [0., 1., 2.]
 
 
 @pytest.mark.parametrize('window', [False, True])
