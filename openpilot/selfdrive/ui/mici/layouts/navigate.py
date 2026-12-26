@@ -55,9 +55,10 @@ class SearchDialog(BigInputDialog):
   TEXT_UP = 13
   PREVIEW_Y = 39
 
-  def __init__(self, search: PlaceSearch, confirm_callback: Callable[[str], None]):
-    super().__init__("address or place...", search.query, minimum_length=MIN_QUERY_LENGTH, confirm_callback=confirm_callback)
+  def __init__(self, search: PlaceSearch, show_results: Callable[[], None]):
+    super().__init__("address or place...", search.query, minimum_length=MIN_QUERY_LENGTH, confirm_callback=lambda _: show_results())
     self._search = search
+    self._show_results = show_results
     self._preview = UnifiedLabel("", 20, FontWeight.MEDIUM, rl.Color(155, 230, 185, 255), wrap_text=False)
     # the microphone and the backspace share one place: without text there is nothing to delete
     self._mic_img = mic_texture(44)
@@ -98,6 +99,8 @@ class SearchDialog(BigInputDialog):
   def _on_dictation(self, text: str):
     self._keyboard.set_text(text)
     self._search.set_text(text, car_position(), typing=False)
+    if self._text_valid(text):
+      self._show_results()  # on top of this, a swipe down comes back here to fix a word
 
   def _handle_mouse_press(self, mouse_pos: MousePos):
     if not self.is_dismissing and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._top_right_button_rect) and self._mic_alpha.x > 254:
@@ -173,7 +176,7 @@ class NavigateLayout(NavScroller):
 
   def _show_search(self):
     self._search.retry(car_position())  # for the text that is still there from before
-    gui_app.push_widget(SearchDialog(self._search, lambda _: gui_app.push_widget(ResultsPage(self._search, self._start))))
+    gui_app.push_widget(SearchDialog(self._search, lambda: gui_app.push_widget(ResultsPage(self._search, self._start))))
 
   def _start(self, place: dict):
     set_destination(ui_state.params, place)
