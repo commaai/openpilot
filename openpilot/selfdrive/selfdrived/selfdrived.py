@@ -23,6 +23,7 @@ from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.model_requests import ModelRequests
 from openpilot.selfdrive.selfdrived.state import StateMachine
+from openpilot.selfdrive.selfdrived.steer_limit import SteerLimit
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
 from openpilot.common.version import get_build_metadata
@@ -120,6 +121,7 @@ class SelfdriveD:
     self.AM = AlertManager()
     self.events = Events()
     self.model_requests = ModelRequests()
+    self.steer_limit = SteerLimit() if self.CP.brand == "tesla" else None
 
     self.initialized = False
     self.enabled = False
@@ -457,7 +459,13 @@ class SelfdriveD:
     recent_steer_pressed = (self.sm.frame - self.last_steering_pressed_frame)*DT_CTRL < 2.0
     controlstate = self.sm['controlsState']
     lac = getattr(controlstate.lateralControlState, controlstate.lateralControlState.which())
-    if lac.active and not recent_steer_pressed and not self.CP.notCar:
+    if self.steer_limit is not None:
+      runs_wide = self.steer_limit.update(lac.active, CS, self.sm['vehicleParameters'].roll, self.sm['modelV2'].action.desiredCurvature,
+                                          controlstate.desiredCurvature, self.sm['carControl'].actuators.steeringAngleDeg,
+                                          self.sm['carOutput'].actuatorsOutput.steeringAngleDeg)
+      if runs_wide and not recent_steer_pressed:
+        self.events.add(EventName.steerSaturated)
+    elif lac.active and not recent_steer_pressed and not self.CP.notCar:
       clipped_speed = max(CS.vEgo, 0.3)
       actual_lateral_accel = controlstate.curvature * (clipped_speed**2)
       desired_lateral_accel = self.sm['modelV2'].action.desiredCurvature * (clipped_speed**2)
