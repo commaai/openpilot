@@ -108,6 +108,12 @@ def object_lock(oid):
     yield
 
 
+def mark_used(path):
+  # prune goes by this date. once a day is enough, the updater's overlay copies the whole file for it
+  if path.stat().st_mtime < time.time() - 24 * 60 * 60:  # noqa: TID251
+    path.touch()
+
+
 def valid(path, size):
   return path.is_file() and path.stat().st_size == size
 
@@ -143,7 +149,7 @@ def store(chunks):
         dst.parent.mkdir(parents=True, exist_ok=True)
         os.replace(tmp, dst)
       else:
-        dst.touch()
+        mark_used(dst)
     return pointer(oid, size)
 
 
@@ -220,7 +226,7 @@ def download_one(oid, size):
   dst = object_path(oid)
   with object_lock(oid):
     if valid(dst, size):
-      dst.touch()
+      mark_used(dst)
       return dst
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{oid}-", dir=dst.parent) as directory:
