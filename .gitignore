@@ -38,6 +38,7 @@ bin/
 *.os
 *.os-*
 *.so
+!openpilot/selfdrive/navigation/whisper/*.so
 *.a
 st[0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]
 *.unchunked

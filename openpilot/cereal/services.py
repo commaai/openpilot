@@ -55,6 +55,7 @@ _services: dict[str, tuple] = {
   "navInstruction": (True, 1., 10),
   "navRoute": (True, 0., None, QueueSize.MEDIUM),  # a long route is more than a small queue takes
   "navModelInput": (True, 5.),
+  "dictation": (False, 0.),
   "ubloxGnss": (True, 10.),
   "qcomGnss": (True, 2.),
   "clocks": (True, 0.1, 1),

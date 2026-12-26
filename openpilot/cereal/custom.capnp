@@ -20,7 +20,18 @@ struct NavModelInput @0x81c2f05a394cf4af {
   roadsOnly @5 :Bool;  # no destination, or off the route: the head reads the roads around the car, a route in the picture is only for the screen
 }
 
-struct CustomReserved1 @0xaedffd8f31e7b55d {
+# what the driver says to the search on the device. Never logged: a destination can be a private address
+struct Dictation @0xaedffd8f31e7b55d {
+  session @0 :Int64;  # from the param that asked for it
+  state @1 :State;
+  text @2 :Text;  # the words so far
+
+  enum State {
+    loading @0;
+    listening @1;
+    done @2;
+    failed @3;
+  }
 }
 
 struct CustomReserved2 @0xf35cc4560bbf6ec2 {

@@ -161,6 +161,14 @@ class TestPlaceSearch(unittest.TestCase):
       self.wait(lambda: not places.searching)
     self.assertEqual(places.result.places[0]['name'], 'second')
 
+  def test_spoken(self):
+    """Spoken text is complete, it doesn't wait for more letters."""
+    places = PlaceSearch(params_with({}), MagicMock(return_value=[place('a', 1.)]))
+    with patch.object(search, 'TYPING_PAUSE', 60):
+      places.set_text('coffee', None, typing=False)
+      self.wait(lambda: not places.searching)
+    self.assertEqual(places.result.places[0]['name'], 'a')
+
   def test_first_fix(self):
     """Without a position the service guesses one: no distances then, and a new search at the first fix."""
     lookup = MagicMock(side_effect=lambda *_: [place('a', 1.) | {'distance': 640.}])

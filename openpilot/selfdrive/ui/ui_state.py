@@ -78,6 +78,7 @@ class UIState:
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
+        "dictation",
       ]
     )
 

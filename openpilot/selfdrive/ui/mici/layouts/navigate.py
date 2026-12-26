@@ -4,12 +4,13 @@ from collections.abc import Callable
 from openpilot.selfdrive.navigation.destination import MAX_RECENTS, get_destination, get_recents, set_destination, stop_navigation
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.search import MAX_PLACES, MIN_QUERY_LENGTH, PlaceSearch, Position
+from openpilot.selfdrive.ui.mici.layouts.dictation import DictationDialog, mic_texture
 from openpilot.selfdrive.ui.mici.onroad.map_pin import pin_texture
 from openpilot.selfdrive.ui.mici.onroad.navigation import format_distance
 from openpilot.selfdrive.ui.mici.widgets.button import LABEL_COLOR, BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import device, ui_state
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FontWeight, MousePos, gui_app
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 
@@ -51,11 +52,15 @@ class PlaceButton(BigButton):
 class SearchDialog(BigInputDialog):
   """The best match shows under the text while typing."""
   PREVIEW_Y = 46
+  EXTRA_BUTTON_WIDTH = 14
+  MIC_WIDTH = 54  # px that take a touch
 
   def __init__(self, search: PlaceSearch, confirm_callback: Callable[[str], None]):
     super().__init__("address or place...", search.query, minimum_length=MIN_QUERY_LENGTH, confirm_callback=confirm_callback)
     self._search = search
     self._preview = UnifiedLabel("", 20, FontWeight.MEDIUM, rl.Color(155, 230, 185, 255), wrap_text=False)
+    self._mic_img = mic_texture(40)
+    self._mic_rect = rl.Rectangle(0, 0, 0, 0)
 
   def _update_state(self):
     super()._update_state()
@@ -78,6 +83,23 @@ class SearchDialog(BigInputDialog):
     self._preview.set_text(self._preview_text())
     self._preview.render(rl.Rectangle(x, self._rect.y + self.PREVIEW_Y, self._rect.width - 2 * x, 22))
     super()._render(_)
+
+    # the microphone is left of the backspace, which keeps the rest of its area
+    area = self._top_right_button_rect
+    self._mic_rect = rl.Rectangle(area.x, area.y, self.MIC_WIDTH, area.height)
+    self._top_right_button_rect = rl.Rectangle(area.x + self.MIC_WIDTH, area.y, area.width - self.MIC_WIDTH, area.height)
+    rl.draw_texture_ex(self._mic_img, rl.Vector2(area.x + (self.MIC_WIDTH - self._mic_img.width) / 2, self._rect.y + 12), 0, 1,
+                       rl.Color(255, 255, 255, 90) if ui_state.started else rl.WHITE)
+
+  def _on_dictation(self, text: str):
+    self._keyboard.set_text(text)
+    self._search.set_text(text, car_position(), typing=False)
+
+  def _handle_mouse_press(self, mouse_pos: MousePos):
+    if not self.is_dismissing and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._mic_rect):
+      gui_app.push_widget(DictationDialog(self._on_dictation))
+    else:
+      super()._handle_mouse_press(mouse_pos)
 
 
 class ResultsPage(NavScroller):

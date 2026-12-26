@@ -136,6 +136,7 @@ class PlaceSearch:
     self._search = search
     self._thread: threading.Thread | None = None
     self._wake = threading.Event()
+    self._pause = TYPING_PAUSE
     self._request: tuple[str, Position | None] = '', None
     self.result = SearchResult()
 
@@ -147,10 +148,11 @@ class PlaceSearch:
   def searching(self) -> bool:
     return len(self.query) >= MIN_QUERY_LENGTH and self.result.query != self.query
 
-  def set_text(self, text: str, position: Position | None):
+  def set_text(self, text: str, position: Position | None, typing: bool = True):
     """Without a position, the last one that navd saved is used."""
     query = text.strip()
     if query != self.query:
+      self._pause = TYPING_PAUSE if typing else 0
       self._start(query, position)
 
   def retry(self, position: Position | None):
@@ -175,7 +177,7 @@ class PlaceSearch:
       self._wake.wait()
       while self._wake.is_set():
         self._wake.clear()
-        self._wake.wait(TYPING_PAUSE)
+        self._wake.wait(self._pause)
       self.update()
 
   def update(self):

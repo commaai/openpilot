@@ -14,3 +14,5 @@ openpilot/selfdrive/modeld/models/big_*_tinygrad.pkl filter=lfs diff=lfs merge=l
 
 openpilot/selfdrive/car/tests/test_models_segs.txt filter=lfs diff=lfs merge=lfs -text
 openpilot/common/hardware/comma/updater filter=lfs diff=lfs merge=lfs -text
+openpilot/selfdrive/navigation/whisper/*.bin filter=lfs diff=lfs merge=lfs -text
+openpilot/selfdrive/navigation/whisper/*.so filter=lfs diff=lfs merge=lfs -text

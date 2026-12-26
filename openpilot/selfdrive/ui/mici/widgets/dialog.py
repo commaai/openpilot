@@ -103,6 +103,7 @@ class BigInputDialog(BigDialogBase):
   BACK_TOUCH_AREA_PERCENTAGE = 0.2
   BACKSPACE_RATE = 25  # hz
   TEXT_INPUT_SIZE = 35
+  EXTRA_BUTTON_WIDTH = 0  # px less for the text, for a button next to the backspace
 
   def __init__(self,
                hint: str,
@@ -167,7 +168,7 @@ class BigInputDialog(BigDialogBase):
     bg_block_margin = 5
     text_x = PADDING / 2 + self._enter_img.width + PADDING
     text_field_rect = rl.Rectangle(text_x, self._rect.y + PADDING - bg_block_margin,
-                                   self._rect.width - text_x * 2,
+                                   self._rect.width - text_x * 2 - self.EXTRA_BUTTON_WIDTH,
                                    text_size.y)
 
     # draw text input
