@@ -13,6 +13,7 @@ from ..heads import v4
 from ..runner import ParallaxRunner
 from ..vision import cabin, sidenet
 from ..vision.side import FULL_RANGE
+from .fake_side_net import Camera
 from .test_sidenet import side_params
 from .test_v4 import side_inputs
 
@@ -76,25 +77,6 @@ def test_outside_of_the_image_is_black_and_the_tables_follow_the_calibration():
   assert windows.tables is tables and (windows.extract(luma)[20:60] == 255).all()
 
 
-class Camera:
-  """a driver camera whose picture of frame f is full of grey f"""
-  def __init__(self, frames, connects=True):
-    self.frames, self.connects, self.frame_id = list(frames), connects, -1
-
-  def is_connected(self):
-    return self.connects
-
-  def connect(self, wait):
-    return self.connects
-
-  def recv(self, timeout_ms):
-    if not self.frames:
-      return None
-    f = self.frames.pop(0)
-    self.frame_id = f
-    return SimpleNamespace(data=np.full(SHAPE[0] * 1408, f, np.uint8), stride=1408, width=SHAPE[1], height=SHAPE[0])
-
-
 @pytest.fixture
 def views(with_cabin, monkeypatch):
   monkeypatch.setattr(sidenet, 'CABIN_WAIT', .01)
@@ -107,8 +89,8 @@ def views(with_cabin, monkeypatch):
 
 def test_the_pictures_are_of_the_frame(views, with_cabin):
   grey = lambda f: int(FULL_RANGE[f])   # noqa: E731
-  views.client = Camera(range(98, 120))
-  assert not views.run(np.zeros(sidenet.CABIN_JOB, np.uint8)).any() and len(views.client.frames) == 22   # the warm-up does not touch the camera
+  views.camera.client = Camera(range(98, 120))
+  assert not views.run(np.zeros(sidenet.CABIN_JOB, np.uint8)).any() and len(views.camera.client.frames) == 22   # the warm-up does not touch the camera
   for f in (100, 106, 107, 110):
     out = views.run(sidenet.cabin_job(f, RPY, FOCAL))
     assert out[0] == 1 and out.shape == (1 + sidenet.answer_size(sidenet.cabin_weights(with_cabin)),) and out.dtype == np.float32
@@ -122,12 +104,12 @@ def test_the_pictures_are_of_the_frame(views, with_cabin):
 
 @pytest.mark.parametrize('camera', (Camera([]), Camera([], connects=False), Camera([1, 2, 3])), ids=('silent', 'away', 'behind'))
 def test_no_picture_no_answer(views, camera):
-  views.client = camera
+  views.camera.client = camera
   out = views.run(sidenet.cabin_job(50, RPY, FOCAL))
   assert not out.any() and not views.seen
-  views.client = Camera([51])   # it comes back
+  views.camera.client = Camera([51])   # it comes back
   assert views.run(sidenet.cabin_job(51, RPY, FOCAL))[0] == 1
-  views.client = Camera([0, 1, 2])   # the cameras start again: their numbers too
+  views.camera.client = Camera([0, 1, 2])   # the cameras start again: their numbers too
   assert views.run(sidenet.cabin_job(2, RPY, FOCAL))[0] == 1
 
 

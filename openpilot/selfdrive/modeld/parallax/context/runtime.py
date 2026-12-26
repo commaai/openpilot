@@ -97,7 +97,46 @@ class History:
     return older, valid
 
 
-class Context:
+class SidePictures:
+  """The pictures cut from the wide camera in the recent frames, by frame ID: the strips, and the wide pictures of a wide side net"""
+  def __init__(self):
+    self.strips, self.wides = {}, {}
+
+  def add_strips(self, frame_id, strips, wide=None):
+    """Store the side strips [2 sides, 80, 80] of one camera frame (every frame), and its wide picture [80, 304], if any."""
+    self.strips[int(frame_id)] = strips
+    if wide is not None:
+      self.wides[int(frame_id)] = wide
+    for kept in (self.strips, self.wides):
+      for old in [f for f in kept if f < int(frame_id) - SIDE_KEEP]:
+        del kept[old]
+
+  def side_pair(self, frame_id):
+    """[2 times (the frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the frame's strips are missing.
+    The older strip repeats the newer one when it is missing (training does the same at a segment start)."""
+    now = self.strips.get(int(frame_id))
+    if now is None:
+      return None
+    return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
+
+  def side_pictures(self, frame_id):
+    """[3 times, 2 sides, 80, 80] of SIDE_LOOKS for the newest slot's own net, as in training: without the picture .5 s before, the
+    frame's own; without the one .2 s before, black. None without the frame's own strips."""
+    now = self.strips.get(int(frame_id))
+    if now is None:
+      return None
+    _, past, recent = SIDE_LOOKS
+    return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
+
+  def wide_pictures(self, frame_id):
+    """[3 times, 80, 304] of SIDE_LOOKS for a wide side net; as in training a missing older one is black. None without the frame's own"""
+    now = self.wides.get(int(frame_id))
+    if now is None:
+      return None
+    return np.stack([self.wides.get(int(frame_id) - back, np.zeros_like(now)) for back in SIDE_LOOKS])
+
+
+class Context(SidePictures):
   """One instance per camera stream. Feed each consecutive Big inference exactly once.
 
   max_bridge: skipped frames filled with the last inputs instead of a reset (0 for offline replay,
@@ -192,39 +231,6 @@ class Context:
       if view is not None and view[5]:
         return view[:5]
     return self.views[-1 - SOURCE_LAG][:5]
-
-  def add_strips(self, frame_id, strips, wide=None):
-    """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame), and its wide picture [80, 304], if any."""
-    self.strips[int(frame_id)] = strips
-    if wide is not None:
-      self.wides[int(frame_id)] = wide
-    for kept in (self.strips, self.wides):
-      for old in [f for f in kept if f < int(frame_id) - SIDE_KEEP]:
-        del kept[old]
-
-  def side_pair(self, frame_id):
-    """[2 times (the frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the frame's strips are missing.
-    The older strip repeats the newer one when it is missing (training does the same at a segment start)."""
-    now = self.strips.get(int(frame_id))
-    if now is None:
-      return None
-    return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
-
-  def side_pictures(self, frame_id):
-    """[3 times, 2 sides, 80, 80] of SIDE_LOOKS for the newest slot's own net, as in training: without the picture .5 s before, the
-    frame's own; without the one .2 s before, black. None without the frame's own strips."""
-    now = self.strips.get(int(frame_id))
-    if now is None:
-      return None
-    _, past, recent = SIDE_LOOKS
-    return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
-
-  def wide_pictures(self, frame_id):
-    """[3 times, 80, 304] of SIDE_LOOKS for a wide side net; as in training a missing older one is black. None without the frame's own"""
-    now = self.wides.get(int(frame_id))
-    if now is None:
-      return None
-    return np.stack([self.wides.get(int(frame_id) - back, np.zeros_like(now)) for back in SIDE_LOOKS])
 
   def add_side_answer(self, frame_id, answer):
     self.side_answers[int(frame_id)] = answer

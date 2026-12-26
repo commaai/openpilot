@@ -61,7 +61,7 @@ from openpilot.selfdrive.modeld.parallax.runner import BLINKER_T, ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.n0crops import Crops as N0Crops, TwoFrames as N0TwoFrames
 from openpilot.selfdrive.modeld.parallax.vision.n0worker import PLANES_SHAPE as N0_PLANES, TWO_FRAME_SHAPE as N0_TWO_FRAMES, N0Worker
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
-from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, fill_xyzt, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -269,6 +269,16 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
     if start - SIDE_LOG_TIME[0] > 10.:
       SIDE_LOG_TIME[0] = start
       cloudlog.exception('Parallax side strips failed')
+
+
+def prepare_side_view(runner, *job):
+  """The side view of a net with a process of its own: the process reads the wide camera. job: as sidenet.side_job"""
+  try:
+    runner.prepare_side_view(job[0], side_job(*job))
+  except Exception:
+    if time.monotonic() - SIDE_LOG_TIME[0] > 10.:
+      SIDE_LOG_TIME[0] = time.monotonic()
+      cloudlog.exception('Parallax side view failed')
 
 
 def prepare_cabin(runner, frame_id, rpy, focal):
@@ -1046,10 +1056,14 @@ def main(demo=False):
       cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
       if runner is not None and getattr(runner.heads, 'side', None) is not None and side_strips is not None and cameras_match:
         # cut and encode the side strips while the GPU runs Big
-        def after(send=after, runner=runner, strips=side_strips, rpy=device_from_calib_euler, buf=buf_extra, fid=meta_main.frame_id):
+        def after(send=after, runner=runner, strips=side_strips, rpy=device_from_calib_euler, buf=buf_extra, fid=meta_main.frame_id,
+                  wide_fid=meta_extra.frame_id):
           if send is not None:
             send()
-          prepare_side(runner, strips, rpy, buf, fid)
+          if getattr(runner.side_net, 'takes_job', False):
+            prepare_side_view(runner, fid, wide_fid, rpy, strips.intrinsics)
+          else:
+            prepare_side(runner, strips, rpy, buf, fid)
       if getattr(runner, 'cabin_net', None) is not None and extrinsics_calibration_seen:
         def after(send=after, runner=runner, fid=meta_main.frame_id, rpy=device_from_calib_euler, focal=dc.cabin.focal_length):
           if send is not None:
