@@ -60,6 +60,7 @@ from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
+from openpilot.selfdrive.modeld.parallax.vision.cache_clear import clear_caches_when_idle
 from openpilot.selfdrive.modeld.parallax.vision.window import SIZES as WINDOW_SIZES, cut, window_bytes, window_start, window_warp_path
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -501,6 +502,10 @@ class ModelState:
     self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
+    if chestnut:
+      for run in (self.run_warp, self.run_model, self.run_window):
+        if run is not None:
+          run.captured._linear = clear_caches_when_idle(run.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
