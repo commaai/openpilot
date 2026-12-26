@@ -134,7 +134,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     modelRequestLeftBlinker @107;
     modelRequestRightBlinker @108;
     modelRequestReverse @109;
-    ownVisionUnavailable @110;
+    ownVisionUnavailableDEPRECATED @110;
     parallaxBlinkerLeft @111;
     parallaxBlinkerRight @112;
     modelRequestDrive @113;
