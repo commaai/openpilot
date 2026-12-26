@@ -6,6 +6,7 @@ from openpilot.cereal import messaging
 
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.tools.sim.lib.common import W, H
+from openpilot.tools.sim.lib.rgb_to_nv12 import RGBToNV12
 
 
 def rgb_to_nv12(rgb):
@@ -47,6 +48,7 @@ class Camerad:
     self.frame_road_id = 0
     self.frame_wide_id = 0
     self.vipc_server = VisionIpcServer("camerad")
+    self.converter = RGBToNV12(W, H)
 
     stride, y_height, _, size = get_nv12_info(W, H)
     buffer_args = (5, W, H, size, stride, stride * y_height)
@@ -57,22 +59,24 @@ class Camerad:
 
     self.vipc_server.start_listener()
 
-  def cam_send_yuv_road(self, yuv):
-    self._send_yuv(yuv, self.frame_road_id, 'narrowRoadCameraState', VisionStreamType.VISION_STREAM_NARROW_ROAD)
+  def cam_send_yuv_road(self, yuv, timestamp=None):
+    self._send_yuv(yuv, self.frame_road_id, 'narrowRoadCameraState', VisionStreamType.VISION_STREAM_NARROW_ROAD, timestamp)
     self.frame_road_id += 1
 
-  def cam_send_yuv_wide_road(self, yuv):
-    self._send_yuv(yuv, self.frame_wide_id, 'wideRoadCameraState', VisionStreamType.VISION_STREAM_WIDE_ROAD)
+  def cam_send_yuv_wide_road(self, yuv, timestamp=None):
+    self._send_yuv(yuv, self.frame_wide_id, 'wideRoadCameraState', VisionStreamType.VISION_STREAM_WIDE_ROAD, timestamp)
     self.frame_wide_id += 1
 
   def rgb_to_yuv(self, rgb):
     """Convert RGB to NV12 YUV format."""
     assert rgb.shape == (H, W, 3), f"{rgb.shape}"
     assert rgb.dtype == np.uint8
-    return rgb_to_nv12(rgb)
+    return self.converter.convert(rgb)
 
-  def _send_yuv(self, yuv, frame_id, pub_type, yuv_type):
+  def _send_yuv(self, yuv, frame_id, pub_type, yuv_type, timestamp=None):
     dat = messaging.new_message(pub_type, valid=True)
+    if timestamp is not None:
+      dat.logMonoTime = timestamp
     self.vipc_server.send(yuv_type, yuv, frame_id, dat.logMonoTime, dat.logMonoTime)
 
     msg = {

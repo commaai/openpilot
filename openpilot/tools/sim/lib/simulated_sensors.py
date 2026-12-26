@@ -96,13 +96,15 @@ class SimulatedSensors:
     self.pm.send('driverMonitoringState', dat)
 
   def send_camera_images(self, world: 'World'):
-    world.image_lock.acquire()
+    if not world.image_lock.acquire(timeout=0.1):
+      return
+    timestamp = time.monotonic_ns()
     yuv = self.camerad.rgb_to_yuv(world.road_image)
-    self.camerad.cam_send_yuv_road(yuv)
+    self.camerad.cam_send_yuv_road(yuv, timestamp)
 
     if world.dual_camera:
       yuv = self.camerad.rgb_to_yuv(world.wide_road_image)
-      self.camerad.cam_send_yuv_wide_road(yuv)
+      self.camerad.cam_send_yuv_wide_road(yuv, timestamp)
 
   def update(self, simulator_state: 'SimulatorState', world: 'World'):
     now = time.monotonic()

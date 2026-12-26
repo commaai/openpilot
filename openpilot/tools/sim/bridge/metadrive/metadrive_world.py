@@ -9,7 +9,7 @@ from multiprocessing import Pipe, Array
 from openpilot.tools.sim.bridge.common import QueueMessage, QueueMessageType
 from openpilot.tools.sim.bridge.metadrive.metadrive_process import (metadrive_process, metadrive_simulation_state,
                                                                     metadrive_vehicle_state)
-from openpilot.tools.sim.lib.common import SimulatorState, World
+from openpilot.tools.sim.lib.common import SimulatorState, World, vec3
 from openpilot.tools.sim.lib.camerad import W, H
 
 
@@ -70,7 +70,7 @@ class MetaDriveWorld(World):
       self.vc[0] = 0
       self.vc[1] = 0
 
-    self.controls_send.send([*self.vc, self.should_reset])
+    self.controls_send.send([*self.vc, self.should_reset, self.steer_ratio])
     self.should_reset = False
 
   def read_state(self):
@@ -87,6 +87,10 @@ class MetaDriveWorld(World):
 
       state.velocity = md_vehicle.velocity
       state.bearing = md_vehicle.bearing
+      state.imu.bearing = (90 - md_vehicle.bearing) % 360
+      # locationd maps sensor axes to forward/right/down as [-z, -y, -x].
+      state.imu.accelerometer = vec3(9.81, md_vehicle.acceleration.y, -md_vehicle.acceleration.x)
+      state.imu.gyroscope = vec3(md_vehicle.yaw_rate, 0, 0)
       state.steering_angle = md_vehicle.steering_angle
       state.gps.from_xy(curr_pos)
       state.valid = True
