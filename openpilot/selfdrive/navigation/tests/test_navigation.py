@@ -11,7 +11,7 @@ from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import numpy as np
 import requests
@@ -20,7 +20,9 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.navigation import course
 from openpilot.selfdrive.navigation.mapsd import MapsD
-from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, route_speed_limits, set_banner, set_default_destination
+from openpilot.selfdrive.navigation.model_map import OFF_ROUTE_M
+from openpilot.selfdrive.navigation.navd import LEFT_DISTANCE, REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, route_speed_limits, set_banner, \
+                                                 set_default_destination
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -413,8 +415,9 @@ class TestRouteEngine(unittest.TestCase):
     """A car that drives on past its turn gets the new route in the same second as without the REROUTE_MOVED rule."""
     def seconds(speed):
       self.engine = route_engine(self.sm, self.pm, self.values)
-      self.engine.last_position = (0, 0)
+      self.engine.last_position = (-60 * METER, 0)  # the route was asked for some way before the turn
       with patch('requests.get', return_value=self.response) as get:
+        self.engine.recompute_route(gps_ok=True)
         for t in range(60):
           self.engine.last_position = (0, speed * t * METER)  # the route goes east, the car north
           self.engine.recompute_route(gps_ok=True)
@@ -641,6 +644,35 @@ class TestDirection(unittest.TestCase):
     self.drive([(x, 0) for x in range(340, 100, -10)])  # still on the old line
     self.assertEqual((self.get.call_count, self.bearings()), (2, '270,90;'))
     self.drive([(x, 0) for x in range(100, -800, -10)])
+    self.assertEqual(self.get.call_count, 2)
+
+  def missed_fork(self, speed):
+    """Seconds after a fork to the right until a car that goes on straight asks again."""
+    asked = []
+    self.engine = route_engine(self.sm, self.pm, self.values)
+    self.answer([(0, 0), (0, 300)], [(0, 300), (600, 1000)])
+    self.get.side_effect = lambda *args, **kwargs: asked.append(self.now) or DEFAULT
+    self.drive([(0, y) for y in range(0, 300 + 20 * speed, speed)])
+    self.get.side_effect = None
+    return asked[1] - asked[0] - 300 / speed
+
+  def test_missed_fork(self):
+    self.assertEqual(LEFT_DISTANCE, OFF_ROUTE_M)
+    for speed, most in ((6, 6), (12, 4), (25, 3)):
+      with self.subTest(speed=speed):
+        seconds = self.missed_fork(speed)
+        self.assertLessEqual(seconds, most)
+        with patch('openpilot.selfdrive.navigation.navd.LEFT_COUNTER', np.inf):
+          self.assertGreaterEqual(self.missed_fork(speed) - seconds, 2)
+
+  def test_beside_the_route(self):
+    """GPS that is off, also when it jumps, and short steps in a turn never ask again."""
+    self.answer([(0, 0), (900, 0)])
+    self.drive([(x, 0) for x in range(0, 100, 10)] + [(x, 22) for x in range(100, 300, 10)] + [(x, 0) for x in range(300, 400, 10)])
+    self.assertEqual(self.get.call_count, 1)
+    self.engine = route_engine(self.sm, self.pm, self.values)
+    self.answer([(0, 0), (0, 200)], [(0, 200), (12, 208)], [(12, 208), (600, 208)])
+    self.drive([(0, y) for y in range(0, 200, 12)] + [(x, 208) for x in range(4, 400, 12)])
     self.assertEqual(self.get.call_count, 2)
 
   def test_along_the_route(self):
