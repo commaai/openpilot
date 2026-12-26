@@ -89,7 +89,10 @@ class Uploader:
     r = self.params.get("AthenadRecentlyViewedRoutes")
     requested_routes = [] if r is None else [route for route in r.split(",") if route]
 
-    for logdir in listdir_by_creation(self.root):
+    # Scan boot and crash logs first, keeping segment order within each priority.
+    logdirs = listdir_by_creation(self.root)
+    immediate = {folder.rstrip("/") for folder in self.immediate_folders}
+    for logdir in sorted(logdirs, key=lambda d: d not in immediate):
       path = os.path.join(self.root, logdir)
       try:
         names = os.listdir(path)
@@ -100,17 +103,18 @@ class Uploader:
         continue
 
       for name in sorted(names, key=lambda n: self.immediate_priority.get(n, 1000)):
+        if logdir not in immediate and name not in self.immediate_priority:
+          continue
         key = os.path.join(logdir, name)
         fn = os.path.join(path, name)
         # skip files already uploaded
         try:
+          if getxattr(fn, UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE:
+            continue
           ctime = os.path.getctime(fn)
-          is_uploaded = getxattr(fn, UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE
         except OSError:
           cloudlog.event("uploader_getxattr_failed", key=key, fn=fn)
           # deleter could have deleted, so skip
-          continue
-        if is_uploaded:
           continue
 
         # limit uploading on metered connections
@@ -125,17 +129,7 @@ class Uploader:
         yield name, key, fn
 
   def next_file_to_upload(self, metered: bool) -> tuple[str, str, str] | None:
-    upload_files = list(self.list_upload_files(metered))
-
-    for name, key, fn in upload_files:
-      if any(f in fn for f in self.immediate_folders):
-        return name, key, fn
-
-    for name, key, fn in upload_files:
-      if name in self.immediate_priority:
-        return name, key, fn
-
-    return None
+    return next(self.list_upload_files(metered), None)
 
   def do_upload(self, key: str, fn: str):
     url_resp = self.api.get("v1.4/" + self.dongle_id + "/upload_url/", timeout=10, path=key, access_token=self.api.get_token())
