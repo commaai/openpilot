@@ -279,7 +279,6 @@ class AugmentedRoadView(CameraView):
     self._reality_view_shown = self._reality_view.ready
     self._bookmark_icon.set_from_edge(self._reality_view_shown)
     self._navigation.set_over_view(self._reality_view_shown)
-    self._hud_renderer.set_show_speed(self._reality_view_shown)
     if self._reality_view_shown:
       self._render_reality_view(alert_to_render, show_navigation)
       return
@@ -367,16 +366,16 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.set_can_draw_top_icons(alert is None)
     self._hud_renderer.set_wheel_over_camera(True)
     self._hud_renderer.set_wheel_critical_icon(False)
+    self._driver_state_renderer.set_warning(False)
     self._hud_renderer.set_torque_bar_hidden(alert is not None and alert.status == log.SelfdriveState.AlertStatus.critical)
     self._hud_renderer.render(self.rect)
 
     self._alert_renderer.set_background_rect(self.rect)
     self._alert_renderer.render(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
 
-    left_column = rl.Rectangle(self.rect.x, self.rect.y, LEFT_COLUMN_WIDTH, self.rect.height)
-    self._hud_renderer.render_steering_wheel(left_column)
-    if ui_state.navigation_enabled:
-      self._map_pin.render(left_column)
+    # the driver's face, the longitudinal indicator and the steering wheel as over the camera with the map
+    self._model_renderer.update_has_lead()
+    self._render_left_panel(True)
     rl.end_scissor_mode()
 
     self._bookmark_icon.render(self.rect)
@@ -395,7 +394,7 @@ class AugmentedRoadView(CameraView):
 
   def _render_left_panel(self, show_navigation: bool):
     # DMoji, longitudinal indicator, and steering wheel are centered in the black side panel on the left,
-    # or in a column along the left edge of the camera when navigation takes the side panel
+    # or in a column along the left edge of the camera when navigation takes the side panel, and of the Reality View
     left_rect = rl.Rectangle(self._rect.x, self._rect.y, SIDE_PANEL_WIDTH, self._rect.height)
     if show_navigation:
       left_rect = rl.Rectangle(self._content_rect.x, self._content_rect.y, LEFT_COLUMN_WIDTH, self._content_rect.height)

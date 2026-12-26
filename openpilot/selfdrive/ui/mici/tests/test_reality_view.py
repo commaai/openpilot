@@ -17,8 +17,7 @@ def view_checks():
   from openpilot.selfdrive.modeld.parallax.reality import memory
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
   with OpenpilotPrefix():
-    from openpilot.common.constants import CV
-    from openpilot.selfdrive.ui.mici.onroad import augmented_road_view, hud_renderer, navigation, reality_view
+    from openpilot.selfdrive.ui.mici.onroad import augmented_road_view, navigation, reality_view
     from openpilot.system.ui.lib.application import MouseEvent, MousePos, gui_app
     gui_app.init_window("reality view test")
     gear = car.CarState.GearShifter
@@ -169,15 +168,6 @@ def view_checks():
       assert not view.ready
       net.write(drawn, memory.Wish())
       assert view.ready
-    # the speed on the view: backing up it has no sign
-    messages = {'carState': SimpleNamespace(vCruiseCluster=255.0, vEgo=0.0, vEgoCluster=0.0), 'selfdriveState': SimpleNamespace(personality='', enabled=False)}
-    hud, rect = hud_renderer.HudRenderer(), rl.Rectangle(0, 0, reality_view.WIDTH, 240)
-    with patch.object(hud_renderer, 'ui_state', MagicMock(sm=messages, is_metric=False)), patch.object(hud_renderer, '_draw_text') as text:
-      for mph, shown in ((0, '0'), (30, '30'), (0, '0'), (-3, '3'), (0, '0')):
-        messages['carState'].vEgo = messages['carState'].vEgoCluster = mph * CV.MPH_TO_MS
-        hud._update_state()
-        hud._draw_speed_top_left(rect, 1.0)
-        assert text.call_args_list[-2].args[1] == shown and round(hud.speed) == max(0, mph)
     # the view goes away under a finger: the camera with all that is on it, and the touch opens nothing
     road = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
     for name in ('_model_renderer', '_hud_renderer', '_long_indicator', '_driver_state_renderer', '_confidence_ball', '_curve_speed_icon', '_map_pin',
@@ -195,6 +185,7 @@ def view_checks():
       road._render(road._rect)
       up = finger(road._reality_view, 200, 260)
       assert view_drawn.called and not camera_drawn.called and road.is_swiping_view()
+      assert road._driver_state_renderer.render.called and road._long_indicator.render.called and road._hud_renderer.render_steering_wheel.called
       shown.return_value = False
       road._navigation.reset_mock()
       road._alert_renderer.render.reset_mock()
@@ -202,7 +193,7 @@ def view_checks():
       road._render(road._rect)
       assert camera_drawn.called and road._navigation.render.called and road._alert_renderer.render.called and road._model_renderer.render.called
       assert road._hud_renderer.render_steering_wheel.called and road._driver_state_renderer.render.called
-      assert road._navigation.set_over_view.call_args.args == (False,) and road._hud_renderer.set_show_speed.call_args.args == (False,)
+      assert road._navigation.set_over_view.call_args.args == (False,)
       assert road.is_swiping_view()  # the screens do not scroll under this finger
       road._handle_mouse_event(MouseEvent(MousePos(260.0, 100.0), 0, False, True, False, now[0]))
       road._handle_mouse_release(MousePos(260.0, 100.0))
@@ -221,11 +212,84 @@ def view_checks():
       up()
 
 
-def test_reality_view():
+def column_checks():
+  """the driver's face, the longitudinal indicator and the steering wheel on the view: the same as over the camera with the map"""
+  os.environ["OFFSCREEN"] = "1"
+  from types import SimpleNamespace
+  from unittest.mock import MagicMock, patch
+  import numpy as np
+  import raylib_nb as rl
+  from openpilot.cereal import log
+  from openpilot.common.prefix import OpenpilotPrefix
+  rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
+  with OpenpilotPrefix():
+    from openpilot.selfdrive.ui.mici.onroad import augmented_road_view, driver_state, hud_renderer, long_indicator, map_pin, status
+    from openpilot.selfdrive.ui.ui_state import UIStatus
+    from openpilot.system.ui.lib.application import gui_app
+    gui_app.init_window("left column test")
+    S = log.SelfdriveState
+    policy = SimpleNamespace(faceDetected=True, awarenessPercent=100, pose=SimpleNamespace(pitch=0.0, yaw=0.0))
+    messages = {'driverMonitoringState': SimpleNamespace(activePolicy=log.DriverMonitoringState.MonitoringPolicy.vision, isRHD=False, visionPolicyState=policy),
+                'driverStateV2': MagicMock(), 'carState': SimpleNamespace(vCruiseCluster=255.0, vEgo=9.0, vEgoCluster=9.0, steeringAngleDeg=0.0),
+                'selfdriveState': SimpleNamespace(personality=S.new_message().personality, enabled=False, alertSize=S.AlertSize.none)}
+    alert = MagicMock(alert_type='steerSaturated/warning', status=S.AlertStatus.normal)
+
+    def screen(view, shown_map, engaged, alert, frames=90):
+      """[240, 92, 3]: the left column over black"""
+      messages['selfdriveState'].enabled, messages['selfdriveState'].alertSize = engaged, S.AlertSize.small if alert else S.AlertSize.none
+      sm = MagicMock(frame=0, valid={'driverMonitoringState': True})
+      sm.__getitem__.side_effect = messages.__getitem__
+      state = MagicMock(sm=sm, started=True, status=UIStatus.ENGAGED if engaged else UIStatus.DISENGAGED, always_on_dm=False, has_longitudinal_control=True,
+                        navigation_enabled=shown_map, nav_destination_set=shown_map, nav_roads_only=False, is_metric=False, chestnut_state=None)
+      with patch.multiple(driver_state, ui_state=state), patch.multiple(hud_renderer, ui_state=state), patch.multiple(long_indicator, ui_state=state), \
+           patch.multiple(status, ui_state=state), patch.multiple(augmented_road_view, ui_state=state), patch.multiple(map_pin, ui_state=state), \
+           patch.object(augmented_road_view.CameraView, '_render'):
+        road = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
+        for name in ('_model_renderer', '_confidence_ball', '_curve_speed_icon', '_map_pin', '_bookmark_icon', '_navigation', '_alert_renderer',
+                     '_switch_stream_if_needed', '_update_calibration'):
+          setattr(road, name, MagicMock())
+        road._model_renderer.has_lead = True
+        road._fade_texture = gui_app.texture("icons_mici/onroad/onroad_fade.png")
+        road._hud_renderer, road._long_indicator = hud_renderer.HudRenderer(), long_indicator.LongIndicator()
+        road._driver_state_renderer, road._status = driver_state.DriverStateRenderer(background=False), status.StatusFade(0.1)
+        road._hud_renderer._torque_bar = MagicMock()
+        road._reality_view, road._clients, road.available_streams = MagicMock(ready=view), {}, set()
+        road._alert_renderer.will_render.return_value = (alert, alert is None)
+        road._rect = rl.Rectangle(0, 0, gui_app.width, gui_app.height)
+        for sm.frame in range(frames):
+          rl.begin_drawing()
+          rl.clear_background(rl.BLACK)
+          road._render(road._rect)
+          shown = rl.cpu.screen()[::-1, :92, :3].astype(int)
+          rl.end_drawing()
+      return shown
+
+    for engaged in (True, False):
+      camera = screen(False, True, engaged, None)
+      face, long = camera[6:66, 16:76], camera[80:160, 16:76]
+      assert face.max() > 60 and long.max() > 60
+      assert (face[..., 1] - face[..., 0]).max() > 100 if engaged else np.ptp(face, axis=2).max() == 0  # green | grey
+      for shown_map in (True, False):
+        for shown_alert in (None, alert):
+          assert np.abs(screen(True, shown_map, engaged, shown_alert) - camera).max() <= 2, (engaged, shown_map, shown_alert)
+    # the set speed takes the place of the face and the indicator for a moment, and no speed is there without it
+    messages['carState'].vCruiseCluster = 80.0
+    assert np.abs(screen(True, False, True, None, frames=40) - camera)[80:160, 16:76].max() > 60
+
+
+def in_own_process(checks):
   # a window in its own process, like the other UI tests
-  process = multiprocessing.get_context("spawn").Process(target=view_checks)
+  process = multiprocessing.get_context("spawn").Process(target=checks)
   process.start()
   process.join(60)
   if process.is_alive():
     process.kill()
   assert process.exitcode == 0
+
+
+def test_reality_view():
+  in_own_process(view_checks)
+
+
+def test_left_column():
+  in_own_process(column_checks)

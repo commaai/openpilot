@@ -160,7 +160,9 @@ class ModelRenderer(BaseModelRenderer):
       self._lead_bars = [LeadVehicle(), LeadVehicle()]
       self._stop_point = StopPoint()
 
-  def _update_lead_bars(self, sm):
+  @staticmethod
+  def _get_leads(sm) -> tuple[list[tuple[bool, float, float]], bool]:
+    """two leads (present, m ahead, m to the left), and can openpilot follow them"""
     plan = sm['longitudinalPlan']
     scene_leads = list(sm['modelV2'].parallaxScene.leads) if ui_state.parallax_scene else []
     if plan.longitudinalPlanSource == log.LongitudinalPlan.LongitudinalPlanSource.e2e and len(scene_leads) > 1 and all(len(lead.x) for lead in scene_leads[:2]):
@@ -177,7 +179,18 @@ class ModelRenderer(BaseModelRenderer):
       leads[1] = (False, 0.0, 0.0)
     ss, cs = sm['selfdriveState'], sm['carState']
     # braking disengages without making openpilot unavailable
-    available = ss.enabled or ss.engageable or cs.brakePressed
+    return leads, ss.enabled or ss.engageable or cs.brakePressed
+
+  def update_has_lead(self):
+    """for the longitudinal indicator while this is not drawn, as in the Reality View"""
+    sm = ui_state.sm
+    self.has_lead = False
+    if ui_state.has_longitudinal_control and sm.valid['radarState'] and ui_state.received_since_started("modelV2"):
+      leads, available = self._get_leads(sm)
+      self.has_lead = available and (leads[0][0] or leads[1][0])
+
+  def _update_lead_bars(self, sm):
+    leads, available = self._get_leads(sm)
     self.has_lead = available and (leads[0][0] or leads[1][0])
 
     lane = self._path.raw_points
@@ -193,7 +206,7 @@ class ModelRenderer(BaseModelRenderer):
 
     # the radar is at the front of the car, which is what stops at the planned stop
     lead_distances = [d_rel for present, d_rel, _ in leads if present]
-    planning_stop = self._stop_point.update(sm['modelV2'], sm.updated['modelV2'], cs.vEgo, lead_distances)
+    planning_stop = self._stop_point.update(sm['modelV2'], sm.updated['modelV2'], sm['carState'].vEgo, lead_distances)
     d_stop = self._stop_point.d + RADAR_TO_CAMERA
     visible = available and planning_stop and d_stop < MAX_DRAW_DISTANCE and len(lane) > 0
     # brighter than a lead bar to tell them apart
