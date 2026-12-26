@@ -76,7 +76,7 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
 
   const bool live = std::all_of(cam_info.encoder_infos.begin(), cam_info.encoder_infos.end(), [](auto &e) { return e.is_live; });
 
-  int cur_seg = 0;
+  int cur_seg = -1;
   while (!do_exit) {
     if (!vipc_client.connect(false)) {
       util::sleep_for(5);
@@ -126,12 +126,15 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
       }
 
       if (!live && !sync_encoders(s, cam_info.stream_type, extra.frame_id)) {
+        // a camera that never sends a frame shouldn't stop the others
+        if (++frames_waited > MAIN_FPS * 4) s->encoders_ready = s->max_waiting;
         continue;
       }
       if (do_exit) break;
 
       // do rotation if required
       const int frames_per_seg = SEGMENT_LENGTH * MAIN_FPS;
+      if (cur_seg == -1) cur_seg = (extra.frame_id - s->start_frame_id) / frames_per_seg;  // join the others' segment
       if (!live && extra.frame_id >= ((cur_seg + 1) * frames_per_seg) + s->start_frame_id) {
         for (auto &e : encoders) {
           e->encoder_close();
