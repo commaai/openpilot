@@ -4,3 +4,4 @@ heads/parallax_v2.npz -filter -diff -merge -text
 heads/parallax_v4.npz -filter -diff -merge -text
 vision/projection.npz -filter -diff -merge -text
 tests/path_own_speed.npz -filter -diff -merge -text
+vision/big_window_*.pkl -filter -diff -merge -text

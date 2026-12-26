@@ -60,6 +60,7 @@ from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net as has_side_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
+from openpilot.selfdrive.modeld.parallax.vision.window import SIZES as WINDOW_SIZES, cut, window_bytes, window_start, window_warp_path
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -480,6 +481,20 @@ class ModelState:
 
     stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
     self.frame_copy_size = stride * (y_height + uv_height)
+    self.cam = cam_w, cam_h, stride, y_height
+    # the Chestnut gets only the part of the pictures that the warp reads (window.py), and the whole ones for a transform that does not fit
+    self.run_window = None
+    if chestnut and (window_path := window_warp_path(cam_w, cam_h)).is_file():
+      try:
+        with open(window_path, 'rb') as f:
+          window = pickle.load(f)['run']
+        window.captured._linear = lower_and_compile(window.captured._linear)
+        self.run_window = window
+      except Exception:
+        cloudlog.exception("the window warp does not load")
+    if chestnut:
+      cloudlog.warning(f"pictures to the Chestnut: {'whole' if self.run_window is None else 'only the part that the warp reads'}")
+    self.whole_pictures = 0
     self.pack_inputs()
     with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
       self.run_warp = pickle.load(f)['run']
@@ -496,8 +511,11 @@ class ModelState:
                          for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
                                    if name not in self.state_pairs and name != 'new_img'}
+    if self.run_window is not None:
+      shapes['start'] = (2, 2)
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
+    window_sizes = [window_bytes(size) for size in WINDOW_SIZES]
+    self.packed_input = np.zeros(npy_size + (2 * self.frame_copy_size if self.run_window is None else sum(window_sizes)), dtype=np.uint8)
     self.input_host = Tensor(self.packed_input, device='NPY')
     self.input_device = self.input_host.to(self.model_device)
     self.copy_inputs = compile_copy(self.input_device)
@@ -505,12 +523,34 @@ class ModelState:
     self.npy = {}
     offset = 0
     for name, shape in shapes.items():
-      self.npy[name] = np.ndarray(shape, dtype=np.float32, buffer=self.packed_input, offset=offset)
-      self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.float32, offset)
+      self.npy[name] = np.ndarray(shape, dtype=np.int32 if name == 'start' else np.float32, buffer=self.packed_input, offset=offset)
+      self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.int32 if name == 'start' else dtypes.float32, offset)
       offset += round_up(self.npy[name].nbytes, 128)
-    self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
-    self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
-                        'M_inv': self.input_queues.pop('tfm')}
+    tfm = self.input_queues.pop('tfm')
+    if self.run_window is None:
+      self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
+      self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size), 'M_inv': tfm}
+      return
+    self.windows = np.split(self.packed_input[npy_size:], window_sizes[:1])
+    self.window_inputs = {'input_frame': input_view(self.input_device._buffer(), (sum(window_sizes),), dtypes.uint8, npy_size), 'M_inv': tfm,
+                          'start': self.input_queues.pop('start')}
+    self.frames = np.zeros((2, self.frame_copy_size), dtype=np.uint8)
+    self.frames_host = Tensor(self.frames, device='NPY')
+    self.frames_device = self.frames_host.to(self.model_device)
+    self.copy_frames = compile_copy(self.frames_device)
+    self.copy_frames()
+    self.warp_inputs = {'input_frame': input_view(self.frames_device._buffer(), self.frames.shape, dtypes.uint8, 0), 'M_inv': tfm}
+
+  def cut_windows(self, bufs: Mapping[str, VisionBuf | np.ndarray]) -> bool:
+    """the windows of both pictures into the upload. False: the whole pictures go, a transform needs more than its window"""
+    width, height, stride, y_height = self.cam
+    starts = [window_start(tfm, size, width, height) for tfm, size in zip(self.npy['tfm'], WINDOW_SIZES, strict=True)]
+    for i, (key, start, size) in enumerate(zip(self.vision_input_names, starts, WINDOW_SIZES, strict=True)):
+      if start is None:
+        return False
+      self.npy['start'][i] = start
+      cut(self.windows[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size), start, size, stride, y_height)
+    return True
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
@@ -518,8 +558,15 @@ class ModelState:
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
           inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
     for i, key in enumerate(self.vision_input_names):
-      np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
+    window = self.run_window is not None and self.cut_windows(bufs)
+    if not window:
+      if self.run_window is not None:
+        self.whole_pictures += 1
+        if self.whole_pictures % 200 == 1:
+          cloudlog.error(f"the warp needs more than its window, whole pictures sent: {self.whole_pictures}")
+      for i, key in enumerate(self.vision_input_names):
+        np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
@@ -530,7 +577,12 @@ class ModelState:
 
     for attempt in range(NOT_FINITE_RETRIES + 1):
       self.copy_inputs()
-      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+      if window:
+        self.input_queues['new_img'] = self.run_window(**self.window_inputs)
+      else:
+        if self.run_window is not None:
+          self.copy_frames()
+        self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
       self.run_model(output_buffers=self.outputs, **self.input_queues)
       if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
         raise RuntimeError(f"chestnut failed with {err}")
@@ -563,7 +615,11 @@ class ModelState:
     dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
     eye = np.eye(3, dtype=np.float32)
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
-    self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+    # the second transform needs more than the window: the way of the whole pictures is ready too
+    self.whole_pictures = -1  # the one of the warm-up is not logged
+    for tfm in (eye, np.diag([3., 3., 1.]).astype(np.float32)) if self.run_window is not None else (eye,):
+      self.run(dummy_frames, dict.fromkeys(self.vision_input_names, tfm), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+    self.whole_pictures = 0
     self.packed_input[:] = 0
     self.reset_queues()
 
