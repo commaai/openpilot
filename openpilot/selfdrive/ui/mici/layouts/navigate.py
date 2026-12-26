@@ -1,6 +1,7 @@
 import raylib_nb as rl
 from collections.abc import Callable
 
+from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.navigation.destination import MAX_RECENTS, get_destination, get_recents, set_destination, stop_navigation
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.search import MAX_PLACES, MIN_QUERY_LENGTH, PlaceSearch, Position
@@ -51,16 +52,16 @@ class PlaceButton(BigButton):
 
 class SearchDialog(BigInputDialog):
   """The best match shows under the text while typing."""
-  PREVIEW_Y = 46
-  EXTRA_BUTTON_WIDTH = 14
-  MIC_WIDTH = 54  # px that take a touch
+  TEXT_UP = 13
+  PREVIEW_Y = 39
 
   def __init__(self, search: PlaceSearch, confirm_callback: Callable[[str], None]):
     super().__init__("address or place...", search.query, minimum_length=MIN_QUERY_LENGTH, confirm_callback=confirm_callback)
     self._search = search
     self._preview = UnifiedLabel("", 20, FontWeight.MEDIUM, rl.Color(155, 230, 185, 255), wrap_text=False)
-    self._mic_img = mic_texture(40)
-    self._mic_rect = rl.Rectangle(0, 0, 0, 0)
+    # the microphone and the backspace share one place: without text there is nothing to delete
+    self._mic_img = mic_texture(44)
+    self._mic_alpha = FirstOrderFilter(0. if search.query else 255., 0.12, 1 / gui_app.target_fps)
 
   def _update_state(self):
     super()._update_state()
@@ -84,19 +85,22 @@ class SearchDialog(BigInputDialog):
     self._preview.render(rl.Rectangle(x, self._rect.y + self.PREVIEW_Y, self._rect.width - 2 * x, 22))
     super()._render(_)
 
-    # the microphone is left of the backspace, which keeps the rest of its area
-    area = self._top_right_button_rect
-    self._mic_rect = rl.Rectangle(area.x, area.y, self.MIC_WIDTH, area.height)
-    self._top_right_button_rect = rl.Rectangle(area.x + self.MIC_WIDTH, area.y, area.width - self.MIC_WIDTH, area.height)
-    rl.draw_texture_ex(self._mic_img, rl.Vector2(area.x + (self.MIC_WIDTH - self._mic_img.width) / 2, self._rect.y + 12), 0, 1,
-                       rl.Color(255, 255, 255, 90) if ui_state.started else rl.WHITE)
+    # it comes in slowly, so that quick taps on the backspace don't end on the microphone
+    if self._keyboard.text() or self._keyboard.get_candidate_character():
+      self._mic_alpha.x = 0.
+    else:
+      self._mic_alpha.update(255.)
+    if self._mic_alpha.x > 1:
+      alpha = self._mic_alpha.x * (0.35 if ui_state.started else 1.)
+      rl.draw_texture_ex(self._mic_img, rl.Vector2(self._rect.width - 48 - self._mic_img.width / 2, self._rect.y + 10), 0, 1,
+                         rl.Color(255, 255, 255, int(alpha)))
 
   def _on_dictation(self, text: str):
     self._keyboard.set_text(text)
     self._search.set_text(text, car_position(), typing=False)
 
   def _handle_mouse_press(self, mouse_pos: MousePos):
-    if not self.is_dismissing and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._mic_rect):
+    if not self.is_dismissing and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._top_right_button_rect) and self._mic_alpha.x > 254:
       gui_app.push_widget(DictationDialog(self._on_dictation))
     else:
       super()._handle_mouse_press(mouse_pos)

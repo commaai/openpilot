@@ -17,34 +17,41 @@ BAR_WIDTH, BAR_GAP = 4, 4
 BAR_MAX = 84  # px
 BARS_PER_CHUNK = 2
 CHUNK_TIME = 0.05  # seconds, micd's chunks
-QUIET_DB, LOUD_DB = -55., -12.
+QUIET_DB = -80.  # below it there is no sound at all
+SPEECH_DB = 22.  # speech is at least that far over the room, less of it stays small
+FALL_DB = 0.1  # per chunk, after one loud sound the bars grow again
 
 
 def mic_texture(height: int) -> rl.Texture:
   return gui_app.texture("icons_mici/microphone.png", round(height * 0.7), height)
 
 
-def bar_levels(data: bytes) -> list[float]:
-  """How loud the parts of a microphone chunk are, 0 to 1."""
+def bar_decibels(data: bytes) -> list[float]:
+  """How loud the parts of a microphone chunk are."""
   sound = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768
-  levels = []
-  for part in np.array_split(sound, BARS_PER_CHUNK):
-    db = 20 * math.log10(float(np.std(part)) + 1e-6)
-    levels.append(max(0., min(1., (db - QUIET_DB) / (LOUD_DB - QUIET_DB))) ** 2)
-  return levels
+  return [max(QUIET_DB, 20 * math.log10(float(np.std(part)) + 1e-6)) for part in np.array_split(sound, BARS_PER_CHUNK)]
 
 
 class Waveform:
+  """Bars from the quiet of the room to the loudest speech, however far away the driver sits."""
+
   def __init__(self):
     self._levels: deque[float] = deque([0.] * 80, maxlen=80)
     self._chunk_time = 0.
+    self._quiet: float | None = None
+    self._loud = 0.
 
   @property
   def level(self) -> float:
     return self._levels[-1]
 
   def add(self, data: bytes):
-    self._levels.extend(bar_levels(data))
+    decibels = bar_decibels(data)
+    if self._quiet is None:
+      self._quiet, self._loud = min(decibels), min(decibels) + SPEECH_DB
+    self._quiet = min(self._quiet + FALL_DB / 4, *decibels)
+    self._loud = max(self._loud - FALL_DB, self._quiet + SPEECH_DB, *decibels)
+    self._levels.extend(max(0., (db - self._quiet) / (self._loud - self._quiet)) ** 1.5 for db in decibels)
     self._chunk_time = rl.get_time()
 
   def render(self, rect: rl.Rectangle):

@@ -36,7 +36,20 @@ ENCODER_MAX = 1500
 
 PR_SET_DUMPABLE = 4
 
-COMMAND = re.compile(r"^(please )?((navigate|directions|take me|drive|go)( me)? to|search for|find) ", re.IGNORECASE)
+# people talk to it like to a voice assistant: "hey comma, can you please take me to ...", "I need some gas, thanks"
+COMMAND = re.compile(r"""^
+  ((hey|hi|hello|ok|okay|um|uh|so|well|alright|all\ right|yeah|yes|and|then|now)\b[ ,.!]*
+   ((comma|siri|google|alexa|tesla|openpilot|open\ pilot)\b[ ,.!]*)?
+   |(comma|siri|google|alexa|tesla|openpilot|open\ pilot)\b[ ,.!]+)*
+  (please[ ,]+)?
+  ((can|could|will|would)\ (you|we|i)\ ((please|just|maybe)\ )*
+   |(i\ (want|need|would\ like|have)|i'd\ like|i\ wanna|i\ gotta|we\ (want|need|have))(\ you)?\ (to\ )?(please\ )?
+   |let's\ |let\ us\ |i'm\ (going\ to\ |gonna\ )|we're\ (going\ to\ |gonna\ ))?
+  ((((start|set|get|give|show)(\ (me|us|a|the|up))*\ )?(navigation|navigate|directions?|a\ route|route)(\ (me|us))?
+    |(take|bring|drive|get|route)(\ (me|us))?|go|head|drive\ over|travel)(\ (over|back))?\ to
+   |(search|look)\ (for|up)|find(\ (me|us))?|show\ (me|us)|where\ is|where's)\ """, re.IGNORECASE | re.VERBOSE)
+WANT = re.compile(r"^((i|we) (want|need)|i'd like|i would like) (?!to )", re.IGNORECASE)
+THANKS = re.compile(r"[ ,.!]+(please|thanks|thank you|thank you very much|for me)$", re.IGNORECASE)
 NEAREST = re.compile(r"^(the |a |an )?(nearest|closest) ", re.IGNORECASE)  # the search does that by itself
 REPEATS = re.compile(r"\b(.{2,60}?)([ ,.]+\1\b){2,}", re.IGNORECASE)  # whisper hangs on a word sometimes
 
@@ -45,7 +58,9 @@ def clean_text(text: str) -> str:
   """Only what goes into the search: no sound notes like [BLANK_AUDIO], no full stop, no "navigate to the nearest"."""
   text = re.sub(r"\[.*?\]|\(.*?\)", " ", text)
   text = REPEATS.sub(r'\1', ' '.join(text.split())).strip(' .,?!-')
-  return NEAREST.sub('', COMMAND.sub('', text))
+  while (shorter := THANKS.sub('', text)) != text:
+    text = shorter
+  return NEAREST.sub('', WANT.sub('', COMMAND.sub('', text.strip(' .,?!-'))))
 
 
 class Whisper:
