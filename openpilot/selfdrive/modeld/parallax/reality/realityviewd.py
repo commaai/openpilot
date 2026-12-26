@@ -173,15 +173,17 @@ def make():
 
 
 def make_while_off():
-  """makes the programs in a process of its own. That takes a lot of memory, so it is gone at once when the car goes on, and begins again when it is off"""
+  """makes the programs in a process of its own. That takes a lot of memory, so it is gone at once when the car goes on, and begins again when it is off.
+  The programs may also come from elsewhere meanwhile: then they are taken at once, also while the car is on"""
   params, killed = Params(), 0
-  while not programs.file().exists():
-    while not params.get_bool("IsOffroad"):
+  while programs.file() is None:
+    if not params.get_bool("IsOffroad"):
       time.sleep(1.)
+      continue
     maker = multiprocessing.get_context('spawn').Process(target=make, daemon=True)
     maker.start()
     try:
-      while maker.is_alive() and params.get_bool("IsOffroad"):
+      while maker.is_alive() and params.get_bool("IsOffroad") and programs.file() is None:
         maker.join(.2)
     finally:
       by_itself = not maker.is_alive()   # else the car goes on
@@ -215,7 +217,7 @@ def differs(wish, drawn):
 def run():
   pictures = Pictures()
   pictures.clear()
-  if not programs.file().exists():
+  if programs.file() is None:
     make_while_off()
   load_net()
   from tinygrad import Device

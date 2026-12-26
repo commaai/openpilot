@@ -1,4 +1,5 @@
-"""The view's net with its programs made, kept in a file: to make them takes minutes on the small cores. That happens once for each new net, with the car off"""
+"""The view's net with its programs made, kept in a file. To make them takes five minutes on the small cores, so they come with the code. When those do not fit,
+because the net's code, its weights or tinygrad changed, the comma makes its own once, with the car off"""
 import functools
 import hashlib
 import importlib.util
@@ -8,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import zstandard
 
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
@@ -23,19 +25,39 @@ COMPILE_ALL = RUN_ALL = None   # tinygrad's own functions
 
 
 @functools.cache
-def file() -> Path:
-  """where the programs of this net, its weights and this tinygrad are. No import of tinygrad: the manager asks too"""
+def key() -> str:
+  """of this net, its weights and this tinygrad: programs of another key do not fit. No import of tinygrad: the manager asks too"""
   tinygrad = Path(importlib.util.find_spec('tinygrad').origin).parent
-  key = hashlib.sha256(repr(GPU_ENV).encode())
+  digest = hashlib.sha256(repr(GPU_ENV).encode())
   for p in (WEIGHTS, *(Path(__file__).with_name(name) for name in ('net.py', 'lens.py', 'pose.py')), *sorted(tinygrad.rglob('*.py'))):
-    key.update(p.read_bytes())
-  return FOLDER / f'{key.hexdigest()[:16]}.pkl'
+    digest.update(p.read_bytes())
+  return digest.hexdigest()[:16]
+
+
+def ready() -> Path:
+  """those that come with the code"""
+  return WEIGHTS.with_name(f'programs_{key()}.pkl.zst')
+
+
+def own() -> Path:
+  """those that this comma made"""
+  return FOLDER / f'{key()}.pkl'
+
+
+def file() -> Path | None:
+  """the programs that fit, None: they have to be made"""
+  for path in (ready(), own()):
+    if path.exists():
+      with open(path, 'rb') as f:
+        if not f.read(7) == b'version':   # git LFS did not bring the file, only the note that stands for it
+          return path
+  return None
 
 
 def missing() -> bool:
   """there are weights, but their programs have not been made yet. The manager asks: no error may get to it"""
   try:
-    return WEIGHTS.exists() and not file().exists()
+    return WEIGHTS.exists() and file() is None
   except Exception:
     cloudlog.exception("reality view cannot tell whether its programs are there")
     return False
@@ -110,12 +132,13 @@ def make(new_view, synchronize):
     each.setdefault(stage, []).append(max(ms - HAND_OVER, 0.))
   view = measured(new_view, synchronize, {stage: together(ms, PART) for stage, ms in each.items()})
   FOLDER.mkdir(parents=True, exist_ok=True)
-  new = file().with_suffix('.new')
+  new = own().with_suffix('.new')
   with open(new, 'wb') as f:
     pickle.dump(view, f)
-  for p in FOLDER.glob('*.pkl'):   # of older nets
-    p.unlink()
-  new.replace(file())
+  if own().exists():   # it came from elsewhere meanwhile, and is perhaps being read
+    new.unlink()
+  else:
+    new.replace(own())
 
 
 def share_scratch(view):
@@ -139,8 +162,12 @@ def share_scratch(view):
 
 
 def load():
-  with open(file(), 'rb') as f:
-    view = pickle.load(f)
+  path = file()
+  with open(path, 'rb') as f:
+    view = pickle.load(zstandard.ZstdDecompressor().stream_reader(f) if path.suffix == '.zst' else f)
+  for p in (*FOLDER.glob('*.pkl'), *FOLDER.glob('*.new')):   # of older nets, 70 MB each
+    if p != own():
+      p.unlink(missing_ok=True)
   share_scratch(view)
   view.forget()   # tinygrad: a loaded memory does not fit the programs, a new one does
   return view

@@ -74,6 +74,7 @@ htmlcov
 # openpilot log files
 *.bz2
 *.zst
+!openpilot/selfdrive/modeld/parallax/reality/programs_*.pkl.zst
 *.rlog
 
 build/

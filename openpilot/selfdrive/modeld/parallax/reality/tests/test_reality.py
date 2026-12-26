@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import zstandard
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
@@ -89,20 +90,40 @@ class TestPrograms(unittest.TestCase):
       (folder / 'weights').write_bytes(b'1')
       with patch.object(programs, 'WEIGHTS', folder / 'weights'), patch.object(programs, 'FOLDER', folder / 'programs'), \
            patch.object(programs, 'share_scratch'):
-        old = programs.file()
-        self.assertFalse(old.exists())
+        programs.key.cache_clear()
+        old = programs.own()
+        self.assertTrue(programs.file() is None and programs.missing())
         programs.make(Drawn, lambda: None)
         view = programs.load()
         self.assertTrue(view.made and view.forgot)
-        programs.file.cache_clear()
+        programs.key.cache_clear()
         self.assertEqual(programs.file(), old)
-        (folder / 'weights').write_bytes(b'2')   # another net
-        programs.file.cache_clear()
-        self.assertNotEqual(programs.file(), old)
-        self.assertFalse(programs.file().exists())
+        # one that came meanwhile stays, whoever brought it
+        old.write_bytes(b'from elsewhere')
         programs.make(Drawn, lambda: None)
-        self.assertEqual(list((folder / 'programs').iterdir()), [programs.file()])
-    programs.file.cache_clear()
+        self.assertEqual((old.read_bytes(), list((folder / 'programs').iterdir())), (b'from elsewhere', [old]))
+        (folder / 'weights').write_bytes(b'2')   # another net
+        programs.key.cache_clear()
+        self.assertNotEqual(programs.own(), old)
+        self.assertIsNone(programs.file())
+        programs.make(Drawn, lambda: None)
+        programs.load()
+        self.assertEqual(list((folder / 'programs').iterdir()), [programs.own()])
+        # those that come with the code go first, but not the note that git LFS leaves in their place
+        programs.ready().write_bytes(b'version https://git-lfs.github.com/spec/v1')
+        self.assertEqual(programs.file(), programs.own())
+        programs.ready().write_bytes(zstandard.ZstdCompressor().compress(programs.own().read_bytes()))
+        programs.own().unlink()
+        self.assertFalse(programs.missing())
+        self.assertTrue(programs.load().made)
+        programs.ready().rename(folder / 'programs_of_another_net.pkl.zst')
+        self.assertTrue(programs.missing())
+    programs.key.cache_clear()
+
+  def test_come_with_the_code(self):
+    """else every car makes them itself, for five minutes with the car off, and shows the camera until then. README.md says how to make them"""
+    programs.key.cache_clear()
+    self.assertEqual([p.name for p in programs.WEIGHTS.parent.glob('programs_*')], [programs.ready().name])
 
 
 def run_main(folder, scores):
@@ -134,7 +155,7 @@ class TestFailure(unittest.TestCase):
 
   def test_missing(self):
     with patch.object(programs, 'WEIGHTS', self.folder):   # a folder: cannot be read
-      programs.file.cache_clear()
+      programs.key.cache_clear()
       self.assertFalse(programs.missing())
     params = SimpleNamespace(get_bool=lambda key: True)
     with patch.object(programs, 'WEIGHTS', self.folder / 'view.npz'):
@@ -146,9 +167,9 @@ class TestFailure(unittest.TestCase):
   def test_broken(self):
     (self.folder / 'view.npz').write_bytes(b'no net')
     with patch.object(programs, 'WEIGHTS', self.folder / 'view.npz'), patch.object(programs, 'FOLDER', self.folder):
-      programs.file.cache_clear()
-      self.addCleanup(programs.file.cache_clear)
-      programs.file().write_bytes(b'no programs')
+      programs.key.cache_clear()
+      self.addCleanup(programs.key.cache_clear)
+      programs.own().write_bytes(b'no programs')
       self.ends_quietly()
 
   def test_memory_short(self):
@@ -162,9 +183,10 @@ class TestFailure(unittest.TestCase):
 
 
 class TestMaking(unittest.TestCase):
-  def makers(self, ends, offroad=()):
-    """how many makers are started when they end so (None: still at work). offroad: what the param says each time, then True"""
-    started, offroad = [], list(offroad)
+  def makers(self, ends, offroad=(), comes=1000):
+    """how many makers are started when they end so (None: still at work). offroad: what the param says each time, then True. comes: the programs come
+    from elsewhere when it has been asked for them so often"""
+    started, offroad, asked = [], list(offroad), []
 
     class Maker:
       def __init__(self, **_):
@@ -183,9 +205,11 @@ class TestMaking(unittest.TestCase):
       def kill(self):
         self.exitcode = -9 if self.exitcode is None else self.exitcode
 
-    made = SimpleNamespace(exists=lambda: bool(started) and started[-1].exitcode == 0)
+    def made():
+      asked.append(1)
+      return True if len(asked) > comes or (started and started[-1].exitcode == 0) else None
     params = SimpleNamespace(get_bool=lambda key: offroad.pop(0) if offroad else True)
-    with patch.object(realityviewd, 'Params', lambda: params), patch.object(programs, 'file', lambda: made), \
+    with patch.object(realityviewd, 'Params', lambda: params), patch.object(programs, 'file', made), patch.object(realityviewd.time, 'sleep'), \
          patch.object(realityviewd.multiprocessing, 'get_context', lambda _: SimpleNamespace(Process=Maker)):
       try:
         realityviewd.make_while_off()
@@ -199,6 +223,8 @@ class TestMaking(unittest.TestCase):
     self.assertEqual(self.makers([-9, -9, 0]), (3, True))
     self.assertEqual(self.makers([-9] * 9), (3, False))   # the memory is full each time: no more of it
     self.assertEqual(self.makers([None] * 5 + [-9, 0], [True, False] * 5), (7, True))   # we end it when the car goes on: that does not count
+    self.assertEqual(self.makers([], [False] * 9, comes=5), (0, True))   # the car is on, and they come
+    self.assertEqual(self.makers([None], comes=5), (1, True))   # while ours are being made
 
 
 class TestTurns(unittest.TestCase):
