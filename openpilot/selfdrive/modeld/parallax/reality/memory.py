@@ -99,19 +99,20 @@ class Wish(NamedTuple):
 class Pictures:
   """two pictures in turn, and what the screen asks for"""
   def __init__(self):
-    m = shared('reality_view_pictures', 2 * HEAD + 2 * HEIGHT * WIDTH * 4)
-    self.head, self.wish = m[:HEAD].view(np.float64), m[HEAD:2 * HEAD].view(np.float64)   # head: number, time, then angle and height of each of the two
-    self.pictures = m[2 * HEAD:].reshape(2, HEIGHT, WIDTH, 4)
+    m = shared('reality_view_pictures', 2 * HEAD + 2 * HEIGHT * WIDTH * 4)   # room for the largest
+    self.head, self.wish = m[:HEAD].view(np.float64), m[HEAD:2 * HEAD].view(np.float64)   # head: number, time, both angles and heights, rows, columns
+    self.pictures = m[2 * HEAD:].reshape(2, -1)
 
   # realityviewd
   def clear(self):
     self.head[:] = 0
 
   def write(self, picture, wish):
-    """picture: uint8 [HEIGHT, WIDTH, 4], colour, and how much our own car covers. wish: what it was drawn for"""
+    """picture: uint8 [rows, columns, 4], at most HEIGHT x WIDTH: colour, and how much our own car covers. wish: what it was drawn for"""
     n = int(self.head[0]) + 1
     k = n % 2
-    self.pictures[k] = picture
+    self.head[6:8] = picture.shape[:2]
+    self.pictures[k, :picture.size] = picture.ravel()
     self.head[2 + 2 * k:4 + 2 * k] = wish.angle, wish.height
     self.head[1] = time.monotonic()
     self.head[0] = n
@@ -128,5 +129,8 @@ class Pictures:
   def newest(self):
     """(number of the picture, the picture, its angle and height, s since it was drawn), or None"""
     n = int(self.head[0])
-    k = n % 2
-    return (n, self.pictures[k], tuple(self.head[2 + 2 * k:4 + 2 * k].tolist()), time.monotonic() - float(self.head[1])) if n else None
+    if not n:
+      return None
+    k, rows, columns = n % 2, *(int(a) for a in self.head[6:8])
+    picture = self.pictures[k, :rows * columns * 4].reshape(rows, columns, 4)
+    return n, picture, tuple(self.head[2 + 2 * k:4 + 2 * k].tolist()), time.monotonic() - float(self.head[1])

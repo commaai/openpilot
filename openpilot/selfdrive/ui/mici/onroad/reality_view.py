@@ -31,6 +31,8 @@ FADE_SECONDS = 0.35  # from one picture to the next
 TURN_GAIN, TURN_MAX, TURN_DEADBAND = 1.7, np.radians(40), np.radians(4)  # the view turns into the planned path
 
 PATH_START, PATH_START_BACK, PATH_END, PATH_WIDTH, PATH_ALPHA = 2.4, 3.2, 90.0, 0.92, 0.62  # m, and PATH_WIDTH to each side
+# m of it that are drawn: not seen up to here, at full strength from here on. A standing car's plan is short and points anywhere
+PATH_FAINT, PATH_FULL = 2.0, 3.0
 SLOPES_AT = np.geomspace(1.0, PATH_END, 24)  # m along the path
 SLOPE_SECONDS = 0.3  # hills change more slowly than bumps
 PATH_COLORS = {UIStatus.DISENGAGED: rl.Color(205, 212, 220, 255), UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
@@ -110,11 +112,17 @@ class Slopes:
     return np.column_stack((path[:, :2], far * np.interp(far, SLOPES_AT, slopes)))
 
 
+def shown_part(path: np.ndarray) -> tuple[float, float]:
+  """from where to where the path is drawn, m along it"""
+  far = path_meters(path[:, 0], path[:, 1])
+  return PATH_START_BACK if path[-1, 0] < -0.5 else PATH_START, min(far[-1], PATH_END)
+
+
 def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
   """the path as a band on the screen: its outline [n, 2], and the middle of its near and of its far end, in px"""
   far = path_meters(path[:, 0], path[:, 1])
-  start, end = PATH_START_BACK if path[-1, 0] < -0.5 else PATH_START, min(far[-1], PATH_END)
-  if end < start + 1.0:
+  start, end = shown_part(path)
+  if end < start + 0.1:
     return None
   s = np.geomspace(start, end, 40)
   points = np.stack([np.interp(s, far, path[:, k]) for k in range(3)], 1)
@@ -139,6 +147,8 @@ class RealityView(Widget):
     self._status = StatusFade(0.1)
     self._path: np.ndarray | None = None
     self._slopes = Slopes()
+    self._strength = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps, initialized=False)  # of the path
+    self._strength_target = 0.0
     self._outlines: tuple[np.ndarray | None, dict] = (None, {})  # of this path, by where they are seen from
     self._turn = FirstOrderFilter(0.0, 0.7, 1 / gui_app.target_fps)  # radians that the view turns by itself
     self._turn_target = 0.0
@@ -222,6 +232,10 @@ class RealityView(Widget):
         self._turn_target = turn
       if self._path is not None and calibrated:
         self._path = self._slopes.steady(self._path, rl.get_time())
+      start, end = shown_part(self._path) if self._path is not None else (0.0, 0.0)
+      self._strength_target = float(np.interp(end - start, (PATH_FAINT, PATH_FULL), (0.0, 1.0)))
+    if self._path is not None:
+      self._strength.update(self._strength_target)
     # backing up: from the front, so that the street behind the car is in the picture
     target = np.pi if CS.gearShifter == car.CarState.GearShifter.reverse else self._turn_target
     self._turn.x = float(wrap(self._turn.x + wrap(target - self._turn.x) * self._turn.alpha))
@@ -289,5 +303,5 @@ class RealityView(Widget):
     # the gradient's y goes from the bottom of the screen up (polygon.py)
     near, last = ((m[0] / rect.width, 1 - m[1] / rect.height) for m in (near, last))
     color = self._status.color(PATH_COLORS)
-    colors = [rl.Color(color.r, color.g, color.b, round(255 * PATH_ALPHA * a)) for a in (1.0, 0.8, 0.0)]
+    colors = [rl.Color(color.r, color.g, color.b, round(255 * PATH_ALPHA * self._strength.x * a)) for a in (1.0, 0.8, 0.0)]
     draw_polygon(rect, (outline + (rect.x, rect.y)).astype(np.float32), gradient=Gradient(near, last, colors, [0.0, 0.3, 1.0]))

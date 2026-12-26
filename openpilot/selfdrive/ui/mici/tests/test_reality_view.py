@@ -120,6 +120,19 @@ def view_checks():
     slopes.steady(flat(np.radians(3), end=5.0), 4.0)
     np.testing.assert_allclose(slopes.steady(flat(), 4.05)[4:, 2], flat()[4:, 2])
 
+    # a standing car's short plan is not shown. One that jumps in length fades, and a longer one has its full strength
+    messages = {'carState': state, 'extrinsicsCalibration': SimpleNamespace(calStatus=None, rpyCalib=[])}
+    sm = MagicMock(updated={'modelV2': True})
+    sm.__getitem__.side_effect = messages.__getitem__
+    with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
+      view, strengths = reality_view.RealityView(), []
+      for end in [9.0] * 40 + [6.0, 4.5, 3.0, 6.0] * 10 + [4.0] * 40 + [9.0] * 40:
+        far = x * end / 80
+        messages['modelV2'] = SimpleNamespace(position=SimpleNamespace(x=far, y=0 * far, z=0 * far), parallaxPlan=SimpleNamespace(x=[], y=[]))
+        wait(view, 0.05)
+        strengths.append(view._strength.x)
+      assert min(strengths[0], strengths[39], strengths[-1]) > 0.98 and strengths[119] < 0.01 and np.abs(np.diff(strengths)).max() < 0.2
+
     augmented_road_view.ui_state.started = True
 
     # draw all of it for real: the street with our car, the path and the map
@@ -152,7 +165,7 @@ def view_checks():
           rl.end_drawing()
           assert np.abs(shown[5, 5] - (30 + 60 * part)).max() <= 2
           now[0] += reality_view.FADE_SECONDS / 2
-      view._path = np.stack((np.arange(33.0), np.zeros(33), np.zeros(33)), 1)
+      view._path, view._strength.x = np.stack((np.arange(33.0), np.zeros(33), np.zeros(33)), 1), 1.0
       panel.set_over_view(True)
       panel._update_model_map()
       rl.begin_drawing()

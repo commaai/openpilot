@@ -13,7 +13,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.selfdrive.modeld.parallax.reality import memory, programs, realityviewd
 from openpilot.selfdrive.modeld.parallax.reality.lens import USUAL, Lens
 from openpilot.selfdrive.modeld.parallax.reality.pose import HEIGHT, WIDTH, project, swung, wrap
-from openpilot.selfdrive.modeld.parallax.reality.realityviewd import Motion
+from openpilot.selfdrive.modeld.parallax.reality.realityviewd import Motion, Order
 from openpilot.system.manager.process_config import reality_view
 
 
@@ -199,6 +199,95 @@ class TestMaking(unittest.TestCase):
     self.assertEqual(self.makers([-9, -9, 0]), (3, True))
     self.assertEqual(self.makers([-9] * 9), (3, False))   # the memory is full each time: no more of it
     self.assertEqual(self.makers([None] * 5 + [-9, 0], [True, False] * 5), (7, True))   # we end it when the car goes on: that does not count
+
+
+class TestTurns(unittest.TestCase):
+  """our work stays out of the first part of modeld's frames"""
+  def starts(self, answer_at, needs, slower=1.):
+    """answer_at: ms from the start of modeld's frame to its answer, every 50 ms -> ms from the start of modeld's frame to the start and to the end of each"""
+    now, answers, out = [10.], [10.], []
+
+    def answer(_):
+      newest = None
+      while now[0] >= answers[0]:
+        newest = SimpleNamespace(logMonoTime=int(answers[0] * 1e9), cameraOdometry=SimpleNamespace(
+          timestampEof=int((answers[0] - (answer_at + realityviewd.PICTURE_TO_START) / 1e3) * 1e9)))
+        answers[0] += .05
+      return newest
+    with patch.object(realityviewd, 'messaging') as messages, patch.object(realityviewd, 'time') as clock:
+      messages.recv_one_or_none.side_effect = answer
+      clock.clock_gettime.side_effect = lambda _: now[0]
+      clock.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + max(s, 1e-4))
+      turns = realityviewd.Turns(dict(enumerate(needs)), lambda: None)
+      for i, need in enumerate(needs):
+        with turns(i):
+          begin = (now[0] - 10.) * 1e3 + answer_at
+          now[0] += need * slower / 1e3
+        out.append((begin % 50, begin % 50 + need * slower))
+    return np.array(out)
+
+  def test_not_beside_the_start(self):
+    for answer_at in (34., 42., 49.):   # on the desk, in the car, a slow car
+      t = self.starts(answer_at, [5.] * 30)
+      self.assertGreaterEqual(t[:, 0].min(), realityviewd.BUSY - .5)
+      self.assertLessEqual(t[:, 1].max(), 50.5)
+      self.assertGreater(len(np.unique(t[:, 0].round())), 3)   # more than one a frame
+
+  def test_longer_than_a_frame(self):
+    self.assertLess(self.starts(34., [40.] * 4)[:, 0].max(), realityviewd.BUSY + realityviewd.LATE)
+
+
+class TestReport(unittest.TestCase):
+  def test_every_minute(self):
+    with patch.object(realityviewd, 'cloudlog') as log, patch.object(realityviewd.time, 'monotonic', lambda: 100.):
+      report = realityviewd.Report()
+      for s in range(70):
+        report.moments += s % 2
+        report.picture(100. + s, 99. + s if s else 95.)
+        report.send(100. + s, 200. * s)
+    log.event.assert_called_once()
+    self.assertEqual(log.event.call_args.kwargs, {'pictures_per_second': 1.02, 'looks_per_second': .5, 'street_seen_seconds_ago': 1.,
+                                                  'street_seen_seconds_ago_most': 5., 'chip_ms_per_second': 200})
+
+
+class TestOrder(unittest.TestCase):
+  """moments and pictures share the time that we get on the graphics chip"""
+  @staticmethod
+  def drive(turning, seconds=120., part=23., parts=7, picture=99., speed=124.):
+    """speed: ms of work in a second -> pictures a moment, s between pictures at most, the oldest moment in a picture"""
+    order, now, left, first, begun, seen = Order(), 0., 0, True, 0., 0.
+    drawn, moments, ages = [], 0, []
+    while now < seconds:
+      todo = order.next(now, True, True, turning or not drawn, turning, first)
+      if todo == 'moment':
+        order.moment_begins(now)
+        left, begun = parts, now
+      elif todo == 'part':
+        left -= 1
+        now += part / speed
+        order.part_done(part, not left)
+        if not left:
+          first, seen, moments = False, begun, moments + 1
+      elif todo == 'picture':
+        order.picture_begins(now, turning)
+        now += picture / speed
+        drawn.append(now)
+        ages.append(now - seen)
+      else:
+        now += .005
+    return len(drawn) / moments, np.diff(drawn).max(), max(ages)
+
+  def test_still(self):
+    pictures, gap, age = self.drive(False)
+    self.assertAlmostEqual(pictures, 1., delta=.05)
+    self.assertLess(gap, 2.2)
+    self.assertLess(age, 2.2)   # just the time of the moment and of its picture
+
+  def test_view_turns(self):
+    pictures, gap, age = self.drive(True)   # it wants a new picture all the time, and the street must not get old
+    self.assertLess(pictures, 5.)
+    self.assertLess(gap, 1.5)
+    self.assertLess(age, 10.)
 
 
 class TestParts(unittest.TestCase):
