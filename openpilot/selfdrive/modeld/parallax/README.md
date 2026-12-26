@@ -125,7 +125,11 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
-its own. modeld sends the pictures of a frame and reads the answer in the next frame, whose forecast reads that frame. Without an answer in time the
+its own. modeld sends the number of a frame and reads the answer in the next frame, whose forecast reads that frame. The process reads that frame of
+the wide camera and cuts the pictures: modeld's own core has no time for it. modeld has 50 ms for a frame, and its work after the start of Big on the
+Chestnut decides how long it takes, not the Chestnut. So a second thread adds the last Big row and makes the audio features while modeld's own uploads
+the pictures (modeld.Ahead). Rule for every version: 20 minutes warm on a comma four, with the car's other programs, at most 44.4 ms for the whole
+loop (the car itself needs 3 ms more) and no skipped frame after the first minute. Without an answer in time the
 head reads the last one for up to 0.2 s, then runs without a side view. The older slots keep the small encoder. Weights without `side_new.*` run as
 before.
 

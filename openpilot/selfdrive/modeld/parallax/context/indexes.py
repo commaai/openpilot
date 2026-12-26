@@ -35,6 +35,7 @@ DH_WINDOW, DH_LAG = 27, 6  # heading change over the ticks DH_WINDOW - 1 .. DH_L
 CELL_SLOTS_S = (0.5, 1., 1.5, 3.)
 CELL_SLOTS_M = tuple(float(m) for m in SLOTS_M)
 SLOT_STRIDE = 4
+SLOT_KEEP_S, SLOT_KEEP_M = 10., 200.  # a frame older than both is forgotten: no slot reads it, unless the car first backs up for more than 100 m
 SIDE_PAST = 10  # the older side strip: frames before the slot frame (training: strips.PAST)
 SIDE_LOOKS = (0, SIDE_PAST, 4)  # the pictures of the newest slot's own net (vision/sidenet.py), frames before the slot frame
 SIDE_REUSE = 4  # frames: a slot frame without tokens reads the newest tokens up to 0.2 s older

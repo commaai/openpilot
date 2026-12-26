@@ -1,6 +1,7 @@
 """The newest history slot's own side net (vision/sidenet.py): the net, the pictures it gets, the frame its answer is for, and what the
 head does without an answer. The shipped weights may not have the net: side_params() makes one of random numbers."""
 import functools
+import select
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from msgq.visionipc import VisionIpcClient, VisionIpcServer
+from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.prefix import OpenpilotPrefix
 from ..context.indexes import SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SOURCE_LAG
 from ..context.runtime import Context
 from ..heads import edge, v4
@@ -255,6 +259,68 @@ def test_the_process_cuts_the_same_pictures_and_makes_the_same_tokens(views, mon
       np.testing.assert_allclose(here.context.answer_of(source), there.context.answer_of(source), atol=1e-4)
     assert (source in there.context.side_tokens) == (f > 200 and source not in busy)
   assert not there.context.strips
+
+
+@pytest.fixture
+def own_streams():
+  with OpenpilotPrefix():
+    yield
+
+
+def test_the_real_process_on_a_real_camera_stream(own_streams):
+  """the shipped weights, the process, and camerad's stream: every answer that comes belongs to the picture that modeld has for that frame, by
+  number, also after frames that modeld skipped. modeld never waits. A dead process: no answers for a while, then no side view, then the new one's"""
+  if not sidenet.has_net() or not v4.V4Head().wide:
+    pytest.skip('weights without a wide side net')
+  server = VisionIpcServer('camerad')
+  server.create_buffers(VisionStreamType.VISION_STREAM_WIDE_ROAD, 18, 1344, 760)
+  server.start_listener()
+  client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_WIDE_ROAD, True)
+  p = sidenet.SideProcess(env=sidenet.GPU_ENV | {'DEV': 'CPU'})
+  here, there = (ParallaxRunner(context=Context(), heads=v4.V4Head()) for _ in range(2))
+  there.side_net, cut, seen, none, longest, again = p, SideStrips(K), 0, 0, 0., 1000
+  images = [np.concatenate((np.random.default_rng(i).integers(0, 256, 1344 * 760, np.uint8), np.full(1344 * 380, 128, np.uint8))).tobytes() for i in range(7)]
+  try:
+    wait(p.free)
+    first = p.worker
+    for f in range(100, 340):
+      server.send(VisionStreamType.VISION_STREAM_WIDE_ROAD, images[f % 7], f, f * 50_000_000, f * 50_000_000)
+      while not client.is_connected():
+        client.connect(True)
+        server.send(VisionStreamType.VISION_STREAM_WIDE_ROAD, images[f % 7], f, f * 50_000_000, f * 50_000_000)
+      buf = client.recv()
+      assert client.frame_id == f
+      late = f in (150, 151, 200)   # modeld has no turn for these: the process has their pictures all the same, for the frames that look back to them
+      if f == 230:
+        first.proc.kill()
+      if f == 245:
+        wait(p.free)
+      if p.worker is not None and p.worker.busy:   # the time that Big takes: the answer is there then
+        select.select([p.worker.sock], [], [], 5.)
+      rpy = np.radians([0., 1. + .002 * (f // 10), .5])
+      cut.calibrate(rpy)
+      strips, wide = cut.extract(sidenet.luma_of(buf), True)
+      if late:
+        here.context.add_strips(f, strips, wide)
+        continue
+      here.prepare_side(f, strips, wide=wide)
+      t = time.monotonic()
+      there.prepare_side_view(f, sidenet.side_job(f, client.frame_id, rpy, K))
+      longest = max(longest, time.monotonic() - t)
+      source = f - SOURCE_LAG
+      if source in there.context.side_tokens and source >= 230:   # a new process has no older pictures at first, as at the start of a drive
+        again = min(again, source)
+      if source in there.context.side_tokens and not again <= source < again + max(SIDE_LOOKS):
+        seen += 1
+        # the same pictures (another number of threads rounds another way); the new process made its table for a calibration up to .02 deg away
+        # (SideStrips). The net runs in half precision
+        np.testing.assert_allclose(here.context.side_tokens[source], there.context.side_tokens[source], rtol=0, atol=2e-5 if source < 230 else .2)
+        np.testing.assert_allclose(here.context.side_answers[source], there.context.side_answers[source], rtol=0, atol=.01 if source < 230 else .2)
+      none += there.context.answer_of(source) is None
+    assert p.worker is not first and none > 3 and seen > 200 and again < 1000
+    assert longest < 1.
+  finally:
+    p.close()
 
 
 def test_no_picture_of_that_frame_no_answer(views):

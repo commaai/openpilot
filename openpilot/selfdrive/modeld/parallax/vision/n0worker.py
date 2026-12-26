@@ -123,7 +123,10 @@ class FrameWorker:
     except OSError:
       data = b''
     if len(data) < MSG.size:
-      time.sleep(.05)   # its exit status, when it is already gone
+      try:   # its exit status: it is gone, or in a moment
+        self.proc.wait(.05)
+      except subprocess.TimeoutExpired:
+        pass
       raise N0WorkerError(f'frame process died (exit status {self.proc.poll()})')
     return MSG.unpack(data)
 

@@ -1,8 +1,15 @@
 """The V4 head's forecast during the Big wait (Context.begin / finish) against the whole step after Big, and skipped frames:
 a skipped frame is never read as a new source frame, and every other input stays as if the frame had held the last one."""
+import os
+import time
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from openpilot.selfdrive.modeld import modeld
+
+from ..audio import AudioBuffer
 from ..context.runtime import SOURCE_LAG
 from ..context.v4 import V4Context
 from ..heads.v4 import HIDDEN_COLUMNS, V4Head
@@ -118,6 +125,47 @@ def test_skipped_frame_is_not_a_source():
     np.testing.assert_array_equal(head_inputs(head, a, want), head_inputs(head, b, got))
 
 
+def test_the_second_thread_changes_nothing(monkeypatch):
+  """modeld adds the last Big row and makes the audio features in a second thread (modeld.Ahead). With a thread that is slow, much later than the
+  model, each forecast is the same bit for bit as in one thread: it waits for the row and the audio of its own frame. A bad row restarts the context, in
+  both the same way"""
+  monkeypatch.setattr(modeld.Ahead, 'CORE', min(os.sched_getaffinity(0)))
+  rng, slow = np.random.default_rng(5), np.random.default_rng(6)
+  one, two = (ParallaxRunner(V4Context(max_bridge=2), V4Head()) for _ in range(2))
+  sounds, ahead, compared, done = (AudioBuffer(), AudioBuffer()), modeld.Ahead(), 0, []
+  for i, f in enumerate(frames(3, 420)):
+    if i in (200, 333, 334):
+      continue
+    row = rng.normal(0, .1, WIDTH).astype(np.float32)
+    if i == 260:
+      row[-600] = np.nan
+    at = f['timestamp_ns']
+    message = SimpleNamespace(logMonoTime=at, rawAudioData=SimpleNamespace(data=rng.integers(-300, 300, 800).astype(np.int16).tobytes()))
+    signals = f['frame_id'], at, f['speed'], f['curvature'], f['left'], f['right']
+    out = []
+    for runner, sound in zip((one, two), sounds, strict=True):
+      heard = []
+      parts = runner.finish_ahead, lambda sound=sound, heard=heard, at=at, message=message: heard.append(sound.step([message], [], at + 10**6))
+      if runner is one:
+        parts[1]()   # begin() adds the row
+      else:
+        ahead.start(lambda i=i: (time.sleep(slow.choice((0., 0., .002, .02))), done.append(i)), *parts)
+        ahead.wait()
+        assert done[-1] == i and heard   # this frame's, not the last one's
+      try:
+        out.append(runner.begin(*signals, audio=heard[0]))
+      except ValueError:
+        out.append('restart')
+        continue
+      runner.finish_later(row)
+    a, b = out
+    assert (a is None) == (b is None) and (a == 'restart') == (b == 'restart') == (i == 261)
+    if a is not None and a != 'restart':
+      np.testing.assert_array_equal(a.prediction, b.prediction)
+      compared += 1
+  assert compared > 250
+
+
 def test_two_skipped_frames_are_not_a_source():
   """Two frames dropped in a row (the whole bridge): the source frame is the real frame before the gap until a real frame is the
   source again, never a skipped frame's ID, and past grids are read for that real frame."""
@@ -165,7 +213,44 @@ def test_token_store_prune_keeps_what_a_full_scan_keeps():
   for i, f in enumerate(frames(4, 900)):
     if i % 97 != 5:   # some frames without tokens, as when an encode is skipped
       ctx.add_side_tokens(f['frame_id'] - 3, rng.normal(size=(50, 32)).astype(np.float32))
+      assert not ctx.tick_frame or min(ctx.side_tokens) >= min(ctx.tick_frame.values()) - SIDE_KEEP
     ctx.step(**f)
-    oldest = min(ctx.tick_frame.values())
-    assert all(k >= oldest - SIDE_KEEP for k in ctx.side_tokens)
     assert sorted(ctx.side_tokens) == list(ctx.side_tokens)
+
+
+def slow_drive():
+  """speeds of a drive: a bend, a stop of 90 s with the small speeds a filter gives there, 250 m at walking pace, 30 m in reverse, off again"""
+  r = np.random.default_rng(7)
+  parts = (np.full(500, 12.), np.linspace(12., 0., 80), r.normal(0, 1e-4, 1800), np.full(400, 1.5), np.full(700, 6.), np.full(200, 1.5), np.full(200, -3.),
+           np.full(300, 14.))
+  return np.concatenate(parts)
+
+
+def test_forgotten_frames_are_no_slots_frames():
+  """the context forgets the frames that are far behind the car (SLOT_KEEP_M): every input is the same as with all 300 s kept, also over a long stop,
+  creeping and reversing; every slot's frame is still there, and the stores stay small"""
+  one, every = V4Context(max_bridge=2), V4Context(max_bridge=2)
+  every.snap.keep = (np.inf, np.inf)
+  fs, most = frames(4, 40), 0
+  for i, v in enumerate(slow_drive()):
+    f = fs[i % len(fs)] | {'frame_id': 1000 + i, 'timestamp_ns': 10**9 + 50_000_000 * i, 'speed': float(v)}
+    outs, answer = [], np.full(1, i)
+    for c in (one, every):
+      if i % 97 != 5:
+        c.add_side_tokens(f['frame_id'] - SOURCE_LAG, answer)
+        c.add_cabin_answer(f['frame_id'] - SOURCE_LAG, answer)
+      outs.append(c.step(**f))
+    if outs[0] is None:
+      continue
+    for x, y in zip(*outs, strict=True):
+      assert x.tobytes() == y.tobytes(), i
+    assert one.side_inputs[1].tobytes() == every.side_inputs[1].tobytes()
+    for x, y in zip((*one.side_inputs[0], *one.cabin_inputs), (*every.side_inputs[0], *every.cabin_inputs), strict=True):
+      assert x is y, i
+    most = max(most, *map(len, (one.frames, one.tick_frame, one.side_tokens, one.cabin_answers)))
+  assert len(every.frames) == len(slow_drive())
+  assert max(map(len, (one.frames, one.side_tokens, one.cabin_answers))) < 1000 and most < len(slow_drive()) - 700
+  # far back in reverse: the frames there are forgotten, their slots are masked and the forecast goes on
+  for j in range(1200):
+    f = fs[j % len(fs)] | {'frame_id': 1001 + i + j, 'timestamp_ns': 10**9 + 50_000_000 * (i + j + 1), 'speed': -5.}
+    assert one.step(**f)[-1][0, 0]

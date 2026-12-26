@@ -114,7 +114,6 @@ class N0Context(V4Context):
       self.frames[i] = self.frames[i - 1]
     else:
       self.frames[i] = stage
-    self.frames.pop(i - int(runtime.TTL * runtime.RATE) - 6, None)
     self.views[-1] = (frame_id, timestamp_ns, grid, summary, item, real)
 
   def _past(self):

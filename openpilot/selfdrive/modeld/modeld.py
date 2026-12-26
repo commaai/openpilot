@@ -23,6 +23,7 @@ import json
 import math
 import pickle
 import threading
+from queue import SimpleQueue
 import time
 import numpy as np
 from PIL import Image
@@ -39,7 +40,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected, usb_host_connected
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.common.realtime import config_realtime_process, DT_MDL
+from openpilot.common.realtime import config_realtime_process, set_core_affinity, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
@@ -706,6 +707,35 @@ def model_submaster() -> SubMaster:
                     "carControl", "controlsState", "lateralDelay"], frequency=ModelConstants.MODEL_RUN_FREQ)
 
 
+class Ahead:
+  """A second thread of modeld: the parts of a forecast that need nothing of this frame's pictures, on another core while modeld's own waits for the
+  Chestnut's USB in the upload (it does not hold Python then). The forecast waits for them, so they change nothing but the time."""
+  CORE = 6   # camerad's: the encoder of an own-vision model runs there too, and never together with this
+
+  def __init__(self):
+    self.work, self.done, self.busy = SimpleQueue(), SimpleQueue(), False
+    threading.Thread(target=self.run, daemon=True).start()
+
+  def run(self):
+    set_core_affinity([self.CORE])
+    while True:
+      for part in self.work.get():
+        try:
+          part()
+        except Exception:
+          cloudlog.exception('Parallax: work ahead failed')
+      self.done.put(None)
+
+  def start(self, *parts):
+    self.busy = True
+    self.work.put(parts)
+
+  def wait(self):
+    if self.busy:
+      self.done.get()
+      self.busy = False
+
+
 def main(demo=False):
   cloudlog.warning("modeld init")
 
@@ -924,6 +954,7 @@ def main(demo=False):
   audio_sock = messaging.sub_sock('rawAudioData', conflate=False)
   alert_sock = messaging.sub_sock('selfdriveState', conflate=False)
   audio_buffer = AudioBuffer()
+  ahead = Ahead()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -1088,11 +1119,14 @@ def main(demo=False):
         nonlocal early
         if send is not None:
           send()
+        ahead.wait()
         audio = audio_features()
         if n0_mode and runner is not None:
           n0_in_wait(runner, fid, valid, cams, warps)
         if early_mode:
           early = parallax_begin(runner, fid, eof, sm['carState'], sm['controlsState'].curvature, valid, audio)
+      if early_mode and not n0_mode:
+        ahead.start(runner.finish_ahead, audio_features)
       model_output = model.run(bufs, transforms, inputs, after)
     except Exception:
       if not model.chestnut:
@@ -1111,6 +1145,7 @@ def main(demo=False):
         chestnut_state.big = False
       run_count = 0
       model_output = None
+    ahead.wait()   # done already, except after a failure of the model
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 

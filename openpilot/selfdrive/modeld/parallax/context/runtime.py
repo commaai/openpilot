@@ -9,7 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from .indexes import (DECISION_TICKS, DH_LAG, DH_WINDOW, DV_TICKS, MEMORY_PHASE, MEMORY_STEP, MEMORY_WARM, MOTION_TICKS, RATE,
-                      SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
+                      SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_KEEP_M, SLOT_KEEP_S, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S,
+                      SOURCE_LAG, TTL)
 from .bank import Places, PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
@@ -155,7 +156,7 @@ class Context(SidePictures):
   def reset(self):
     self.last_frame_id = self.timestamp_ns = None
     self.history = History()
-    self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
+    self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE, keep=(SLOT_KEEP_S, SLOT_KEEP_M))
     self.frames = {}
     # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
     self.views = deque(maxlen=SOURCE_LAG + self.max_bridge + 2)
@@ -412,7 +413,10 @@ class Context(SidePictures):
     i = self.history.tick
     item = self.snap.step(i, i / RATE, v, v * k, decision_t=(i + DECISION_TICKS) / RATE)
     self.tick_frame[i] = frame_id
-    self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
+    # forget the frames that no slot can take any more (6 ticks later: the source frame's slots are a few ticks old). The answers and tokens of
+    # the side views go with them (oldest_frame): 300 s of all these were 170 MB
+    while next(iter(self.tick_frame)) < self.snap.oldest - 6:
+      self.frames.pop(self.tick_frame.popitem(last=False)[0], None)
     return i, item
 
   def _advance_post(self, i, frame_id, timestamp_ns, item, grid, summary, stage, real):
@@ -423,5 +427,4 @@ class Context(SidePictures):
       self.frames[i] = self.frames[i - 1]
     else:
       self.frames[i] = prepare_slot(stage.astype(np.float32), from_grid(grid))
-    self.frames.pop(i - int(TTL * RATE) - 6, None)
     self.views[-1] = (frame_id, timestamp_ns, grid, summary, item, real)

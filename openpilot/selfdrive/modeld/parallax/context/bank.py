@@ -51,8 +51,9 @@ class PoseBank:
   (old forward, old right, old yaw, elapsed seconds) relative to this source.
   A masked id points back to the current row. Always use the mask.
   """
-  def __init__(self, max_age=MAX_AGE, max_gap=MAX_GAP, stride=1, reuse=False):
+  def __init__(self, max_age=MAX_AGE, max_gap=MAX_GAP, stride=1, reuse=False, keep=(np.inf, np.inf)):
     self.max_age = max_age
+    self.keep = keep   # (s, m): a row that is older and further behind than both is no slot's any more
     self.max_gap = max_gap
     # slots use only frames a multiple of stride back from the source. Stride 4 = the 5 Hz frames that training has
     self.stride = stride
@@ -64,6 +65,7 @@ class PoseBank:
     self.times = []
     self.stations = []
     self.places, self.pruned = Places(), 0   # entry number = position in the lists + the number of entries pruned
+    self.first = 0   # position of the oldest row that a slot can still take
     self.decisions = []
     self.poses = []
     self.rows = []
@@ -106,6 +108,7 @@ class PoseBank:
       for items in (self.times, self.stations, self.poses, self.rows, self.decisions):
         del items[:n]
       self.pruned += n
+      self.first = max(0, self.first - n)
       self.places.prune(self.pruned)
     self.times.append(float(t))
     self.decisions.append(float(decision_t))
@@ -113,7 +116,14 @@ class PoseBank:
     self.places.add(self.stations[-1], self.pruned + len(self.stations) - 1)
     self.poses.append(tuple(pose))
     self.rows.append(int(index))
+    while t-self.times[self.first] > self.max_age or (t-self.times[self.first] > self.keep[0] and station-self.stations[self.first] > self.keep[1]):
+      self.first += 1
     return self.lookup()
+
+  @property
+  def oldest(self):
+    """the row id of the oldest row that a slot can still take"""
+    return self.rows[self.first]
 
   def lookup(self):
     if not self.rows:
@@ -131,7 +141,7 @@ class PoseBank:
       while pos >= 0 and ((not self.reuse and self.rows[pos] in used) or (self.rows[-1] - self.rows[pos]) % self.stride
                           or values[pos] > threshold + MARGIN):
         pos -= 1
-      if pos < 0 or threshold-values[pos] > tolerance or t-self.times[pos] > self.max_age:
+      if pos < self.first or threshold-values[pos] > tolerance:
         return
       row = self.rows[pos]
       used.add(row)

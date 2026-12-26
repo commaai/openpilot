@@ -115,11 +115,12 @@ class ParallaxRunner:
     self.side_net = SideNet(side_weights(self.heads.params)) if getattr(self.heads, 'has_side_net', False) else None
     self.cabin_net = None  # the net on the driver camera's windows, a process of its own: modeld sets it (sidenet.CabinProcess)
     self.kept_row = None  # the Big row of the last frame, not in the context yet (finish_later)
+    self.kept_error = None  # what went wrong with it in finish_ahead, for begin()
     self.nav = None  # the map input of the next forecast (navinput.encode), None = no map; modeld sets it on every frame
 
   def reset(self):
     self.context.reset()
-    self.kept_row = None
+    self.kept_row = self.kept_error = None
     self.last_action = None
     self.last_plan = None
     self.last_distance_plan = None
@@ -161,11 +162,20 @@ class ParallaxRunner:
       raise
 
   def finish_later(self, output):
-    """finish() for modeld: keep the row, the next begin() adds it first. No forecast reads the row before that, so every number is the
+    """finish() for modeld: keep the row, the next begin() (or finish_ahead) adds it first. No forecast reads the row before that, so every number is the
     same, and the work is done while the GPU runs Big and not after it (a frame over 50 ms makes modeld late)."""
     self.kept_row = output
 
+  def finish_ahead(self):
+    """The first part of the next begin(), for modeld's second thread: add the kept row. An error is raised in begin()."""
+    try:
+      self._finish_kept()
+    except Exception as e:
+      self.kept_error = e
+
   def _finish_kept(self):
+    if self.kept_error is not None:
+      raise self.kept_error
     if self.kept_row is not None:
       row, self.kept_row = self.kept_row, None
       self.finish(row)
