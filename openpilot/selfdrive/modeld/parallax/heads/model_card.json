@@ -1,28 +1,26 @@
 {
-  "name": "V4.2.24",
-  "id": "cbf2af8769b7",
+  "name": "V4.2.25",
+  "id": "4e49f4939dae",
   "date": "2026-12-25",
-  "summary": "Sees through the car's windows with the driver camera",
+  "summary": "The driver camera model, with your newer drives",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Sees cars beside and behind you",
-        "Strip learns lane lines and edges"
+        "2.4 h more to learn from"
       ]
     },
     {
       "title": "worse",
       "items": [
-        "Wider in right back road bends",
-        "Without V4.2.23's new drives"
+        "Back roads: over left line more"
       ]
     },
     {
       "title": "watch for",
       "items": [
+        "Roundabouts right only sometimes",
         "Fast bends can still run wide",
-        "Moves over less than you do",
         "May turn by itself",
         "Still does not stop for walkers"
       ]

@@ -121,6 +121,7 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   windows, the rear window), now and up to 6 s back. In training everything but the glass came from another drive, so it cannot learn from the driver. Without a
   driver camera picture the model drives as before. The strip across the wide camera was also trained to find lane lines, road edges and the path. Trained on the
   data of V4.2.22 (release freeze20261224d), so without the 2.4 h that V4.2.23 added.
+- V4.2.25: the net and the inputs of V4.2.24, trained on the data of V4.2.23 (release freeze20261225b), so with the 2.4 h that V4.2.23 added.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
