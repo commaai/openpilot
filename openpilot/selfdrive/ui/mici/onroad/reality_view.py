@@ -8,6 +8,7 @@ import numpy as np
 import raylib_nb as rl
 
 from opendbc.car.structs import car
+from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.modeld.parallax.reality.memory import BEHIND, Pictures, Wish
 from openpilot.selfdrive.modeld.parallax.reality.pose import EYE, WIDTH, project, swung, wrap
@@ -30,6 +31,10 @@ FADE_SECONDS = 0.25  # from one picture to the next, a little less than they are
 FADE_STEPS = 5  # each is worked out once: to mix two pictures takes the processor several ms
 
 TURN_GAIN, TURN_MAX, TURN_DEADBAND = 1.7, np.radians(40), np.radians(4)  # the view turns into the planned path
+# m/s: slower than the first the view keeps the turn that it has, from the second on it follows the path. A standing car's plan is short and points anywhere:
+# on a drive of 29 minutes it turned the view by up to 293 degrees in one stop
+TURN_SPEEDS = 5 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS
+STANDS, STRAIGHT_SECONDS = 0.3, 0.8  # m/s, and how fast the view of a standing car goes back to straight from behind: nearly all of it in 2.5 s
 
 PATH_START, PATH_START_BACK, PATH_END, PATH_WIDTH, PATH_ALPHA = 2.4, 3.2, 90.0, 0.92, 0.62  # m, and PATH_WIDTH to each side
 # m of it that are drawn: not seen up to here, at full strength from here on. A standing car's plan is short and points anywhere
@@ -57,7 +62,7 @@ class Moment(NamedTuple):
   path: np.ndarray | None = None
   strength: float = 0.0  # of the path
   accels: np.ndarray | None = None  # m/s^2 at SLOPES_AT m along the path
-  turn: float | None = None  # of the view into the path, radians
+  turn: float = 0.0  # of the view into the path, radians
 
 
 class Scene(NamedTuple):
@@ -98,6 +103,20 @@ def turn_of(path: np.ndarray, v_ego: float) -> float | None:
   s = min(14.0, max(6.0, 1.6 * v_ego), far[-1])
   a = np.clip(TURN_GAIN * np.arctan2(np.interp(s, far, path[:, 1]), max(np.interp(s, far, path[:, 0]), 0.3)), -TURN_MAX, TURN_MAX)
   return float(np.sign(a) * max(abs(a) - TURN_DEADBAND, 0.0))
+
+
+class Turn:
+  """how far the view turns by itself, radians to the left, for each of modeld's frames"""
+  def __init__(self):
+    self.x = 0.0
+
+  def update(self, path: np.ndarray | None, v_ego: float) -> float:
+    turn = turn_of(path, v_ego) if path is not None else None
+    if v_ego < STANDS:
+      self.x *= np.exp(-1 / MODEL_FREQ / STRAIGHT_SECONDS)
+    elif turn is not None:
+      self.x += (turn - self.x) * np.interp(v_ego, TURN_SPEEDS, (0.0, 1.0))
+    return float(self.x)
 
 
 def path_of(model) -> np.ndarray | None:
@@ -189,7 +208,7 @@ class RealityView(Widget):
     self._strength = FirstOrderFilter(0.0, 0.3, 1 / MODEL_FREQ, initialized=False)  # of the path
     self._accels = FirstOrderFilter(np.zeros(len(SLOPES_AT)), ACCEL_SECONDS, 1 / MODEL_FREQ, initialized=False)
     self._turn = FirstOrderFilter(0.0, 0.7, 1 / gui_app.target_fps)  # radians that the view turns by itself
-    self._turn_target = 0.0
+    self._into_path = Turn()
     self._swiped = 0.0  # radians that the finger turned the view
     self._lifted = 0.0  # the finger's log of the camera's height over its usual one
     self._press: tuple[float, float, float, float] | None = None  # x, y, swiped and lifted where the finger came down
@@ -272,7 +291,7 @@ class RealityView(Widget):
     sm = ui_state.sm
     if sm.updated['modelV2']:
       path = path_of(sm['modelV2'])
-      turn = turn_of(path, sm['carState'].vEgo) if path is not None else None
+      turn = self._into_path.update(path, sm['carState'].vEgo)
       if path is not None:
         path = self._slopes.steady(path, rl.get_time())
         start, end = shown_part(path)
@@ -280,10 +299,8 @@ class RealityView(Widget):
         self._accels.update(accels_of(sm['modelV2'], path))
       self._past.append(self._now(sm['modelV2'].frameId)._replace(path=path, strength=self._strength.x, accels=self._accels.x, turn=turn))
     late = self._late()
-    if late.turn is not None:
-      self._turn_target = late.turn
     # backing up: from the front, so that the street behind the car is in the picture
-    target = np.pi if late.reverse else self._turn_target
+    target = np.pi if late.reverse else late.turn
     self._turn.x = float(wrap(self._turn.x + wrap(target - self._turn.x) * self._turn.alpha))
 
     if self._press is None and (self._swiped or self._lifted) and rl.get_time() - self._touch_time > RETURN_SECONDS:
