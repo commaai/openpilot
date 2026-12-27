@@ -416,8 +416,14 @@ class View:
       return ((f[j[0]] * w).sum(-1) * (1 - fa) + (f[j[1]] * w).sum(-1) * fa).contiguous()
     return at, between, inside, pz
 
+  def odd(self, d):
+    """[rays, 3]. When their number is a multiple of 16 a few come with it that see nothing: else the comma's chip reads the table of all steps as a
+    picture, and _march takes 39 ms, not 6"""
+    return d if len(self.rays) % 16 else d.pad(((0, 8), (0, 0)))
+
   def _solid(self, solid, eye, d, off, free):
-    """-> how much of what is at each step gets to the eye [steps, rays], all of it, and log m to it [rays]"""
+    """-> how much of what is at each step gets to the eye [steps, rays with those of odd()], all of it, and log m to it [rays]"""
+    d, n = self.odd(d), d.shape[0]
     _, between, inside, pz = self.way(eye, d, off)
     solid = between(solid.reshape(-1, 4))
     way = self.steps.reshape(-1, 1) * d.square().sum(1).sqrt().reshape(1, -1)   # m
@@ -426,11 +432,12 @@ class View:
     solid = solid.contiguous()
     k = ((-(solid.cumsum(0) - solid)).exp() * (1 - (-solid).exp())).contiguous()
     full = k.sum(0).contiguous()
-    return stored(k, full, (k * self.steps.log().reshape(-1, 1)).sum(0) + (1 - full) * FAR)
+    return stored(k, full[:n], ((k * self.steps.log().reshape(-1, 1)).sum(0) + (1 - full) * FAR)[:n])
 
   def _march(self, look, k, eye, d, off):
-    at, _, _, _ = self.way(eye, d, off)
+    at, _, _, _ = self.way(eye, self.odd(d), off)
     look = look.reshape(-1, self.c_look)
+    # with the rays of odd(). _join cuts them off: a cut here makes this slow again
     return (at(0, look, k).sum(0).contiguous() + at(1, look, k).sum(0).contiguous()).contiguous().realize()   # [rays, channels]
 
   def _paint(self, lamps):
@@ -465,7 +472,7 @@ class View:
   def _join(self, look, full, depth, own, cover, own_2, cover_2, which, ring, i, w, more):
     """which: the number of each ray among those of our own car"""
     own, cover = own.cat(own_2, Tensor.zeros(1, self.c_look))[which].contiguous(), cover.cat(cover_2, Tensor.zeros(1))[which].contiguous()
-    left = (1 - cover).unsqueeze(1)
+    look, left = look[:full.shape[0]], (1 - cover).unsqueeze(1)
     far = self.take(ring.reshape(self.c_ring, -1).transpose(0, 1).contiguous(), i, w) * (1 - full).unsqueeze(1)
     x = Tensor.cat(look * left + own, far * left, *(a.unsqueeze(1) for a in (full, *more[:3], depth / 3 - 1, more[3])), dim=1)
     x = x.transpose(0, 1).reshape(1, -1, self.rows, self.cols).pad((0, -self.cols % 8, 0, 0))
