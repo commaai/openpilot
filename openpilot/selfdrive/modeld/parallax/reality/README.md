@@ -14,6 +14,7 @@ Settings, developer, "reality view". On by default. The change takes effect when
   work of each look is spread over 1.2 s beside them (realityviewd.py, Order).
 - the screen (selfdrive/ui/mici/onroad/reality_view.py) shows the last picture, and draws the path and the map of the same moment on it. While engaged the path is
   green, and yellow, orange and red where the plan slows down. A swipe turns the view, up or down lifts the camera.
+- night.py: makes the pictures of a dark street brighter, after the net.
 - lens.py: where things are in the wide camera's picture, for the live calibration.
 - view.npz has the weights of the net and its tables. To change the net, exchange this file.
 

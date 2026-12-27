@@ -13,6 +13,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.selfdrive.modeld.parallax.reality import memory, programs, realityviewd
 from openpilot.selfdrive.modeld.parallax.reality.lens import USUAL, Lens
+from openpilot.selfdrive.modeld.parallax.reality.night import Night, needed
 from openpilot.selfdrive.modeld.parallax.reality.pose import HEIGHT, WIDTH, project, swung, wrap
 from openpilot.selfdrive.modeld.parallax.reality.realityviewd import Motion, Order
 from openpilot.system.manager.process_config import reality_view
@@ -283,6 +284,45 @@ class TestReport(unittest.TestCase):
     log.event.assert_called_once()
     self.assertEqual(log.event.call_args.kwargs, {'pictures_per_second': 1.02, 'looks_per_second': .5, 'street_seen_seconds_ago': 1.,
                                                   'street_seen_seconds_ago_most': 5., 'chip_ms_per_second': 200})
+
+
+class TestNight(unittest.TestCase):
+  @staticmethod
+  def street(low, high):
+    picture = np.zeros((172, 384, 4), np.uint8)
+    picture[..., 0], picture[..., 1], picture[..., 2] = np.linspace(low, high, 384), np.linspace(low, high, 384) * .5, low
+    return picture
+
+  def test_day_stays(self):
+    day = self.street(20, 200)
+    self.assertIs(Night()(day, 1.), day)
+
+  def test_night(self):
+    dark = self.street(12, 40)
+    dark[:20, :20, :3] = 255   # a lamp
+    dark[100:, 150:200, 3] = 255   # our own car
+    new = Night()(dark, 1.)
+    self.assertGreater(new[50, 300, 0], 1.5 * dark[50, 300, 0])
+    self.assertLess(new[50, :8, :3].max(), 16)   # the darkest is black
+    self.assertTrue((new[:20, :20, :3] >= 253).all() and (np.diff(new[50, :, 0].astype(int)) >= 0).all())
+    self.assertTrue((new[..., 3] == dark[..., 3]).all())
+    self.assertAlmostEqual(new[50, 380, 1] / new[50, 380, 0], dark[50, 380, 1] / dark[50, 380, 0], delta=.03)   # the hue
+
+  def test_net_that_learned_it(self):
+    self.assertTrue(needed(programs.WEIGHTS))
+    with tempfile.TemporaryDirectory() as folder:
+      np.savez(f'{folder}/net.npz', night=1)
+      self.assertFalse(needed(f'{folder}/net.npz'))
+
+  def test_slowly(self):
+    night, dark, lamp = Night(), self.street(12, 40), self.street(60, 230)
+    night(dark, 0.)
+    before = night(dark, 1.)
+    night(lamp, 1.6)   # under a street lamp for one picture
+    self.assertLess(np.abs(night(dark, 2.2).astype(int) - before).max(), 25)
+    for t in range(3, 60):
+      night(lamp, t)
+    self.assertIs(night(lamp, 60.), lamp)
 
 
 class TestOrder(unittest.TestCase):

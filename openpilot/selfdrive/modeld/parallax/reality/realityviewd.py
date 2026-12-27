@@ -17,6 +17,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from . import programs
 from .memory import BEHIND, Features, Pictures, enlarged
+from .night import Night, needed
 from .pose import swung
 
 CORES = (0, 1, 2, 3)
@@ -233,7 +234,7 @@ def run():
   cloudlog.event("reality view ready")
   frame = features.frame()   # a frame from before we started is old
   newest, came = frame, 0.   # modeld's newest frame, s when it came
-  order, parts, report = Order(), None, Report()   # parts: of the moment in work
+  order, parts, report, night = Order(), None, Report(), Night() if needed(programs.WEIGHTS) else None   # parts: of the moment in work
   while True:
     now = time.monotonic()
     wish = pictures.wished()
@@ -261,7 +262,10 @@ def run():
       order.picture_begins(now)
       view.move(motion.until(features.frame()))   # the street as it is around the car now
       then = features.frame() - round(BEHIND / (FRAME / 1e3))
-      pictures.write(enlarged(view.draw(*swung(wish.angle, wish.height), wish[2:5], motion.back(then))), wish, then)
+      picture = view.draw(*swung(wish.angle, wish.height), wish[2:5], motion.back(then))
+      if night is not None:
+        picture = night(picture, now)
+      pictures.write(enlarged(picture), wish, then)
       report.picture(time.monotonic(), order.seen)
     else:
       time.sleep(.005)
