@@ -75,15 +75,29 @@ def view_checks():
             up()
             assert view.swiped  # no tap
           else:
-            expected = min(speed * AUTO_SCROLL_TC * reality_view.SWIPE_ANGLE, reality_view.FLICK_ANGLE)
+            expected = min(speed * AUTO_SCROLL_TC, reality_view.GLIDE_ON[0]) * reality_view.SWIPE_ANGLE
             assert steps[0] > 0 and (np.diff(steps) <= 1e-9).all() and 0.75 * expected < steps.sum() < 1.1 * expected, (speed, steps[:3], steps.sum(), expected)
           wait(view, 20)
           assert abs(view.angle) < 0.01
 
+      # a fast swipe over half to two thirds of the screen: about 45 degrees
+      for share, speed in ((0.5, 3000.0), (0.6, 4000.0), (0.66, 8000.0)):
+        at, way = now[0], share * reality_view.WIDTH
+        for k in range(200):
+          now[0] = at + k / 103
+          view._handle_mouse_event(MouseEvent(MousePos(60 + min(speed * k / 103, way), 100.0), 0, k == 0, False, True, now[0]))
+          if speed * (k + 1) / 103 > way:
+            break
+        view._handle_mouse_event(MouseEvent(MousePos(60 + min(speed * k / 103, way), 100.0), 0, False, True, False, now[0]))
+        wait(view, 1.5)
+        assert 35 < abs(np.degrees(view._swiped)) < 52, (share, speed, np.degrees(view._swiped))
+        wait(view, 20)
+
       # half way around the car and up: back in steps, each only when the picture of the step before is there
       pictures = SimpleNamespace(newest=lambda: (0, None, seen[-1], 0, 0.0))
       view._pictures, seen = pictures, [(0.0, 3.7)]
-      finger(view, 60, 60 + reality_view.WIDTH * 0.8, down=40.0)()
+      for _ in range(4):
+        finger(view, 60, 60 + reality_view.WIDTH * 0.8, down=20.0)()
       seen.append((view.angle, view.height))
       start = view.angle, view.height
       wait(view, 5)
@@ -103,7 +117,8 @@ def view_checks():
       assert len(turns) > 2 and turns.max() <= reality_view.GLIDE_ANGLE + 1e-6 and turns[0] < turns.max() > turns[-1]
       assert view.angle == 0 and np.isclose(view.height, 3.7)
 
-      finger(view, 60, 450)()
+      for _ in range(3):
+        finger(view, 60, 450)()
       wait(view, 4)
       assert view._glide is not None
       held = view.angle
@@ -120,10 +135,10 @@ def view_checks():
         assert not view.swiping and not view.swiped and abs(view.angle) < 0.01
         up()
       finger(view, 200, 200, down=60.0)()  # down: the camera goes up, and comes back too
-      assert view.swiped and abs(view.angle) < 0.01 and np.isclose(view.height, 3.7 * 5 ** (47 / 240))
+      assert view.swiped and abs(view.angle) < 0.01 and np.isclose(view.height, 3.7 * 3 ** (47 / 240))
       wait(view, 20)
       assert np.isclose(view.height, 3.7, atol=0.01)
-      for down in (-900.0, 900.0):
+      for down in (-1500.0, 1500.0):
         finger(view, 200, 200, down=down)()
         assert np.isclose(view.height, reality_view.HEIGHT_RANGE[int(down > 0)])
         wait(view, 30)

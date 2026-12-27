@@ -25,9 +25,11 @@ FAR_GROUND = 300.0  # m
 CAR_COVERS = 128  # of 255, how much of a place our own car covers at least. The net gives it a wide thin edge, in which the lane lines can be seen
 EDGE = 48  # px at the left and right edge of the screen that keep their own swipes: to the home screen and the bookmark
 MOVED = 12  # px, less is a tap
-SWIPE_ANGLE = np.radians(100) / WIDTH  # radians per px
-SWIPE_HEIGHT = np.log(5.0) / HEIGHT  # a swipe down over the whole screen lifts the camera to five times the height
-FLICK_ANGLE = np.radians(60)  # the most that the view goes on when the finger is lifted
+# A fast swipe over half to two thirds of the screen turns the view by about 45 degrees, with its glide. Fingers let go at 2200 to 8500 px/s, so a fast
+# swipe always glides as far as it may
+SWIPE_ANGLE = np.radians(50) / WIDTH  # radians per px
+SWIPE_HEIGHT = np.log(3.0) / HEIGHT  # a swipe down over the whole screen lifts the camera to three times the height
+GLIDE_ON = np.radians(17) / SWIPE_ANGLE, np.log(1.4) / SWIPE_HEIGHT  # px that the view goes on at most when the finger is lifted: around the car, up or down
 FOLLOW_ANGLE = np.radians(12)  # the most that the shown picture is turned until the next one comes
 FOLLOW_SECONDS = 1.0  # after the finger's last movement of the view: then the pictures of its last place are there
 HEIGHT_RANGE = 0.5, 30.0  # m over the road
@@ -334,8 +336,8 @@ class RealityView(Widget):
           swipe.set_offset(0.0)
     if self._press is not None:
       self._moved = self._moved or np.hypot(x - self._press[0], y - self._press[1]) > MOVED
-      for swipe in self._swipes:
-        swipe.touch(mouse_event, FLICK_ANGLE / SWIPE_ANGLE)
+      for swipe, most in zip(self._swipes, GLIDE_ON, strict=True):
+        swipe.touch(mouse_event, most)
       self._follow_finger()
       if mouse_event.left_released:
         self._press = None
