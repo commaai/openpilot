@@ -52,6 +52,14 @@ LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
 NAV_STALE_TIMEOUT = 1.5
+TURN_DESIRES = [log.Desire.turnLeft, log.Desire.turnRight]
+
+
+def get_desire_input(desire: np.ndarray, prev_desire: np.ndarray) -> np.ndarray:
+  """Lane changes are a pulse on the rising edge, the model decides when they are completed. Turns are held while the blinker is on."""
+  desire_input = np.where(desire - prev_desire > .99, desire, 0)
+  desire_input[TURN_DESIRES] = desire[TURN_DESIRES]
+  return desire_input
 
 
 def gate_nav_inputs(
@@ -274,9 +282,8 @@ class ModelState:
         np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
         self.npy['tfm'][i] = transforms[key]
 
-    # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
-    self.npy['desire'][:] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
+    self.npy['desire'][:] = get_desire_input(inputs['desire_pulse'], self.prev_desire)
     self.prev_desire[:] = inputs['desire_pulse']
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']

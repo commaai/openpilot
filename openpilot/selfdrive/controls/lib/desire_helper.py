@@ -82,3 +82,6 @@ class DesireHelper:
         self.desire = log.Desire.laneChangeLeft
       elif self.lane_change_direction == LaneChangeDirection.right:
         self.desire = log.Desire.laneChangeRight
+    elif one_blinker and below_lane_change_speed:
+      # held for as long as the blinker is on, engaged or not: the model decides when to turn
+      self.desire = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
