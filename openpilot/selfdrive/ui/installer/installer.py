@@ -1,16 +1,21 @@
-"""Installs openpilot, and the AGNOS it needs. Runs on the Python of whichever AGNOS the device has."""
-import argparse
+"""Installs openpilot, and the AGNOS it needs. tools/release/pack.sh builds it."""
 import datetime
 import json
+import logging
 import os
-import pkgutil
 import re
-import runpy
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+import raylib_nb as rl
+
+# pack.sh puts its folder on the path: importing it from openpilot would bundle all of openpilot.common.hardware's dependencies
+import agnos  # ty: ignore[import-not-found]
+
+HERE = Path(__file__).parent
 
 GIT_SSH_URL = "git@github.com:commaai/openpilot.git"
 
@@ -62,6 +67,14 @@ GIT_STAGES = [
 ]
 
 
+def read_config(installer: Path) -> tuple[str, str, bool]:
+  # pack.sh appends these lines to the binary. the values end at the ?, the rest is padding for the fork installer
+  with installer.open("rb") as f:
+    f.seek(-1024, os.SEEK_END)
+    git_url, branch, build = f.read().splitlines()[-3:]
+  return git_url.split(b"?")[0].decode(), branch.split(b"?")[0].decode(), build == b"internal"
+
+
 def get_device_type() -> str:
   return Path("/sys/firmware/devicetree/base/model").read_text().strip("\0\n").split("comma ")[-1]
 
@@ -78,25 +91,21 @@ def system_time_valid() -> bool:
 
 class UI:
   def __init__(self, device_type: str):
-    # every AGNOS with magic has pyray, only newer ones have raylib_nb
-    import pyray as rl
-    self.rl = rl
     self.big = device_type in ("tici", "tizi")
     self.last_progress: tuple[str, int] | None = None
 
-    rl.init_window(*((2160, 1080) if self.big else (536, 240)), "Installer")
+    self.width, self.height = (2160, 1080) if self.big else (536, 240)
+    rl.init_window(self.width, self.height, "Installer")
     self.font_inter = self._load_font("inter-ascii.ttf")
     self.font_display = self._load_font("Inter-Bold.ttf")
 
   def _load_font(self, name: str):
-    data = pkgutil.get_data(__name__, name)
-    assert data is not None
-    font = self.rl.load_font_from_memory(".ttf", data, len(data), 160, None, 0)
-    self.rl.set_texture_filter(font.texture, self.rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    font = rl.load_font_ex(str(HERE / name), 160, None, 0)
+    rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     return font
 
   def _text(self, font, text: str, x: float, y: float, size: int, alpha: float = 1.0):
-    self.rl.draw_text_ex(font, text, self.rl.Vector2(x, y), size, 0, self.rl.Color(255, 255, 255, int(255 * alpha)))
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, rl.Color(255, 255, 255, int(255 * alpha)))
 
   def progress(self, title: str, percent: float):
     progress = (title, max(0, min(100, int(percent))))
@@ -104,29 +113,27 @@ class UI:
       return
     self.last_progress = progress
 
-    rl = self.rl
     rl.begin_drawing()
     rl.clear_background(rl.BLACK)
     if self.big:
       self._text(self.font_inter, f"{title.capitalize()}...", 150, 290, 110)
-      width = rl.get_screen_width() - 300
+      width = self.width - 300
       rl.draw_rectangle_rec(rl.Rectangle(150, 570, width, 72), rl.Color(41, 41, 41, 255))
       rl.draw_rectangle_rec(rl.Rectangle(150, 570, width * progress[1] / 100, 72), rl.Color(70, 91, 234, 255))
       self._text(self.font_inter, f"{progress[1]}%", 150, 670, 85)
     else:
       self._text(self.font_display, f"{title}...", 12, 0, 77, 0.9)
-      self._text(self.font_inter, f"{progress[1]}%", 12, rl.get_screen_height() - 154 + 20, 154, 0.9 * 0.65)
+      self._text(self.font_inter, f"{progress[1]}%", 12, self.height - 154 + 20, 154, 0.9 * 0.65)
     rl.end_drawing()
 
   def message(self, text: str):
-    rl = self.rl
     self.last_progress = None
     rl.begin_drawing()
     rl.clear_background(rl.BLACK)
     if self.big:
       text = f"{text.capitalize()}..."
-      size = rl.measure_text_ex(self.font_display, text, 160, 0)
-      self._text(self.font_display, text, (rl.get_screen_width() - size.x) / 2, (rl.get_screen_height() - size.y) / 2, 160)
+      size = rl.measure_text_ex(self.font_display, text, 160, 0)  # noqa: TID251
+      self._text(self.font_display, text, (self.width - size.x) / 2, (self.height - size.y) / 2, 160)
     else:
       self._text(self.font_display, text, 12, 0, 77, 0.9)
     rl.end_drawing()
@@ -245,7 +252,7 @@ def update_agnos(ui: UI) -> bool:
         print(line, end="", flush=True)
 
     ui.progress("updating", 0)
-    run_with_output([sys.executable, "-I", sys.argv[0], "--agnos", manifest], on_line)
+    run_with_output([sys.argv[0], "--agnos", manifest], on_line)
     ui.progress("updating", 100)
     return True
   except Exception as e:
@@ -255,10 +262,8 @@ def update_agnos(ui: UI) -> bool:
 
 
 def write_continue() -> None:
-  data = pkgutil.get_data(__name__, "continue_openpilot.sh")
-  assert data is not None
   tmp = CONTINUE_PATH.with_suffix(".sh.new")
-  tmp.write_bytes(data)
+  tmp.write_bytes((HERE / "continue_openpilot.sh").read_bytes())
   tmp.chmod(0o755)
   os.sync()
   # AGNOS launches openpilot as soon as this exists
@@ -267,15 +272,11 @@ def write_continue() -> None:
 
 def main() -> None:
   if sys.argv[1:2] == ["--agnos"]:
-    sys.argv[1:] = ["--swap", sys.argv[2]]
-    runpy.run_module("agnos", run_name="__main__")
+    logging.basicConfig(level=logging.INFO)
+    agnos.flash_and_swap(sys.argv[2], agnos.get_target_slot_number(), logging.getLogger("agnos"))
     return
 
-  parser = argparse.ArgumentParser()
-  parser.add_argument("git_url")
-  parser.add_argument("branch")
-  parser.add_argument("--internal", action="store_true")
-  args = parser.parse_args()
+  git_url, branch, internal = read_config(Path(sys.argv[0]))
 
   # git shouldn't fetch LFS files during the checkout
   os.environ["GIT_LFS_SKIP_SMUDGE"] = "1"
@@ -288,9 +289,7 @@ def main() -> None:
   if CONTINUE_PATH.exists():
     ui.message(finishing)
   else:
-    # the values end at the ?, the rest is padding for the fork installer
-    branch = migrate_branch(args.branch.split("?")[0], device_type)
-    install_openpilot(ui, args.git_url.split("?")[0], branch, args.internal)
+    install_openpilot(ui, git_url, migrate_branch(branch, device_type), internal)
     reboot = update_agnos(ui)
     ui.message(finishing)
     write_continue()

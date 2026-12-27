@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# builds AGNOS's setup, reset and updater for this machine into
+# builds the installers, and AGNOS's setup, reset and updater, for this machine into
 #   OUTPUT_DIR/agnos-apps/: a standalone folder, for AGNOS
 #   OUTPUT_DIR/updater: a single file, for openpilot to update AGNOS with
+#   OUTPUT_DIR/installers/: what setup downloads and runs
 set -euo pipefail
 
 OUT_DIR=$(realpath -m "${1:?usage: pack.sh OUTPUT_DIR}")
@@ -35,7 +36,7 @@ RAYLIB=$(python -c "import importlib.util, os; print(os.path.dirname(importlib.u
 BACKENDS=(--include-module=raylib_nb._raylib_headless)
 if compgen -G "$RAYLIB/_raylib_comma.*so" > /dev/null; then
   # ship libdrm instead of using the OS's
-  LIBDRM=$(ldconfig -p | awk '/libdrm.so.2 /{print $NF; exit}')
+  LIBDRM=$(ldconfig -p | awk '/libdrm.so.2 / && !n++ {print $NF}')
   BACKENDS+=(--include-module=raylib_nb._raylib_comma "--include-data-files=$LIBDRM=raylib_nb/libdrm.so.2")
 fi
 
@@ -78,4 +79,24 @@ for app in $APPS; do
     exit 1
   fi
 done
-echo "built $APPS in $DIST, and $OUT_DIR/updater"
+# the installer only has what it needs, to keep the download small
+INSTALLER="openpilot/selfdrive/ui/installer"
+PYTHONPATH="$SRC/openpilot/common/hardware/comma" python -m nuitka --onefile '--onefile-tempdir-spec=/data/tmp/installer_{PID}_{TIME_US}_{RANDOM}' \
+  --jobs="$JOBS" --lto=no --python-flag=isolated "${BACKENDS[@]}" --nofollow-import-to=numpy,cryptography \
+  "--include-data-files=$INSTALLER/continue_openpilot.sh=continue_openpilot.sh" \
+  "--include-data-files=$INSTALLER/inter-ascii.ttf=inter-ascii.ttf" \
+  "--include-data-files=openpilot/selfdrive/assets/fonts/Inter-Bold.ttf=Inter-Bold.ttf" \
+  --output-dir="$SRC/build" --output-filename=installer "$INSTALLER/installer.py"
+
+mkdir -p "$OUT_DIR/installers"
+# name, branch and build type
+for args in "openpilot release3 release" "openpilot_test release3-staging release" \
+            "openpilot_nightly nightly release" "openpilot_internal nightly-dev internal"; do
+  read -r name branch build <<< "$args"
+  out="$OUT_DIR/installers/installer_$name"
+  cp "$SRC/build/installer" "$out"
+  # the fork installer patches the URL and branch in the binary, so leave some extra space
+  printf '\n%s?%64s\n%s?%64s\n%s\n' "https://github.com/commaai/openpilot.git" "" "$branch" "" "$build" >> "$out"
+done
+
+echo "built $APPS in $DIST, $OUT_DIR/updater and $OUT_DIR/installers"
