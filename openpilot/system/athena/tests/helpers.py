@@ -1,5 +1,7 @@
 import http.server
 import socket
+import ssl
+import threading
 
 
 class MockResponse:
@@ -59,6 +61,25 @@ class MockWebsocket:
 
   def close(self):
     self.sock.close()
+
+
+def tls_socketpair() -> tuple[ssl.SSLSocket, ssl.SSLSocket]:
+  client_ctx, server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  client_ctx.check_hostname = False
+  client_ctx.verify_mode = ssl.CERT_NONE
+  for ctx in (client_ctx, server_ctx):
+    # anonymous cipher, so no certificate is needed
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers('AECDH-AES256-SHA:@SECLEVEL=0')
+
+  client_sock, server_sock = socket.socketpair()
+  client = client_ctx.wrap_socket(client_sock, do_handshake_on_connect=False)
+  server = server_ctx.wrap_socket(server_sock, server_side=True, do_handshake_on_connect=False)
+  handshake = threading.Thread(target=server.do_handshake)
+  handshake.start()
+  client.do_handshake()
+  handshake.join()
+  return client, server
 
 
 class HTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
