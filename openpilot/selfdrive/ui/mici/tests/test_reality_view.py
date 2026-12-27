@@ -20,6 +20,7 @@ def view_checks():
   with OpenpilotPrefix():
     from openpilot.selfdrive.ui.mici.onroad import augmented_road_view, navigation, reality_view
     from openpilot.system.ui.lib.application import MouseEvent, MousePos, gui_app
+    from openpilot.system.ui.lib.scroll_panel2 import AUTO_SCROLL_TC
     gui_app.init_window("reality view test")
     gear = car.CarState.GearShifter
     now, state = [100.0], SimpleNamespace(vEgo=0.0, gearShifter=gear.drive, brakePressed=True, leftBlinker=False, rightBlinker=False)
@@ -27,27 +28,57 @@ def view_checks():
     sm.__getitem__.return_value = state
 
     def finger(widget, *xs, down=0.0):
+      """down: px a step. All at one moment, so nothing goes on when it is lifted"""
+      y = 100.0 + down * np.arange(len(xs))
       for i, x in enumerate(xs):
-        widget._handle_mouse_event(MouseEvent(MousePos(float(x), 100.0 + down * i), 0, i == 0, False, True, now[0]))
-      return lambda: widget._handle_mouse_event(MouseEvent(MousePos(float(xs[-1]), 100.0 + down * i), 0, False, True, False, now[0]))
+        if i == 1 and max(abs(x - xs[0]), abs(down)) > 13:   # a swipe begins to count after the first few px, as in the lists
+          widget._handle_mouse_event(MouseEvent(MousePos(xs[0] + 13.0 * np.sign(x - xs[0]), y[0] + 13.0 * np.sign(down)), 0, False, False, True, now[0]))
+        widget._handle_mouse_event(MouseEvent(MousePos(float(x), y[i]), 0, i == 0, False, True, now[0]))
+      return lambda: widget._handle_mouse_event(MouseEvent(MousePos(float(xs[-1]), y[-1]), 0, False, True, False, now[0]))
 
     def wait(widget, seconds):
       for _ in range(round(seconds * gui_app.target_fps)):
         now[0] += 1 / gui_app.target_fps
         widget._update_state()
 
-    with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
+    with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]), \
+         patch.object(reality_view.rl, 'get_frame_time', return_value=1 / gui_app.target_fps):
       view = reality_view.RealityView()
       view.set_rect(rl.Rectangle(0, 0, reality_view.WIDTH, 240))
       up = finger(view, 200, 250, 300)
-      assert view.swiping and view.swiped and np.isclose(view.angle, -100 * reality_view.SWIPE_ANGLE)
+      assert view.swiping and view.swiped and np.isclose(view.angle, -87 * reality_view.SWIPE_ANGLE)
       up()
       assert not view.swiping and view.swiped
       wait(view, 3)
-      assert np.isclose(view.angle, -100 * reality_view.SWIPE_ANGLE)
+      assert np.isclose(view.angle, -87 * reality_view.SWIPE_ANGLE)
       wait(view, 2)
       assert abs(view.angle) < 0.01  # it goes back, parked too
       state.vEgo = 10.0
+
+      # a flick: the view goes on after it, slower and slower, however fast it was, and a touch stops it
+      for speed in (600.0, 6000.0):  # px/s
+        for stopped in (False, True):
+          at = now[0]
+          for k in range(8):
+            now[0] = at + k / 120
+            view._handle_mouse_event(MouseEvent(MousePos(100.0 + speed * k / 120, 100.0), 0, k == 0, False, True, now[0]))
+          view._handle_mouse_event(MouseEvent(MousePos(100.0 + speed * 7 / 120, 100.0), 0, False, True, False, now[0]))
+          angles = [view._swiped]
+          for _ in range(6 if stopped else 120):
+            wait(view, 1 / gui_app.target_fps)
+            angles.append(view._swiped)
+          steps = -np.diff(angles)
+          if stopped:
+            up = finger(view, 300)
+            wait(view, 0.5)
+            assert view.swiped and view._swiped == angles[-1], (speed, view.swiped, view._swiped, angles[-3:])
+            up()
+            assert view.swiped  # no tap
+          else:
+            expected = min(speed * AUTO_SCROLL_TC * reality_view.SWIPE_ANGLE, reality_view.FLICK_ANGLE)
+            assert steps[0] > 0 and (np.diff(steps) <= 1e-9).all() and 0.75 * expected < steps.sum() < 1.1 * expected, (speed, steps[:3], steps.sum(), expected)
+          wait(view, 20)
+          assert abs(view.angle) < 0.01
 
       # half way around the car and up: back in steps, each only when the picture of the step before is there
       pictures = SimpleNamespace(newest=lambda: (0, None, seen[-1], 0, 0.0))
@@ -72,7 +103,7 @@ def view_checks():
       assert len(turns) > 2 and turns.max() <= reality_view.GLIDE_ANGLE + 1e-6 and turns[0] < turns.max() > turns[-1]
       assert view.angle == 0 and np.isclose(view.height, 3.7)
 
-      finger(view, 200, 400)()
+      finger(view, 60, 450)()
       wait(view, 4)
       assert view._glide is not None
       held = view.angle
@@ -89,7 +120,7 @@ def view_checks():
         assert not view.swiping and not view.swiped and abs(view.angle) < 0.01
         up()
       finger(view, 200, 200, down=60.0)()  # down: the camera goes up, and comes back too
-      assert view.swiped and abs(view.angle) < 0.01 and np.isclose(view.height, 3.7 * 10 ** 0.25)
+      assert view.swiped and abs(view.angle) < 0.01 and np.isclose(view.height, 3.7 * 5 ** (47 / 240))
       wait(view, 20)
       assert np.isclose(view.height, 3.7, atol=0.01)
       for down in (-900.0, 900.0):
