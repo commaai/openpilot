@@ -19,8 +19,11 @@ function agnos_init {
     if "$AGNOS_PY" --verify "$MANIFEST"; then
       sudo reboot
     fi
+    # ours draws with the downstream kernel's display driver, AGNOS has one that fits its kernel
+    UPDATER="$DIR/openpilot/common/hardware/comma/updater"
+    [ -e /dev/ion ] || UPDATER=/usr/comma/updater
     while true; do
-      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
+      "$UPDATER" "$AGNOS_PY" "$MANIFEST"
     done
   fi
 }
