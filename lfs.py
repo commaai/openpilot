@@ -31,7 +31,13 @@ TRUE_VALUES = ("1", "ON", "YES", "TRUE")
 
 
 def git(*args, stdin=None, check=True):
-  return subprocess.run(["git", *args], input=stdin, capture_output=True, check=check).stdout
+  # On macOS, a large batch can leave Python and git cat-file both blocked
+  # writing to full pipes. Let Git read all input without waiting on Python.
+  with tempfile.TemporaryFile() if stdin is not None else contextlib.nullcontext() as src:
+    if src is not None:
+      src.write(stdin)
+      src.seek(0)
+    return subprocess.run(["git", *args], stdin=src, capture_output=True, check=check).stdout
 
 
 ROOT, GIT_DIR = map(Path, git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").decode().splitlines())
