@@ -125,6 +125,9 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.3: the weights of V4.2.25, unchanged. New is the Reality View (reality/README.md): a picture of the street around the car, drawn from the vision features.
 - V4.3.1: the recipe of V4.2.25, trained from the start on release freeze20261226a, which has newer drives with 144 more takeovers. The stretches that serve
   as tests are left out.
+- V4.4.0: the first model that also practised in Shim, the simulator. It goes on from V4.3.1 (the model to go back to): the model drives alone in scenes built
+  from real drives, and at every moment the teacher shows the way back to the driver's path and speed. In each batch these lessons lie beside the ordinary
+  driving and the takeovers. Same net and inputs.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
