@@ -15,6 +15,7 @@ from openpilot.selfdrive.navigation.renderer import EGO, ROUTE_INTENSITY, SIZE
 from openpilot.selfdrive.ui.onroad.cameraview import CONNECTION_RETRY_INTERVAL
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
@@ -63,7 +64,7 @@ def view_map(picture: np.ndarray, used: bool = True) -> np.ndarray:
 
 
 def draw_soft_strip(rect: rl.Rectangle):
-  """Black behind a scrolling text, whose own ends are black: soft to the left and at the top, on to the edge of the screen at the right and the bottom."""
+  """Black behind a text on the map: soft to the left and at the top, on to the edge of the screen at the right and the bottom."""
   black, clear = rl.BLACK, rl.BLANK
   x, y, w, h = rect.x, rect.y, gui_app.width - rect.x, gui_app.height - rect.y
   dx, dy = STRIP_EDGE
@@ -87,6 +88,14 @@ def format_distance(meters: float) -> str:
   return f'{far:.1f} {unit}' if far < 99.95 else f'{far:.0f} {unit}'
 
 
+def format_left(seconds: float, meters: float, fits) -> str:
+  """The time left, with the distance if both fit: a text that scrolls looks broken at a glance."""
+  minutes = max(1, round(seconds / 60))
+  time_left = f'{minutes} min' if minutes < 60 else f'{minutes // 60} h {minutes % 60} min'
+  both = f'{time_left} / {format_distance(meters)}'
+  return both if fits(both) else time_left
+
+
 class NavigationPanel(Widget):
   """Turn instructions around the map frames mapsd publishes for the model."""
 
@@ -101,7 +110,7 @@ class NavigationPanel(Widget):
     self._view_texture = None
     self._over_view = False
     self._map_waits: deque[tuple[float, bytes, bool]] = deque()  # when it is shown, the picture, does the model use the route
-    self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE, scroll=True)
+    self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE)
     self._accent = rl.Color(155, 230, 185, 255)
     self._muted = rl.Color(162, 175, 185, 255)
 
@@ -241,8 +250,9 @@ class NavigationPanel(Widget):
     if self.routing:
       seconds = max(0, instruction.timeRemaining)
       remaining = max(0, instruction.distanceRemaining)
-      self._eta_label.set_text(f'{max(1, round(seconds / 60))} min / {format_distance(remaining)}')
       place = rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40)
+      font = gui_app.font(FontWeight.BOLD)
+      self._eta_label.set_text(format_left(seconds, remaining, lambda text: measure_text_cached(font, text, 34).x <= place.width))
       if self._over_view:
         draw_soft_strip(place)
       self._eta_label.render(place)
