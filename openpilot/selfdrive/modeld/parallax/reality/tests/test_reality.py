@@ -60,7 +60,7 @@ class TestMemory(unittest.TestCase):
     self.assertEqual((large.shape, large.dtype), ((HEIGHT, WIDTH, 4), np.uint8))
     self.assertLess(np.abs(large[..., 0] - np.linspace(0, 200, WIDTH)).max(), 2)
     self.assertLess(np.abs(large[..., 1] - np.linspace(0, 200, HEIGHT)[:, None]).max(), 2)
-    self.assertTrue((large[..., 3] == 255).all() and memory.enlarged(large) is large)
+    self.assertTrue((large[..., 3] == 255).all() and np.array_equal(memory.enlarged(large), large))
 
   def test_pictures(self):
     view, screen = memory.Pictures(), memory.Pictures()

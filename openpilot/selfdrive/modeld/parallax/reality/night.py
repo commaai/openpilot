@@ -43,6 +43,6 @@ class Night:
     if curve is None:
       return picture
     factor, new = np.round(curve * 256).astype(np.uint32).take(brightest), picture.copy()
-    for k in range(3):   # one by one: 20 times faster than all at once
+    for k in range(3):   # one by one is faster than all at once
       new[..., k] = np.minimum(factor * picture[..., k] >> 8, 255)
     return new

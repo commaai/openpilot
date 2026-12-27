@@ -103,15 +103,15 @@ class Wish(NamedTuple):
 def enlarged(picture):
   """uint8 [rows, columns, 4] -> [HEIGHT, WIDTH, 4], smooth. Here it is done once for a picture. The screen draws with the processor and would do it 60 times a
   second, which took 6 ms of each of its frames"""
+  four = np.ascontiguousarray(picture).view(np.uint32)[..., 0]
+  halves = [four & 0xff00ff, four >> 8 & 0xff00ff]   # two of the four in each number, with room above them
   for axis, size in ((0, HEIGHT), (1, WIDTH)):
     n = picture.shape[axis]
-    if n == size:
-      continue
     at = ((np.arange(size) + .5) * n / size - .5).clip(0, n - 1)
     a = at.astype(np.int32)
-    part = np.round((at - a) * 256).astype(np.uint16).reshape((-1, 1, 1) if axis == 0 else (1, -1, 1))
-    picture = ((picture.take(a, axis) * (256 - part) + picture.take(np.minimum(a + 1, n - 1), axis) * part + 128) >> 8).astype(np.uint8)
-  return picture
+    part = np.round((at - a) * 256).astype(np.uint32).reshape((-1, 1) if axis == 0 else (1, -1))
+    halves = [(h.take(a, axis) * (256 - part) + h.take(np.minimum(a + 1, n - 1), axis) * part + 0x800080) >> 8 & 0xff00ff for h in halves]
+  return (halves[0] | halves[1] << 8)[..., None].view(np.uint8)
 
 
 class Pictures:
