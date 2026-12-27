@@ -254,8 +254,7 @@ class ProcessContainer:
 
   def stop(self):
     with self.prefix:
-      self.process.signal(signal.SIGKILL)
-      self.process.stop()
+      self.process.stop(sig=signal.SIGKILL)
       assert self.rc is not None
       self.rc.close_context()
       self.prefix.clean_dirs()
