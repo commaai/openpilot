@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -218,6 +219,23 @@ def calibrate(view, message):
       view.calibrate(np.array(c.rpyCalib))
 
 
+class Finish:
+  """what a picture still needs from the processor, 14 ms on a small core. It runs beside the next work of the chip, which would wait for it"""
+  def __init__(self, pictures):
+    self.pictures, self.night = pictures, Night() if needed(programs.WEIGHTS) else None
+    self.thread, self.last = ThreadPoolExecutor(1), None
+
+  def __call__(self, picture, wish, frame, now):
+    if self.last is not None:
+      self.last.result()   # one after the other, and an error of the last one ends the view
+    self.last = self.thread.submit(self.finish, picture, wish, frame, now)
+
+  def finish(self, picture, wish, frame, now):
+    if self.night is not None:
+      picture = self.night(picture, now)
+    self.pictures.write(enlarged(picture), wish, frame)
+
+
 def run():
   pictures = Pictures()
   pictures.clear()
@@ -234,7 +252,7 @@ def run():
   cloudlog.event("reality view ready")
   frame = features.frame()   # a frame from before we started is old
   newest, came = frame, 0.   # modeld's newest frame, s when it came
-  order, parts, report, night = Order(), None, Report(), Night() if needed(programs.WEIGHTS) else None   # parts: of the moment in work
+  order, parts, report, finish = Order(), None, Report(), Finish(pictures)   # parts: of the moment in work
   while True:
     now = time.monotonic()
     wish = pictures.wished()
@@ -263,9 +281,7 @@ def run():
       view.move(motion.until(features.frame()))   # the street as it is around the car now
       then = features.frame() - round(BEHIND / (FRAME / 1e3))
       picture = view.draw(*swung(wish.angle, wish.height), wish[2:5], motion.back(then))
-      if night is not None:
-        picture = night(picture, now)
-      pictures.write(enlarged(picture), wish, then)
+      finish(picture, wish, then, now)
       report.picture(time.monotonic(), order.seen)
     else:
       time.sleep(.005)
