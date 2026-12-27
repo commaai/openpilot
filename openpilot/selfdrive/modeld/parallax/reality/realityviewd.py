@@ -23,7 +23,7 @@ from .pose import swung
 CORES = (0, 1, 2, 3)
 LAST_IN_LINE = 15   # priority of our work on the graphics chip, 0 to 15: the screen and the driving nets have 8
 # s: the work of a look is spread over so long, and pictures are drawn in between | from look to look when no screen shows the view. On a comma four with the
-# car's load that gives 1.55 pictures a second: a look takes 181 ms of the chip, a picture 100. A longer span gives more pictures, but less sharp ones:
+# car's load that gives 3.2 pictures a second: a look takes 181 ms of the chip, a picture 74. A longer span gives more pictures, but less sharp ones:
 # computed over the same streets they are off by 5.6 of 255 with 1.2 s and by 7.2 with 2.4 s
 LOOK_SPAN, LOOK_PERIOD_UNSEEN = 1.2, 2.
 PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
