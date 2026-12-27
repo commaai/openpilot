@@ -100,6 +100,9 @@ class View:
     self.looks = int(f['direct']) if 'direct' in f.files else 3 if 'ask.0.weight' in self.w else 0   # so many looks stay as they were seen
     self.quick = 'quick' in f.files and int(f['quick']) > 0   # the search for the distance in a kept look only on every second line of sight each way
     self.front = True   # new things only come where the pictures can show them: the other places of the block need no work
+    if 'hush' in f.files and int(f['hush']):   # its colours go through this fixed kernel, else fine lines lie over the picture: what changes from line to line is 0 after it
+      k = np.array([1, 2 ** .5, 1]) / (2 + 2 ** .5)
+      self.w['hush'] = load(np.broadcast_to(np.outer(k, k), (3, 1, 3, 3))).half().realize()
     self.tint = 'mix.weight' in self.w   # the kept looks also have the colours of the two pictures
     self.kept = self.f + (8 if self.tint else 2)   # of a kept look: colours after the others, then empty ones, as the chip likes multiples of 4
     # the cells' places in m
@@ -599,7 +602,10 @@ class View:
 
   def _up_2(self, cover, x, mixed=None):
     """-> colour, and how much our own car covers"""
-    x = self.conv('up.6', self.up('up.4', x.silu()).silu()).sigmoid()
+    x = self.conv('up.6', self.up('up.4', x.silu()).silu())
+    if 'hush' in self.w:
+      x = x.contiguous().pad((1, 1, 1, 1), mode='replicate').conv2d(self.w['hush'], groups=3)
+    x = x.sigmoid()
     if mixed is not None:
       mixed = self.double(mixed)
       x = x * (1 - mixed[:, :1]) + mixed[:, 1:] * mixed[:, :1]
