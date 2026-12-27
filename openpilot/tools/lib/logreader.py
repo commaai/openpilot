@@ -151,7 +151,8 @@ def auto_source(identifier: str, sources: list[Source], default_mode: ReadMode) 
   exceptions = {}
 
   sr = SegmentRange(identifier)
-  needed_seg_idxs = sr.seg_idxs
+  requested_seg_idxs = sr.seg_idxs
+  needed_seg_idxs = list(requested_seg_idxs)
 
   mode = default_mode if sr.selector is None else ReadMode(sr.selector)
   if mode == ReadMode.QLOG:
@@ -179,7 +180,8 @@ def auto_source(identifier: str, sources: list[Source], default_mode: ReadMode) 
 
         # We've found all files, return them
         if len(needed_seg_idxs) == 0:
-          return list(valid_files.values())
+          # valid_files is populated in discovery order, so map back to the requested segment order
+          return [valid_files[idx] for idx in requested_seg_idxs]
         else:
           raise FileNotFoundError(f"Did not find {fn} for seg idxs {needed_seg_idxs} of {sr.route_name}")
 
@@ -281,6 +283,8 @@ class LogReader:
       return ret
 
   def reset(self):
+    # Re-resolving a segment may select an rlog in place of a cached qlog.
+    self.__lrs.clear()
     self.logreader_identifiers = []
     for identifier in self.identifier:
       self.logreader_identifiers.extend(self._parse_identifier(identifier))

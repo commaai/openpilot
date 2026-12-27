@@ -206,6 +206,35 @@ class TestLogReader(OpenpilotTestCase):
 
     assert qlog_len1 == qlog_len2
 
+  def test_auto_source_preserves_requested_segment_order(self):
+    def mixed_source(sr, seg_idxs, fns):
+      # Segment 1 is available as a full rlog, while segment 0 only exists as a qlog.
+      if fns == FileName.RLOG:
+        return {idx: self.rlog_path for idx in seg_idxs if idx == 1}
+      return {idx: self.qlog_path for idx in seg_idxs if idx == 0}
+
+    lr = LogReader(f"{TEST_ROUTE}/0:2", default_mode=ReadMode.AUTO, sources=[mixed_source])
+    assert lr.logreader_identifiers == [self.qlog_path, self.rlog_path]
+
+    msgs = list(lr)
+    assert len(msgs) == 110
+    # Segment 0's qlog comes first, even though segment 1's rlog was discovered first.
+    assert msgs[0].which() == "carParams"
+    assert [m.logMonoTime for m in msgs[:10]] == list(range(10, 0, -1))
+    assert [m.logMonoTime for m in msgs[10:]] == list(range(100, 0, -1))
+
+  def test_reset_invalidates_cached_readers(self):
+    lr = LogReader(f"{TEST_ROUTE}/0", default_mode=ReadMode.AUTO, sources=[self.local_auto_source])
+    assert lr.logreader_identifiers == [self.qlog_path]
+    assert len(list(lr)) == 10
+
+    # A full log is now available for the same segment.
+    lr.sources = [self.local_source]
+    lr.reset()
+
+    assert lr.logreader_identifiers == [self.rlog_path]
+    assert len(list(lr)) == 100
+
   def test_helpers(self):
     lr = LogReader(self.qlog_path)
     assert lr.first("carParams").carFingerprint == "SUBARU OUTBACK 6TH GEN"
