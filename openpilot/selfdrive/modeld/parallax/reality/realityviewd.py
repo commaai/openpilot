@@ -24,7 +24,7 @@ from .pose import swung
 CORES = (0, 1, 2, 3)
 LAST_IN_LINE = 15   # priority of our work on the graphics chip, 0 to 15: the screen and the driving nets have 8
 # s: the work of a look is spread over so long, and pictures are drawn in between | from look to look when no screen shows the view. On a comma four with the
-# car's load that gives 3.2 pictures a second: a look takes 181 ms of the chip, a picture 74. A longer span gives more pictures, but less sharp ones:
+# car's load that gives 4.2 pictures a second: a look takes 181 ms of the chip, a picture 74. A longer span gives more pictures, but less sharp ones:
 # computed over the same streets they are off by 5.6 of 255 with 1.2 s and by 7.2 with 2.4 s
 LOOK_SPAN, LOOK_PERIOD_UNSEEN = 1.2, 2.
 PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
@@ -32,8 +32,11 @@ PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
 # it. With the big model in one launch on the Chestnut the forecast runs 7 ms earlier, and our work slows it much less. Measured on a comma four with the car's
 # load, BUSY: modeld's worst 1 %, new pictures a second. 20: 29.1 ms, .73. 16: 29.4 ms, .93. 12: 30.2 ms, 1.11. 8: 30.9 ms, 1.26. 4: 30.1 ms, 1.36. With one
 # launch for each part of the big model it was 37.6 ms, .87 at 20 and 42.4 ms, 1.19 at 12: without the one launch BUSY goes back to 20
-# ms: a frame | from the end of a picture to modeld's start on it | BUSY; times: that a program takes longer beside the others' work
-FRAME, PICTURE_TO_START, BUSY, SLOWER = 50., 24.3, 4., 2.
+# ms: a frame | from the end of a picture to modeld's start on it | BUSY
+FRAME, PICTURE_TO_START, BUSY = 50., 24.3, 4.
+# times: a program begins only when so many times what it takes alone fit into the frame. Beside the car's load, SLOWER: new pictures a second still and under a
+# finger, modeld's worst 1 %. 2: 4.02, 3.59, 28.1 ms. 1: 4.16, 3.72, 28.2 ms. 0: 4.23, 3.87, 28.1 ms, but driver monitoring gave 19.9 answers a second, not 20
+SLOWER = 1.
 LATE = 3.   # ms after BUSY in which every program may begin, also one that is too long for what is left
 MODELD_STANDS = .2   # s without an answer of modeld: nobody to wait for
 FEATURES_LATE = 5.   # s without new features: modeld drives with another net and has the chip for itself
@@ -95,6 +98,7 @@ class Turns:
   @contextmanager
   def __call__(self, program):
     need = self.ms.get(program, 1.)
+    self.synchronize()   # here and not at the end: while the chip works on the last one, the processor gets the next one ready, about 2 ms
     while True:
       done, now = messaging.recv_one_or_none(self.sock), time.clock_gettime(time.CLOCK_BOOTTIME)   # the clock of the messages
       if done is not None:   # its frames begin with the camera's, however long it takes for them
@@ -104,7 +108,6 @@ class Turns:
         break
       time.sleep(min(wait, .02))   # not in one go: an answer may come
     yield
-    self.synchronize()
     self.all_work += need
 
 
