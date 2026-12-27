@@ -1,17 +1,27 @@
-import importlib.util
+import zipfile
 from pathlib import Path
 
-Import('env', 'arch', 'common')
+Import('env', 'arch')
 
 if GetOption('installers') and arch == "comma_arm64":
-  # build installers
-  raylib_dir = Path(importlib.util.find_spec("raylib").submodule_search_locations[0]) / "install"
-  raylib_env = env.Clone()
-  raylib_env['CPPPATH'] += [str(raylib_dir / "include")]
-  raylib_env['LIBPATH'] += [str(raylib_dir / "lib")]
-  raylib_env['LINKFLAGS'] += ['-Wl,-s', '-Wl,--gc-sections', '-static']  # runs on every AGNOS, some have an older glibc
+  # an installer is a zipapp, which runs on AGNOS's Python, appended to a small ELF that starts it
+  payload = {
+    "__main__.py": "installer/installer.py",
+    "agnos.py": "#openpilot/common/hardware/comma/agnos.py",
+    "continue_openpilot.sh": "installer/continue_openpilot.sh",
+    "inter-ascii.ttf": "installer/inter-ascii.ttf",
+    "Inter-Bold.ttf": "../assets/fonts/Inter-Bold.ttf",
+  }
 
-  raylib_libs = common + ["raylib_comma", "drm"]
+  def build_installer(target, source, env):
+    out = Path(target[0].abspath)
+    out.write_bytes(Path(source[0].abspath).read_bytes())
+    with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED) as z:
+      for name, f in zip(payload, source[1:], strict=True):
+        z.write(f.abspath, name)
+    out.chmod(0o755)
+    # keep installers small
+    assert out.stat().st_size < 2500*1e3, out.stat().st_size
 
   release = "release3"
   installers = [
@@ -20,21 +30,12 @@ if GetOption('installers') and arch == "comma_arm64":
     ("openpilot_nightly", "nightly"),
     ("openpilot_internal", "nightly-dev"),
   ]
-
-  cont = raylib_env.Command("installer/continue_openpilot.o", "installer/continue_openpilot.sh",
-                            "ld -r -b binary -o $TARGET $SOURCE")
-  inter = raylib_env.Command("installer/inter_ttf.o", "installer/inter-ascii.ttf",
-                             "ld -r -b binary -o $TARGET $SOURCE")
-  inter_bold = raylib_env.Command("installer/inter_bold.o", "../assets/fonts/Inter-Bold.ttf",
-                              "ld -r -b binary -o $TARGET $SOURCE")
-  inter_light = raylib_env.Command("installer/inter_light.o", "../assets/fonts/Inter-Light.ttf",
-                              "ld -r -b binary -o $TARGET $SOURCE")
   for name, branch in installers:
     d = {'BRANCH': f"'\"{branch}\"'"}
     if "internal" in name:
       d['INTERNAL'] = "1"
 
-    obj = raylib_env.Object(f"installer/installers/installer_{name}.o", ["installer/installer.cc"], CPPDEFINES=d)
-    f = raylib_env.Program(f"installer/installers/installer_{name}", [obj, cont, inter, inter_bold, inter_light], LIBS=raylib_libs)
-    # keep installers small
-    assert f[0].get_size() < 3000*1e3, f[0].get_size()
+    # static, to run on AGNOS versions with an older libc
+    obj = env.Object(f"installer/installers/stub_{name}.o", "installer/stub.c", CPPDEFINES=d)
+    stub = env.Program(f"installer/installers/stub_{name}", obj, LIBS=[], LINKFLAGS=["-static", "-Wl,-s"])
+    env.Command(f"installer/installers/installer_{name}", [stub, *payload.values()], build_installer)
