@@ -13,6 +13,7 @@ def view_checks():
   import numpy as np
   import raylib_nb as rl
   from opendbc.car.structs import car
+  import openpilot.cereal.messaging as messaging
   from openpilot.common.prefix import OpenpilotPrefix
   from openpilot.selfdrive.modeld.parallax.reality import memory
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
@@ -49,7 +50,7 @@ def view_checks():
       state.vEgo = 10.0
 
       # half way around the car and up: back in steps, each only when the picture of the step before is there
-      pictures = SimpleNamespace(newest=lambda: (0, None, seen[-1], 0.0))
+      pictures = SimpleNamespace(newest=lambda: (0, None, seen[-1], 0, 0.0))
       view._pictures, seen = pictures, [(0.0, 3.7)]
       finger(view, 60, 60 + reality_view.WIDTH * 0.8, down=40.0)()
       seen.append((view.angle, view.height))
@@ -105,31 +106,61 @@ def view_checks():
     path = reality_view.path_of(SimpleNamespace(position=big, parallaxPlan=SimpleNamespace(x=10 * np.sin(ours), y=-10 * (1 - np.cos(ours)))))
     np.testing.assert_allclose(path[1:], np.stack((10 * np.sin(ours), 10 * (1 - np.cos(ours)), -0.4 * ours), 1), atol=0.02)
 
-    # a flat road, the comma 1.5 degrees nose down: the view draws that road falling away, and the path stays on it
-    x, mount = np.linspace(0, 80, 33), np.radians(-1.5)
+    # a flat road
+    x = np.linspace(0, 80, 33)
 
     def flat(nod=0.0, end=80.0):
       far = x * end / 80
       model = SimpleNamespace(position=SimpleNamespace(x=far, y=0 * far, z=far * np.tan(nod)), parallaxPlan=SimpleNamespace(x=[], y=[]))
-      return reality_view.path_of(model, mount)
-    np.testing.assert_allclose(flat()[:, 2], x * np.tan(mount))
+      return reality_view.path_of(model)
     # a bump: 1 degree up and down 1.5 times a second. Then a short plan of a car that stops, and a long one again: no slope from before beyond its end
     slopes, times = reality_view.Slopes(), np.arange(0, 4, 0.05)
-    ends = np.array([slopes.steady(flat(np.radians(np.sin(2 * np.pi * 1.5 * t))), t)[-1, 2] for t in times]) - 80 * np.tan(mount)
+    ends = np.array([slopes.steady(flat(np.radians(np.sin(2 * np.pi * 1.5 * t))), t)[-1, 2] for t in times])
     assert np.abs(ends[20:]).max() < 0.5 * 80 * np.tan(np.radians(1))
     slopes.steady(flat(np.radians(3), end=5.0), 4.0)
     np.testing.assert_allclose(slopes.steady(flat(), 4.05)[4:, 2], flat()[4:, 2])
 
+    # what the plan does with the speed: the big model's at its own points, the head's at its own, which begin a step after the car
+    model = messaging.new_message('modelV2').modelV2
+    model.position.x, model.position.y, model.position.z, model.acceleration.x = x.tolist(), (0 * x).tolist(), (0 * x).tolist(), (-x / 40).tolist()
+    accels = reality_view.accels_of(model.as_reader(), reality_view.path_of(model.as_reader()))
+    np.testing.assert_allclose(accels[::12], -reality_view.SLOPES_AT[::12] / 40, atol=1e-6)
+    plan = model.parallaxPlan
+    plan.x, plan.y = x[1:].tolist(), (0 * x[1:]).tolist()
+    assert not reality_view.accels_of(model.as_reader(), reality_view.path_of(model.as_reader())).any()   # without its speeds
+    plan.accel = [-2.0] * 32
+    np.testing.assert_allclose(reality_view.accels_of(model.as_reader(), reality_view.path_of(model.as_reader())), -2.0)
+    green, yellow, orange, red = [40, 225, 130], [255, 210, 0], [255, 130, 0], [235, 45, 40]
+    assert reality_view.accel_colors(np.array((2.0, -0.3, -0.7, -1.5, -4.0))).tolist() == [green, green, yellow, orange, red]
+
+    # the lamps, the gear and the turning of the view are those of the picture's moment
+    late, lit = reality_view.RealityView(), []
+    plan = SimpleNamespace(frameId=0, position=SimpleNamespace(x=x, y=0 * x, z=0 * x), parallaxPlan=SimpleNamespace(x=[], y=[]),
+                           acceleration=SimpleNamespace(x=[]))
+    live = {'carState': SimpleNamespace(brakePressed=False, leftBlinker=False, rightBlinker=False, gearShifter=gear.drive, vEgo=10.0),
+            'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(accel=0.0)), 'modelV2': plan}
+    sm = MagicMock(updated={'modelV2': True})
+    sm.__getitem__.side_effect = live.__getitem__
+    with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
+      for k in range(60):
+        live['carState'].leftBlinker, plan.frameId = k >= 20, k
+        now[0] += 0.05
+        late._update_state()
+        lit.append(late._wish().left)
+    assert abs(lit.index(True) - 20 - memory.BEHIND / 0.05) <= 1 and late._past[-1].frame == 59
+
     # a standing car's short plan is not shown. One that jumps in length fades, and a longer one has its full strength
-    messages = {'carState': state, 'extrinsicsCalibration': SimpleNamespace(calStatus=None, rpyCalib=[])}
+    messages = {'carState': state, 'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(accel=0.0))}
     sm = MagicMock(updated={'modelV2': True})
     sm.__getitem__.side_effect = messages.__getitem__
     with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
       view, strengths = reality_view.RealityView(), []
       for end in [9.0] * 40 + [6.0, 4.5, 3.0, 6.0] * 10 + [4.0] * 40 + [9.0] * 40:
         far = x * end / 80
-        messages['modelV2'] = SimpleNamespace(position=SimpleNamespace(x=far, y=0 * far, z=0 * far), parallaxPlan=SimpleNamespace(x=[], y=[]))
-        wait(view, 0.05)
+        messages['modelV2'] = SimpleNamespace(frameId=0, position=SimpleNamespace(x=far, y=0 * far, z=0 * far), parallaxPlan=SimpleNamespace(x=[], y=[]),
+                                              acceleration=SimpleNamespace(x=[]))
+        now[0] += 0.05
+        view._update_state()
         strengths.append(view._strength.x)
       assert min(strengths[0], strengths[39], strengths[-1]) > 0.98 and strengths[119] < 0.01 and np.abs(np.diff(strengths)).max() < 0.2
 
@@ -163,11 +194,23 @@ def view_checks():
           view._render(rect)
           shown = rl.cpu.screen()[::-1, :, :3].astype(int)
           rl.end_drawing()
-          assert np.abs(shown[5, 5] - (30 + 60 * part)).max() <= 2
+          assert np.abs(shown[5, 5] - (30 + 60 * part)).max() <= 2 + 60 / reality_view.FADE_STEPS / 2
           now[0] += reality_view.FADE_SECONDS / 2
-      view._path, view._strength.x = np.stack((np.arange(33.0), np.zeros(33), np.zeros(33)), 1), 1.0
-      panel.set_over_view(True)
-      panel._update_model_map()
+      # each picture has the path of its own moment: the way of now is another one
+      slowing = np.interp(reality_view.SLOPES_AT, (6.0, 12.0), (0.0, -3.0))
+      ahead, aside = np.stack((np.arange(33.0), np.zeros(33), np.zeros(33)), 1), np.stack((np.arange(33.0), np.arange(33.0), np.zeros(33)), 1)
+      view._past.extend(view._now(frame)._replace(path=path, strength=1.0, accels=slowing) for frame, path in ((7, ahead), (8, ahead), (30, aside)))
+      net.write(drawn, memory.Wish(), 8)
+      view._before = None
+      with patch.object(navigation.rl, 'get_time', side_effect=lambda: now[0]):
+        panel.set_over_view(True)
+        panel._update_model_map()
+        assert panel._view_texture is None  # it waits for the view, which is late
+        sm.updated['navModelInput'] = False
+        now[0] += memory.BEHIND
+        panel._update_model_map()
+      view._render(rect)
+      view._before = None
       rl.begin_drawing()
       view._render(rect)
       panel._draw_view_map(rect)
@@ -176,6 +219,16 @@ def view_checks():
       assert (picture[5, 5] == 90).all()
       assert (picture[160:190, 260:280] == (30, 60, 200)).all()  # the path goes under our car
       assert (picture[120:149, 266:270, 1] > 100).all()  # and is ahead of it
+      # it slows down there: green at the car, red further on. A car whose speed is not ours has it all green
+      for ours in (True, False):
+        with patch.object(reality_view.ui_state, 'has_longitudinal_control', ours), \
+             patch.object(view._status, 'color', return_value=rl.BLANK), patch.object(view._status, 'weight', return_value=1.0):
+          rl.begin_drawing()
+          view._render(rect)
+          path = rl.cpu.screen()[::-1, 266:270, :3].astype(int).mean(1)
+          rl.end_drawing()
+        near, far = path[146], path[100:130][np.ptp(path[100:130], axis=1).argmax()]
+        assert near[1] > near[0] and (far[0] > far[1] + 40) == ours
       assert picture[120, -30:].mean() != 90 and picture[120, -30:].std() > 1  # the map
       net.head[1] -= reality_view.STALE_SECONDS  # too slow: the screen shows the camera until the next picture
       assert not view.ready

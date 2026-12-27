@@ -1,14 +1,15 @@
 """The street around the car from behind and above, in place of the camera. realityviewd draws the street and our own car and may be late: the last
-picture stays until the next one comes. The path is drawn here, from where that picture looks, under our own car."""
+picture stays until the next one comes. It shows the car where it was BEHIND s ago. The path of that moment is drawn here, from where that picture looks,
+under our own car."""
+from collections import deque
 from typing import NamedTuple
 
 import numpy as np
 import raylib_nb as rl
 
 from opendbc.car.structs import car
-from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.modeld.parallax.reality.memory import Pictures, Wish
+from openpilot.selfdrive.modeld.parallax.reality.memory import BEHIND, Pictures, Wish
 from openpilot.selfdrive.modeld.parallax.reality.pose import EYE, WIDTH, project, swung, wrap
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.onroad.model_renderer import path_meters
@@ -23,10 +24,10 @@ MOVED = 12  # px, less is a tap
 SWIPE_ANGLE = np.pi / WIDTH  # radians per px: a swipe over the whole screen goes half way around the car
 SWIPE_HEIGHT = np.log(10.0) / 240  # a swipe down over the whole screen lifts the camera to ten times the height
 HEIGHT_RANGE = 0.5, 30.0  # m over the road
-TOUCHED_SECONDS = 1.0  # after the last touch new pictures still go before new moments
 RETURN_SECONDS = 3.5  # after the last touch the view glides back
 GLIDE_ANGLE, GLIDE_HEIGHT = np.radians(45), np.log(2.0)  # the most that it turns, and changes its height, from one picture to the next
-FADE_SECONDS = 0.35  # from one picture to the next
+FADE_SECONDS = 0.25  # from one picture to the next, a little less than they are apart
+FADE_STEPS = 5  # each is worked out once: to mix two pictures takes the processor several ms
 
 TURN_GAIN, TURN_MAX, TURN_DEADBAND = 1.7, np.radians(40), np.radians(4)  # the view turns into the planned path
 
@@ -37,7 +38,26 @@ SLOPES_AT = np.geomspace(1.0, PATH_END, 24)  # m along the path
 SLOPE_SECONDS = 0.3  # hills change more slowly than bumps
 PATH_COLORS = {UIStatus.DISENGAGED: rl.Color(205, 212, 220, 255), UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
                UIStatus.ENGAGED: rl.Color(40, 225, 130, 255)}
+PATH_STOPS, PATH_ALPHAS = (0.0, 0.7, 1.0), (0.0, 0.8, 1.0)  # share of the way from the path's near end to its far one, and how clear the path is there
+# while engaged the path shows what the plan does with the speed: green down to a light slowing, then the harder the redder
+ACCELS = -2.5, -1.5, -0.7, -0.3  # m/s^2
+ACCEL_COLORS = (235, 45, 40), (255, 130, 0), (255, 210, 0), (40, 225, 130)
+ACCEL_SECONDS = 0.3
 BRAKE_ACCEL = -0.4  # m/s^2
+MODEL_FREQ = 20
+PAST_SECONDS = 8.0  # that are kept: BEHIND, and as long as a picture stays
+
+
+class Moment(NamedTuple):
+  """what goes with a picture of this moment"""
+  time: float
+  frame: int  # of modeld
+  lamps: tuple[bool, bool, bool]  # brake, left, right
+  reverse: bool
+  path: np.ndarray | None = None
+  strength: float = 0.0  # of the path
+  accels: np.ndarray | None = None  # m/s^2 at SLOPES_AT m along the path
+  turn: float | None = None  # of the view into the path, radians
 
 
 class Scene(NamedTuple):
@@ -46,6 +66,9 @@ class Scene(NamedTuple):
   street: np.ndarray
   own_car: np.ndarray  # our own car alone
   seen_from: tuple[float, float]  # angle and height
+  outline: tuple[np.ndarray, np.ndarray, np.ndarray] | None  # of the path
+  strength: float  # of the path
+  accels: np.ndarray | None  # m/s^2 at SLOPES_AT m along the path
 
 
 def mixed(before: np.ndarray, after: np.ndarray, part: float) -> np.ndarray:
@@ -77,9 +100,8 @@ def turn_of(path: np.ndarray, v_ego: float) -> float | None:
   return float(np.sign(a) * max(abs(a) - TURN_DEADBAND, 0.0))
 
 
-def path_of(model, mount_pitch: float = 0.0) -> np.ndarray | None:
-  """the planned path in the view's frame [n, 3] (ahead, left, up): the Parallax head's when modeld sends one.
-  mount_pitch: the net draws the street level with the comma, not with the road"""
+def path_of(model) -> np.ndarray | None:
+  """the planned path in the view's frame [n, 3] (ahead, left, up): the Parallax head's when modeld sends one"""
   plan, position = model.parallaxPlan, model.position
   x, y, z = np.array(position.x), -np.array(position.y), -np.array(position.z)
   if len(plan.x) and len(plan.x) == len(plan.y):
@@ -89,8 +111,24 @@ def path_of(model, mount_pitch: float = 0.0) -> np.ndarray | None:
   path = np.stack((x, y, z), 1)
   if len(path) < 2 or not np.isfinite(path).all():
     return None
-  path[:, 2] += path[:, 0] * np.tan(mount_pitch) - path[0, 2]
+  path[:, 2] -= path[0, 2]
   return path
+
+
+def accels_of(model, path: np.ndarray) -> np.ndarray:
+  """what the plan does with the speed at SLOPES_AT m along the path, m/s^2"""
+  plan = model.parallaxPlan
+  accels = np.array(plan.accel if len(plan.x) else model.acceleration.x)
+  if len(plan.x) and len(accels):   # as path_of, which begins at the car
+    accels = np.r_[accels[0], accels]
+  if len(accels) != len(path) or not np.isfinite(accels).all():
+    return np.zeros(len(SLOPES_AT))
+  return np.interp(SLOPES_AT, path_meters(path[:, 0], path[:, 1]), accels)
+
+
+def accel_colors(accels: np.ndarray) -> np.ndarray:
+  """[n, 3], 0 to 255"""
+  return np.stack([np.interp(accels, ACCELS, c) for c in zip(*ACCEL_COLORS, strict=True)], -1)
 
 
 class Slopes:
@@ -119,7 +157,7 @@ def shown_part(path: np.ndarray) -> tuple[float, float]:
 
 
 def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-  """the path as a band on the screen: its outline [n, 2], and the middle of its near and of its far end, in px"""
+  """the path as a band on the screen: its outline [2 n, 2] and its middle [n, 2] in px, and m along it [n]"""
   far = path_meters(path[:, 0], path[:, 1])
   start, end = shown_part(path)
   if end < start + 0.1:
@@ -133,7 +171,7 @@ def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.nda
   (left, depth_left), (right, depth_right), (middle, _) = (project(points + k * side, eye, at) for k in (1, -1, 0))
   in_front = np.minimum(depth_left, depth_right) > 1.0
   n = len(s) if in_front.all() else int(np.argmin(in_front))  # from the car on, up to where the path leaves the picture
-  return (np.concatenate((left[:n], right[:n][::-1])), middle[0], middle[n - 1]) if n >= 3 else None
+  return (np.concatenate((left[:n], right[:n][::-1])), middle[:n], s[:n]) if n >= 3 else None
 
 
 class RealityView(Widget):
@@ -142,14 +180,14 @@ class RealityView(Widget):
     self._pictures: Pictures | None = None
     self._shown: Scene | None = None
     self._before: Scene | None = None  # the one that fades out
+    self._mixed: tuple[tuple[int, int], np.ndarray] | None = None  # the street in this step of this picture's fade
     self._glide: tuple[float, float, int, int] | None = None  # back to the usual view: swiped and lifted at its start, steps done, all steps
     self._last_step: tuple[float, float] = (0.0, 0.0)  # angle and height before the glide's newest step
     self._status = StatusFade(0.1)
-    self._path: np.ndarray | None = None
+    self._past: deque[Moment] = deque(maxlen=round(PAST_SECONDS * MODEL_FREQ))
     self._slopes = Slopes()
-    self._strength = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps, initialized=False)  # of the path
-    self._strength_target = 0.0
-    self._outlines: tuple[np.ndarray | None, dict] = (None, {})  # of this path, by where they are seen from
+    self._strength = FirstOrderFilter(0.0, 0.3, 1 / MODEL_FREQ, initialized=False)  # of the path
+    self._accels = FirstOrderFilter(np.zeros(len(SLOPES_AT)), ACCEL_SECONDS, 1 / MODEL_FREQ, initialized=False)
     self._turn = FirstOrderFilter(0.0, 0.7, 1 / gui_app.target_fps)  # radians that the view turns by itself
     self._turn_target = 0.0
     self._swiped = 0.0  # radians that the finger turned the view
@@ -169,11 +207,21 @@ class RealityView(Widget):
     newest = self._pictures.newest()
     return newest is not None and newest[-1] < STALE_SECONDS
 
-  def _wish(self) -> Wish:
+  def _now(self, frame: int = 0) -> Moment:
     CS = ui_state.sm['carState']
     openpilot_brakes = ui_state.status == UIStatus.ENGAGED and ui_state.sm['carOutput'].actuatorsOutput.accel < BRAKE_ACCEL
-    touched = self._moved and (self._press is not None or rl.get_time() - self._touch_time < TOUCHED_SECONDS)
-    return Wish(self.angle, self.height, CS.brakePressed or openpilot_brakes, CS.leftBlinker, CS.rightBlinker, touched or self._glide is not None)
+    lamps = CS.brakePressed or openpilot_brakes, CS.leftBlinker, CS.rightBlinker
+    return Moment(rl.get_time(), frame, lamps, CS.gearShifter == car.CarState.GearShifter.reverse)
+
+  def _late(self) -> Moment:
+    """the moment that a picture shows that is begun now"""
+    if not self._past:
+      return self._now()
+    then = rl.get_time() - BEHIND
+    return next((m for m in reversed(self._past) if m.time <= then), self._past[0])
+
+  def _wish(self) -> Wish:
+    return Wish(self.angle, self.height, *self._late().lamps)
 
   @property
   def angle(self) -> float:
@@ -222,22 +270,20 @@ class RealityView(Widget):
 
   def _update_state(self):
     sm = ui_state.sm
-    CS = sm['carState']
     if sm.updated['modelV2']:
-      calibration = sm['extrinsicsCalibration']
-      calibrated = calibration.calStatus == log.ExtrinsicsCalibration.Status.calibrated and len(calibration.rpyCalib) == 3
-      self._path = path_of(sm['modelV2'], calibration.rpyCalib[1] if calibrated else 0.0)
-      turn = turn_of(self._path, CS.vEgo) if self._path is not None else None
-      if turn is not None:
-        self._turn_target = turn
-      if self._path is not None and calibrated:
-        self._path = self._slopes.steady(self._path, rl.get_time())
-      start, end = shown_part(self._path) if self._path is not None else (0.0, 0.0)
-      self._strength_target = float(np.interp(end - start, (PATH_FAINT, PATH_FULL), (0.0, 1.0)))
-    if self._path is not None:
-      self._strength.update(self._strength_target)
+      path = path_of(sm['modelV2'])
+      turn = turn_of(path, sm['carState'].vEgo) if path is not None else None
+      if path is not None:
+        path = self._slopes.steady(path, rl.get_time())
+        start, end = shown_part(path)
+        self._strength.update(float(np.interp(end - start, (PATH_FAINT, PATH_FULL), (0.0, 1.0))))
+        self._accels.update(accels_of(sm['modelV2'], path))
+      self._past.append(self._now(sm['modelV2'].frameId)._replace(path=path, strength=self._strength.x, accels=self._accels.x, turn=turn))
+    late = self._late()
+    if late.turn is not None:
+      self._turn_target = late.turn
     # backing up: from the front, so that the street behind the car is in the picture
-    target = np.pi if CS.gearShifter == car.CarState.GearShifter.reverse else self._turn_target
+    target = np.pi if late.reverse else self._turn_target
     self._turn.x = float(wrap(self._turn.x + wrap(target - self._turn.x) * self._turn.alpha))
 
     if self._press is None and (self._swiped or self._lifted) and rl.get_time() - self._touch_time > RETURN_SECONDS:
@@ -271,37 +317,48 @@ class RealityView(Widget):
     newest = self._pictures.newest() if self._pictures is not None else None
     if newest is None:
       return
-    number, picture, seen_from, _ = newest
+    number, picture, seen_from, frame, _ = newest
     now = rl.get_time()
     if self._shown is None or self._shown.number != number:
       street = picture.copy()
       own_car = street.copy()
       own_car[..., :3] = street[..., :3].astype(np.uint16) * street[..., 3:] // 255
       street[..., 3] = 255
-      self._before, self._shown = self._shown, Scene(number, now, street, own_car, seen_from)
-    part = (now - self._shown.since) / FADE_SECONDS
-    if part >= 1:
+      moment = min(self._past, key=lambda m: abs(m.frame - frame)) if self._past else self._now()
+      outline = outline_of(moment.path, seen_from) if moment.path is not None else None
+      self._before, self._shown = self._shown, Scene(number, now, street, own_car, seen_from, outline, moment.strength, moment.accels)
+    step = int((now - self._shown.since) / FADE_SECONDS * FADE_STEPS + 0.5)
+    if step >= FADE_STEPS or (self._before is not None and self._before.street.shape != self._shown.street.shape):
       self._before = None
-    street, own_car = self._shown.street, self._shown.own_car
-    if self._before is not None:
-      street, own_car = mixed(self._before.street, street, part), mixed(self._before.own_car, own_car, part)
-    blit(street, rect)
-    self._draw_path(rect, seen_from)
-    blit(own_car, rect)
+    if self._before is None:
+      blit(self._shown.street, rect)
+      self._draw_path(rect, self._shown, 1.0)
+      blit(self._shown.own_car, rect)
+      return
+    part = step / FADE_STEPS
+    if self._mixed is None or self._mixed[0] != (number, step):
+      self._mixed = (number, step), mixed(self._before.street, self._shown.street, part)
+    blit(self._mixed[1], rect)
+    self._draw_path(rect, self._before, 1 - part)
+    self._draw_path(rect, self._shown, part)
+    blit((self._shown if part >= 0.5 else self._before).own_car, rect)
 
-  def _draw_path(self, rect: rl.Rectangle, seen_from: tuple[float, float]):
-    if self._path is None:
+  def _draw_path(self, rect: rl.Rectangle, scene: Scene, part: float):
+    """part: how much of this scene is seen, 0 to 1"""
+    if scene.outline is None or part <= 0:
       return
-    if self._outlines[0] is not self._path:
-      self._outlines = self._path, {}
-    known = self._outlines[1]
-    if seen_from not in known:
-      known[seen_from] = outline_of(self._path, seen_from)
-    if known[seen_from] is None:
-      return
-    outline, near, last = known[seen_from]
-    # the gradient's y goes from the bottom of the screen up (polygon.py)
-    near, last = ((m[0] / rect.width, 1 - m[1] / rect.height) for m in (near, last))
-    color = self._status.color(PATH_COLORS)
-    colors = [rl.Color(color.r, color.g, color.b, round(255 * PATH_ALPHA * self._strength.x * a)) for a in (1.0, 0.8, 0.0)]
-    draw_polygon(rect, (outline + (rect.x, rect.y)).astype(np.float32), gradient=Gradient(near, last, colors, [0.0, 0.3, 1.0]))
+    outline, middle, meters = scene.outline
+    # where the path's points lie on the straight line from its near to its far end
+    way = middle[-1] - middle[0]
+    stops = np.maximum.accumulate(((middle - middle[0]) @ way / max(way @ way, 1e-6)).clip(0, 1))
+    shown_accels = scene.accels is not None and ui_state.has_longitudinal_control
+    stops, meters = stops[::3], meters[::3]
+    engaged = accel_colors(np.interp(meters, SLOPES_AT, scene.accels) if shown_accels else np.zeros(len(stops)))
+    others = self._status.color({**PATH_COLORS, UIStatus.ENGAGED: rl.Color(0, 0, 0, 0)})
+    rgb = np.array((others.r, others.g, others.b)) + self._status.weight(UIStatus.ENGAGED) * engaged
+    alphas = 255 * PATH_ALPHA * scene.strength * part * np.interp(stops, PATH_STOPS, PATH_ALPHAS)
+    colors = [rl.Color(*c) for c in np.column_stack((rgb, alphas)).round().clip(0, 255).astype(int).tolist()]
+    # the gradient begins at the far end, and its y goes from the bottom of the screen up (polygon.py)
+    near, last = ((m[0] / rect.width, 1 - m[1] / rect.height) for m in (middle[0], middle[-1]))
+    gradient = Gradient(near, last, colors[::-1], (1 - stops)[::-1].tolist())
+    draw_polygon(rect, (outline + (rect.x, rect.y)).astype(np.float32), gradient=gradient)

@@ -86,6 +86,11 @@ class ModelFeatures:
       self.features = None
 
 
+BEHIND = 1.6   # s: the picture shows the car where it was so long ago. The street there has been seen from closer by since then: it is sharper, and the
+# world jumps less when a new look comes. The path, the map, the lamps and the turning of the view are of that time too, or they do not fit the street.
+# The place has to lie before the newest look, by 2.4 s at most
+
+
 class Wish(NamedTuple):
   """what the screen wants to see"""
   angle: float = 0.   # radians that the camera is swung around the car to the left
@@ -93,27 +98,42 @@ class Wish(NamedTuple):
   brake: float = 0.   # the lamps of our own car, 1: lit
   left: float = 0.
   right: float = 0.
-  touched: float = 0.   # 1: a finger turns the view
+
+
+def enlarged(picture):
+  """uint8 [rows, columns, 4] -> [HEIGHT, WIDTH, 4], smooth. Here it is done once for a picture. The screen draws with the processor and would do it 60 times a
+  second, which took 6 ms of each of its frames"""
+  for axis, size in ((0, HEIGHT), (1, WIDTH)):
+    n = picture.shape[axis]
+    if n == size:
+      continue
+    at = ((np.arange(size) + .5) * n / size - .5).clip(0, n - 1)
+    a = at.astype(np.int32)
+    part = np.round((at - a) * 256).astype(np.uint16).reshape((-1, 1, 1) if axis == 0 else (1, -1, 1))
+    picture = ((picture.take(a, axis) * (256 - part) + picture.take(np.minimum(a + 1, n - 1), axis) * part + 128) >> 8).astype(np.uint8)
+  return picture
 
 
 class Pictures:
   """two pictures in turn, and what the screen asks for"""
   def __init__(self):
-    m = shared('reality_view_pictures', 2 * HEAD + 2 * HEIGHT * WIDTH * 4)   # room for the largest
-    self.head, self.wish = m[:HEAD].view(np.float64), m[HEAD:2 * HEAD].view(np.float64)   # head: number, time, both angles and heights, rows, columns
-    self.pictures = m[2 * HEAD:].reshape(2, -1)
+    m = shared('reality_view_pictures', 3 * HEAD + 2 * HEIGHT * WIDTH * 4)   # room for the largest
+    # head: number, time, both angles and heights, rows, columns, the frames of modeld that they show
+    self.head, self.wish = m[:2 * HEAD].view(np.float64), m[2 * HEAD:3 * HEAD].view(np.float64)
+    self.pictures = m[3 * HEAD:].reshape(2, -1)
 
   # realityviewd
   def clear(self):
     self.head[:] = 0
 
-  def write(self, picture, wish):
-    """picture: uint8 [rows, columns, 4], at most HEIGHT x WIDTH: colour, and how much our own car covers. wish: what it was drawn for"""
+  def write(self, picture, wish, frame=0):
+    """picture: uint8 [rows, columns, 4], at most HEIGHT x WIDTH: colour, and how much our own car covers. wish: what it was drawn for. frame: of modeld,
+    when the car was where the picture shows it"""
     n = int(self.head[0]) + 1
     k = n % 2
     self.head[6:8] = picture.shape[:2]
     self.pictures[k, :picture.size] = picture.ravel()
-    self.head[2 + 2 * k:4 + 2 * k] = wish.angle, wish.height
+    self.head[2 + 2 * k:4 + 2 * k], self.head[8 + k] = (wish.angle, wish.height), frame
     self.head[1] = time.monotonic()
     self.head[0] = n
 
@@ -127,10 +147,10 @@ class Pictures:
     self.wish[0] = time.monotonic()
 
   def newest(self):
-    """(number of the picture, the picture, its angle and height, s since it was drawn), or None"""
+    """(number of the picture, the picture, its angle and height, the frame that it shows, s since it was drawn), or None"""
     n = int(self.head[0])
     if not n:
       return None
     k, rows, columns = n % 2, *(int(a) for a in self.head[6:8])
     picture = self.pictures[k, :rows * columns * 4].reshape(rows, columns, 4)
-    return n, picture, tuple(self.head[2 + 2 * k:4 + 2 * k].tolist()), time.monotonic() - float(self.head[1])
+    return n, picture, tuple(self.head[2 + 2 * k:4 + 2 * k].tolist()), int(self.head[8 + k]), time.monotonic() - float(self.head[1])

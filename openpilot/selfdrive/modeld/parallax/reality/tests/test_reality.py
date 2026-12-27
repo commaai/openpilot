@@ -52,6 +52,15 @@ class TestMemory(unittest.TestCase):
     self.assertIsNone(features.features)
     features.write(row, 3)
 
+  def test_enlarged(self):
+    picture = np.zeros((172, 384, 4), np.uint8)
+    picture[..., 0], picture[..., 1], picture[..., 3] = np.linspace(0, 200, 384), np.linspace(0, 200, 172)[:, None], 255
+    large = memory.enlarged(picture)
+    self.assertEqual((large.shape, large.dtype), ((HEIGHT, WIDTH, 4), np.uint8))
+    self.assertLess(np.abs(large[..., 0] - np.linspace(0, 200, WIDTH)).max(), 2)
+    self.assertLess(np.abs(large[..., 1] - np.linspace(0, 200, HEIGHT)[:, None]).max(), 2)
+    self.assertTrue((large[..., 3] == 255).all() and memory.enlarged(large) is large)
+
   def test_pictures(self):
     view, screen = memory.Pictures(), memory.Pictures()
     self.assertIsNone(screen.newest())
@@ -60,9 +69,9 @@ class TestMemory(unittest.TestCase):
     screen.ask(wish)
     self.assertEqual(view.wished(), wish)
     for k in (1, 2, 3):
-      view.write(np.full((HEIGHT, WIDTH, 4), k, np.uint8), wish._replace(angle=k))
-      number, picture, seen_from, age = screen.newest()
-      self.assertTrue(number == k and (picture == k).all() and seen_from == (k, 6.) and 0 <= age < 5)
+      view.write(np.full((HEIGHT, WIDTH, 4), k, np.uint8), wish._replace(angle=k), 10 * k)
+      number, picture, seen_from, frame, age = screen.newest()
+      self.assertTrue(number == k and (picture == k).all() and seen_from == (k, 6.) and frame == 10 * k and 0 <= age < 5)
     view.clear()
     self.assertIsNone(screen.newest())
 
@@ -279,12 +288,12 @@ class TestReport(unittest.TestCase):
 class TestOrder(unittest.TestCase):
   """moments and pictures share the time that we get on the graphics chip"""
   @staticmethod
-  def drive(turning, seconds=120., part=23., parts=7, picture=99., speed=124.):
-    """speed: ms of work in a second -> pictures a moment, s between pictures at most, the oldest moment in a picture"""
+  def drive(speed, picture=62., part=23., parts=7, seconds=60.):
+    """speed: ms of work in a second -> pictures a second, s between two of them at most, s from a look to a picture with it at most"""
     order, now, left, first, begun, seen = Order(), 0., 0, True, 0., 0.
-    drawn, moments, ages = [], 0, []
+    drawn, ages = [], []
     while now < seconds:
-      todo = order.next(now, True, True, turning or not drawn, turning, first)
+      todo = order.next(now, True, True, first)
       if todo == 'moment':
         order.moment_begins(now)
         left, begun = parts, now
@@ -293,27 +302,29 @@ class TestOrder(unittest.TestCase):
         now += part / speed
         order.part_done(part, not left)
         if not left:
-          first, seen, moments = False, begun, moments + 1
+          first, seen = False, begun
       elif todo == 'picture':
-        order.picture_begins(now, turning)
+        order.picture_begins(now)
+        ages.append(now - seen)
         now += picture / speed
         drawn.append(now)
-        ages.append(now - seen)
       else:
         now += .005
-    return len(drawn) / moments, np.diff(drawn).max(), max(ages)
+    return len(drawn) / seconds, np.diff(drawn).max(), max(ages)
 
-  def test_still(self):
-    pictures, gap, age = self.drive(False)
-    self.assertAlmostEqual(pictures, 1., delta=.05)
-    self.assertLess(gap, 2.2)
-    self.assertLess(age, 2.2)   # just the time of the moment and of its picture
+  def test_pictures_and_looks(self):
+    for speed, pictures in ((346., 3.6), (250., 1.9), (200., 1.1), (2000., 4.7)):
+      a_second, gap, age = self.drive(speed)
+      self.assertGreater(a_second, pictures)
+      self.assertLess(gap, 1.6 / a_second)   # evenly
+      self.assertLess(age, 2 * realityviewd.LOOK_SPAN + .5)   # the look goes on beside them, however slow the chip is
 
-  def test_view_turns(self):
-    pictures, gap, age = self.drive(True)   # it wants a new picture all the time, and the street must not get old
-    self.assertLess(pictures, 5.)
-    self.assertLess(gap, 1.5)
-    self.assertLess(age, 10.)
+  def test_no_screen(self):
+    order = Order()
+    self.assertEqual(order.next(10., True, False, True), 'moment')
+    order.moment_begins(10.)
+    order.part_done(20., True)
+    self.assertEqual([order.next(t, True, False, False) for t in (10.5, 12.1)], ['wait', 'moment'])
 
 
 class TestParts(unittest.TestCase):
@@ -332,6 +343,10 @@ class TestMotion(unittest.TestCase):
       np.testing.assert_allclose(motion.until(3), [2., 1., np.pi / 2], atol=1e-9)   # 1 m a frame, a quarter turn to the left after the second
       np.testing.assert_allclose(motion.until(4), [1., 0., 0.], atol=1e-9)
       np.testing.assert_allclose(motion.until(9), 0.)
+    # back to the second frame: a quarter turn to the right, then what was ahead is on the left
+    np.testing.assert_allclose(motion.back(4), 0., atol=1e-9)
+    np.testing.assert_allclose(motion.back(3), [-1., 0., 0.], atol=1e-9)
+    np.testing.assert_allclose(motion.back(1), [-2., 1., -np.pi / 2], atol=1e-9)
 
 
 class TestLens(unittest.TestCase):

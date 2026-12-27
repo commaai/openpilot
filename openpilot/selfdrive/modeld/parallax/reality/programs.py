@@ -1,4 +1,4 @@
-"""The view's net with its programs made, kept in a file. To make them takes five minutes on the small cores, so they come with the code. When those do not fit,
+"""The view's net with its programs made, kept in a file. To make them takes 7 minutes on a parked comma, so they come with the code. When those do not fit,
 because the net's code, its weights or tinygrad changed, the comma makes its own once, with the car off"""
 import functools
 import hashlib

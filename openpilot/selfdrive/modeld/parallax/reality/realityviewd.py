@@ -4,6 +4,7 @@ last place in the graphics chip's queue. When something fails or the memory gets
 import multiprocessing
 import os
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,25 +16,24 @@ from openpilot.common.hardware import PC
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from . import programs
-from .memory import Features, Pictures
-from .pose import swung, wrap
+from .memory import BEHIND, Features, Pictures, enlarged
+from .pose import swung
 
 CORES = (0, 1, 2, 3)
 LAST_IN_LINE = 15   # priority of our work on the graphics chip, 0 to 15: the screen and the driving nets have 8
-# s between two moments that go into the memory. While the view turns the new picture comes first
-LOOK_PERIOD, LOOK_PERIOD_TURNING, LOOK_PERIOD_UNSEEN = .2, 1., 2.
-PICTURE_PERIOD = .4   # s from picture to picture while nothing turns
-# for each picture. A picture right after a new moment shows the street as it was least long ago, and that is what makes it sharp: things far away are blurred.
-# Under a finger the pictures come first
-MOMENTS, MOMENTS_TURNING = 1., .34
+# s: the work of a look is spread over so long, and pictures are drawn in between | from look to look when no screen shows the view. On a comma four with the
+# car's load that gives 1.55 pictures a second: a look takes 181 ms of the chip, a picture 100. A longer span gives more pictures, but less sharp ones:
+# computed over the same streets they are off by 5.6 of 255 with 1.2 s and by 7.2 with 2.4 s
+LOOK_SPAN, LOOK_PERIOD_UNSEEN = 1.2, 2.
+PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
 # The first BUSY ms of each of modeld's frames are not for us. There its forecast runs on the processor, and work on this chip takes memory bandwidth from
-# it. Measured on a comma four with the car's load, BUSY: modeld's worst 1 %, new pictures a second. 24: 38.0 ms, .66. 18: 40.1 ms, .91. 12: 42.4 ms, 1.19.
-# Without us 35.4 ms. The time after modeld's answer alone is not enough (.57 a second): the side nets have the chip then.
+# it. With the big model in one launch on the Chestnut the forecast runs 7 ms earlier, and our work slows it much less. Measured on a comma four with the car's
+# load, BUSY: modeld's worst 1 %, new pictures a second. 20: 29.1 ms, .73. 16: 29.4 ms, .93. 12: 30.2 ms, 1.11. 8: 30.9 ms, 1.26. 4: 30.1 ms, 1.36. With one
+# launch for each part of the big model it was 37.6 ms, .87 at 20 and 42.4 ms, 1.19 at 12: without the one launch BUSY goes back to 20
 # ms: a frame | from the end of a picture to modeld's start on it | BUSY; times: that a program takes longer beside the others' work
-FRAME, PICTURE_TO_START, BUSY, SLOWER = 50., 24.3, 20., 2.
+FRAME, PICTURE_TO_START, BUSY, SLOWER = 50., 24.3, 4., 2.
 LATE = 3.   # ms after BUSY in which every program may begin, also one that is too long for what is left
 MODELD_STANDS = .2   # s without an answer of modeld: nobody to wait for
-NEW_ANGLE, NEW_HEIGHT = np.radians(.5), .01   # what makes a new picture without a new moment
 FEATURES_LATE = 5.   # s without new features: modeld drives with another net and has the chip for itself
 MOST_KILLED = 3   # times that the system may kill the maker of the programs before we give up
 MEMORY_LEFT = 200.   # MB that must stay free for all others
@@ -45,6 +45,7 @@ class Motion:
   def __init__(self, sock=None):
     self.sock = messaging.sub_sock('cameraOdometry', conflate=False) if sock is None else sock
     self.steps = []
+    self.done = deque(maxlen=round(5 * BEHIND / (FRAME / 1e3)))   # those that the calls of until had
 
   def until(self, frame_id):
     """[m ahead, m to the left, radians to the left] since the last call, up to this frame"""
@@ -56,8 +57,18 @@ class Motion:
     for frame, ahead, left, turn in self.steps:
       if frame <= frame_id:
         x, y, a = x + np.cos(a) * ahead - np.sin(a) * left, y + np.sin(a) * ahead + np.cos(a) * left, a + turn
+    self.done.extend(s for s in self.steps if s[0] <= frame_id)
     self.steps = [s for s in self.steps if s[0] > frame_id]
     return np.array([x, y, a])
+
+  def back(self, frame_id):
+    """the way from where until has brought the car back to where it was at this frame"""
+    x, y, a = 0., 0., 0.
+    for frame, ahead, left, turn in self.done:
+      if frame > frame_id:
+        x, y, a = x + np.cos(a) * ahead - np.sin(a) * left, y + np.sin(a) * ahead + np.cos(a) * left, a + turn
+    s, k = np.sin(a), np.cos(a)
+    return np.array([-(k * x + s * y), s * x - k * y, -a])
 
 
 class Turns:
@@ -102,34 +113,30 @@ class Order:
     self.seen = 0.   # when the last whole moment was begun
     self.moment = 0.   # work of it
     self.done = 0.   # work of the moment in work
-    self.owed = 0.   # work that the moments must get before the next picture
-    self.at_work, self.new_moment = False, False   # on a moment | the last one is in no picture yet
+    self.owed = 0.   # work that the moment must get before the next picture
+    self.at_work = False   # on a moment
 
-  def next(self, now, fresh, wanted, new_view, turning, first):
-    """fresh: there is a frame that we did not look at. wanted: a screen shows the view. new_view: other than in the last picture.
-    turning: under a finger, or on its way back. first: the memory still has no whole moment"""
-    period = LOOK_PERIOD_UNSEEN if not wanted else LOOK_PERIOD_TURNING if turning else LOOK_PERIOD
-    due = wanted and not first and (new_view or now - self.begun >= PICTURE_PERIOD)
-    if due and self.new_moment:
-      return 'picture'
-    if not self.at_work and fresh and now - self.looked >= period:   # before the picture: a view that turns wants pictures all the time
+  def next(self, now, fresh, wanted, first):
+    """fresh: there is a frame that we did not look at. wanted: a screen shows the view. first: the memory still has no whole moment"""
+    if not self.at_work and fresh and now - self.looked >= (LOOK_SPAN if wanted else LOOK_PERIOD_UNSEEN):
       return 'moment'
-    if due and (not self.at_work or self.owed <= 0):
+    if wanted and not first and now - self.begun >= PICTURE_PERIOD and not (self.at_work and self.owed > 0):
       return 'picture'
     return 'part' if self.at_work else 'wait'
 
   def moment_begins(self, now):
-    self.looked, self.at_work, self.done = now, True, 0.
+    self.looked, self.at_work, self.done, self.owed = now, True, 0., 0.
 
   def part_done(self, work, last):
     self.done += work
-    self.owed = max(self.owed - work, -work)   # a part that was too long counts for the next picture
-    if last:   # the picture of it comes at once
-      self.moment, self.at_work, self.owed, self.new_moment, self.seen = self.done, False, 0., True, self.looked
+    self.owed -= work   # a part that was longer counts for the next pictures
+    if last:
+      self.moment, self.at_work, self.seen = self.done, False, self.looked
 
-  def picture_begins(self, now, turning):
-    self.begun, self.new_moment = now, False
-    self.owed = self.owed + self.moment * (MOMENTS_TURNING if turning else MOMENTS)
+  def picture_begins(self, now):
+    # as much of the moment as the time since the last picture is of LOOK_SPAN. So it is ready in time however fast the chip is, and the pictures come evenly
+    self.owed += self.moment * min(1., (now - self.begun) / LOOK_SPAN)
+    self.begun = now
 
 
 class Report:
@@ -210,10 +217,6 @@ def calibrate(view, message):
       view.calibrate(np.array(c.rpyCalib))
 
 
-def differs(wish, drawn):
-  return abs(wrap(wish.angle - drawn.angle)) > NEW_ANGLE or abs(wish.height / drawn.height - 1) > NEW_HEIGHT or wish[2:5] != drawn[2:5]
-
-
 def run():
   pictures = Pictures()
   pictures.clear()
@@ -228,22 +231,20 @@ def run():
   view.warm_up(1)   # what memory it takes it takes now
   check_memory()
   cloudlog.event("reality view ready")
-  frame, drawn = features.frame(), None   # a frame from before we started is old
+  frame = features.frame()   # a frame from before we started is old
   newest, came = frame, 0.   # modeld's newest frame, s when it came
   order, parts, report = Order(), None, Report()   # parts: of the moment in work
   while True:
     now = time.monotonic()
     wish = pictures.wished()
-    other = wish is not None and drawn is not None and differs(wish, drawn)
     if features.frame() != newest:
       newest, came = features.frame(), now
     elif came and now - came > FEATURES_LATE:
       cloudlog.event("reality view ends: no more features")
       return
     report.send(now, turns.all_work)
-    turning = wish is not None and bool(wish.touched)   # not in a curve, where the view turns by itself
     work = turns.all_work
-    todo = order.next(now, features.frame() != frame, wish is not None, drawn is None or other, turning, view.block_now is None)
+    todo = order.next(now, features.frame() != frame, wish is not None, view.block_now is None)
     if todo == 'moment':
       frame, seen = features.newest()
       if seen is not None:
@@ -257,10 +258,10 @@ def run():
       order.part_done(turns.all_work - work, last)
       report.moments += last
     elif todo == 'picture':
-      order.picture_begins(now, turning)
+      order.picture_begins(now)
       view.move(motion.until(features.frame()))   # the street as it is around the car now
-      pictures.write(view.draw(*swung(wish.angle, wish.height), wish[2:5]), wish)
-      drawn = wish
+      then = features.frame() - round(BEHIND / (FRAME / 1e3))
+      pictures.write(enlarged(view.draw(*swung(wish.angle, wish.height), wish[2:5], motion.back(then))), wish, then)
       report.picture(time.monotonic(), order.seen)
     else:
       time.sleep(.005)

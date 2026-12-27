@@ -1,5 +1,7 @@
 import itertools
 import zlib
+from collections import deque
+
 import numpy as np
 import raylib_nb as rl
 
@@ -7,6 +9,7 @@ from msgq.visionipc import VisionIpcClient
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.constants import CV
 from openpilot.selfdrive.modeld.parallax.navinput import CAR_AT, PX
+from openpilot.selfdrive.modeld.parallax.reality.memory import BEHIND
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.renderer import EGO, ROUTE_INTENSITY, SIZE
 from openpilot.selfdrive.ui.onroad.cameraview import CONNECTION_RETRY_INTERVAL
@@ -91,6 +94,7 @@ class NavigationPanel(Widget):
     self._model_time = 0.0
     self._view_texture = None
     self._over_view = False
+    self._map_waits: deque[tuple[float, bytes, bool]] = deque()  # when it is shown, the picture, does the model use the route
     self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE, scroll=True)
     self._accent = rl.Color(155, 230, 185, 255)
     self._muted = rl.Color(162, 175, 185, 255)
@@ -100,15 +104,20 @@ class NavigationPanel(Widget):
     self._over_view = over_view
 
   def _update_model_map(self):
-    if not ui_state.sm.updated['navModelInput']:
-      return
-    message = ui_state.sm['navModelInput']
-    if len(message.picture):
+    if ui_state.sm.updated['navModelInput']:
+      message = ui_state.sm['navModelInput']
+      if len(message.picture):
+        used = ui_state.sm.valid['navModelInput'] and not message.roadsOnly
+        # beside the Reality View the map shows the same moment as the view
+        self._map_waits.append((rl.get_time() + (BEHIND if self._over_view else 0.0), bytes(message.picture), used))
+    compressed = None
+    while self._map_waits and self._map_waits[0][0] <= rl.get_time():
+      _, compressed, used = self._map_waits.popleft()
+    if compressed is not None:
       if self._model_texture is None:
         self._model_texture = rl.load_texture_from_image(rl.Image(None, PX, PX, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8))
         rl.set_texture_filter(self._model_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-      picture = np.frombuffer(zlib.decompress(message.picture), dtype=np.uint8).reshape(3, PX, PX)
-      used = ui_state.sm.valid['navModelInput'] and not message.roadsOnly
+      picture = np.frombuffer(zlib.decompress(compressed), dtype=np.uint8).reshape(3, PX, PX)
       rl.update_texture(self._model_texture, model_map_colors(picture, used))
       if self._over_view:
         if self._view_texture is None:

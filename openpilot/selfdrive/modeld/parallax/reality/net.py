@@ -575,9 +575,13 @@ class View:
     x = x.cat(cover.reshape(1, 1, self.rows, self.cols).interpolate((4 * self.rows, 4 * self.cols)), dim=1)
     return (x * 255 + .5).clip(0, 255).cast('uint8')[0].permute(1, 2, 0).flatten().contiguous().realize()
 
+  def ways(self):
+    """where the car stands in each part of the memory"""
+    return self.off, self.off_drawn, self.since, *self.where
+
   def move(self, motion):
     """the car drove on, by this motion since the last call: m ahead, m left, radians left. What the memory holds stays on the road"""
-    for way in (self.off, self.off_drawn, self.since, *self.where):
+    for way in self.ways():
       s, k = np.sin(way[2]), np.cos(way[2])
       way[:3] += k * motion[0] - s * motion[1], s * motion[0] + k * motion[1], motion[2]
     self.turned += motion[2]
@@ -611,6 +615,7 @@ class View:
     el = np.radians((np.arange(RING_H) + .5) * 2.5 - 12)[:, None]
     x, y, z = (np.broadcast_to(400 * a, (RING_H, RING_W)).ravel() for a in (np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)))
     off, far = put(self.stands(self.off), np.stack((x, y, z)).astype(np.float32))
+    to_read = put(*self.to_read())   # now: the car drives on while the parts of this look wait for their turn
     q = self.run('eyes_8', *put(c, g))
     for stage in ('eyes_16', 'eyes_32', 'eyes_64'):
       q = self.run(stage, q)
@@ -621,13 +626,13 @@ class View:
       self.nod = self.run('nods', seen)
     if self.looks:
       # the newest look moves on only when the car has come 5 m or half a radian since the one before it, so that the kept ones lie apart
-      a, b = self.where[:2]
-      if np.hypot(*(a - b)[:2]) > 5 or abs(a[2] - b[2]) > .5 or not b[3]:
+      a, b = self.where[0], self.where[min(1, self.looks - 1)]
+      if self.looks > 1 and (np.hypot(*(a - b)[:2]) > 5 or abs(a[2] - b[2]) > .5 or not b[3]):
         self.seen, self.where = self.seen[-1:] + self.seen[:-1], np.roll(self.where, 1, 0)
       self.run('keep_look', q, seen, self.nod, *self.seen[0])
       self.where[0] = *self.since, 1
     yield
-    new = self.run('lift', q, off, self.eye_lens, self.nod, *put(*self.to_read()))
+    new = self.run('lift', q, off, self.eye_lens, self.nod, *to_read)
     yield
     self.run('keep', self.map, *new)
     yield
@@ -637,7 +642,19 @@ class View:
     self.block_now = self.run('think', self.map)
     self.off_drawn[:] = self.off
 
-  def draw(self, eye, at, lamps=(0, 0, 0)):
+  def draw(self, eye, at, lamps=(0, 0, 0), back=(0., 0., 0.)):
+    """back: the car's way from now to where the picture shows it, as in move. A place that it left a while ago has been seen from close by since then, so
+    that picture is sharper than one of now, and needs fewer looks"""
+    kept, turned = [way.copy() for way in self.ways()], self.turned
+    self.move(back)
+    try:
+      return self.draw_here(eye, at, lamps)
+    finally:
+      for way, old in zip(self.ways(), kept, strict=True):
+        way[:] = old
+      self.turned = turned
+
+  def draw_here(self, eye, at, lamps):
     """lamps of our own car: brake, left, right blinker, 0 or 1 -> uint8 [4 rows, 4 cols, 4]: colour, and how much our own car covers"""
     d = self.rays @ axes(eye, at).T
     e = d / np.linalg.norm(d, axis=1, keepdims=True)
