@@ -131,17 +131,22 @@ LoggerState::LoggerState(const std::string &log_root) {
 }
 
 LoggerState::~LoggerState() {
-  if (rlog) {
-    log_sentinel(this, SentinelType::END_OF_ROUTE, exit_signal);
-    std::remove(lock_file.c_str());
-  }
+  closeSegment(SentinelType::END_OF_ROUTE, exit_signal);
+}
+
+void LoggerState::closeSegment(SentinelType type, int signal) {
+  if (!rlog) return;
+
+  log_sentinel(this, type, signal);
+  // Both writers flush their final Zstd frame on destruction. Keep the
+  // segment locked until readers can see both complete logs.
+  qlog.reset();
+  rlog.reset();
+  std::remove(lock_file.c_str());
 }
 
 bool LoggerState::next() {
-  if (rlog) {
-    log_sentinel(this, SentinelType::END_OF_SEGMENT);
-    std::remove(lock_file.c_str());
-  }
+  closeSegment(SentinelType::END_OF_SEGMENT);
 
   segment_path = route_path + "--" + std::to_string(++part);
   bool ret = util::create_directories(segment_path, 0775);
