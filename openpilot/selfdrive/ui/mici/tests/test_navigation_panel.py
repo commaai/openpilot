@@ -35,3 +35,10 @@ def test_navigation_panel():
   assert update(panel, 16., True, layers, roads_only=True) == (True, navigation.SCREEN_ROUTE)
   assert update(panel, 19., False) == (True, None)
   assert update(panel, 21., False) == (False, None)
+
+
+def test_distance():
+  for metric, meters, text in ((True, 994, '990 m'), (True, 1000, '1.0 km'), (True, 99940, '99.9 km'), (True, 99960, '100 km'), (True, 440300, '440 km'),
+                               (False, 100, '350 ft'), (False, 1609.344, '1.0 mi'), (False, 200000, '124 mi')):
+    with patch.object(navigation.ui_state, 'is_metric', metric):
+      assert navigation.format_distance(meters) == text

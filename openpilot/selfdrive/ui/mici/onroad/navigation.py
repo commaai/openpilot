@@ -75,10 +75,16 @@ def draw_soft_strip(rect: rl.Rectangle):
 
 
 def format_distance(meters: float) -> str:
-  """m / ft under 1000 m / 300 m, km / mi beyond."""
+  """m / ft under 1000 m / 300 m, km / mi beyond. From 100 km / mi on without a decimal, which has no room beside the arrow."""
   if ui_state.is_metric:
-    return f'{round(meters / 10) * 10} m' if meters < 1000 else f'{meters / 1000:.1f} km'
-  return f'{round(meters * CV.METER_TO_FOOT / 50) * 50} ft' if meters < 300 else f'{meters * CV.METER_TO_MILE:.1f} mi'
+    if meters < 1000:
+      return f'{round(meters / 10) * 10} m'
+    far, unit = meters / 1000, 'km'
+  else:
+    if meters < 300:
+      return f'{round(meters * CV.METER_TO_FOOT / 50) * 50} ft'
+    far, unit = meters * CV.METER_TO_MILE, 'mi'
+  return f'{far:.1f} {unit}' if far < 99.95 else f'{far:.0f} {unit}'
 
 
 class NavigationPanel(Widget):
