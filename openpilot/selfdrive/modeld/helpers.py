@@ -1,3 +1,4 @@
+import stat
 import sys
 import time
 from pathlib import Path
@@ -42,7 +43,12 @@ def wait_for_chestnut(timeout: float = 10.) -> None:
     time.sleep(0.1)
 
 def chestnut_compiled() -> bool:
-  path = model_path('driving', chestnut=True)
-  # the big model is only built for releases, in a dev checkout it's a git LFS pointer
-  return path.is_file() and path.stat().st_size > 1024 and all(
-    model_path(f'driving_warp_{size}', chestnut=True).is_file() for size in ('1344x760', '1928x1208'))
+  # A partial LFS checkout can leave any of the three artifacts as a small pointer file.
+  for name in ('driving', 'driving_warp_1344x760', 'driving_warp_1928x1208'):
+    try:
+      info = model_path(name, chestnut=True).stat()
+    except OSError:
+      return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= 1024:
+      return False
+  return True
