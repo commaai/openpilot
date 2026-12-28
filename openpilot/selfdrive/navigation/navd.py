@@ -12,12 +12,12 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import DrivenDistance, latest_gps_source
-from openpilot.selfdrive.navigation.route import OFF_ROUTE_DISTANCE, RouteTracker, local_meters
+from openpilot.selfdrive.navigation.route import RouteTracker, local_meters
 
 UPDATE_FREQ = 10.0  # Hz; matches GPS cadence and avoids 1 Hz maneuverDistance lag
 REROUTE_DISTANCE = 25.0  # meters from the destination, once reached, before the route ends
 MANEUVER_TRANSITION_THRESHOLD = 15.0  # meters past maneuver anchor, matching training hold_past_m
-REROUTE_TIME_MIN = 3.0  # seconds continuously off-route before triggering a reroute
+REROUTE_TIME_MIN = 1.0  # seconds continuously off-route before triggering a reroute; mapsd hides the old route meanwhile
 ROUTE_RESEND_PERIOD = 10.0  # seconds; a restarted mapsd gets the route within this
 RECOMPUTE_HOLD = 10.0  # seconds between route requests
 
@@ -45,6 +45,7 @@ class RouteEngine:
 
     self.last_position = None  # (longitude, latitude)
     self.last_bearing = None
+    self.last_speed = 0.0
     self.driven = DrivenDistance()
     self.driven_since_fix = 0.0  # meters
 
@@ -94,6 +95,7 @@ class RouteEngine:
     if source is not None:
       gps = self.sm[source]
       self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      self.last_speed = gps.speed
       self.driven_since_fix = self.driven.since_fix(self.sm.recv_time[source])
     route = self.route
     try:
@@ -254,9 +256,9 @@ class RouteEngine:
 
     self._ensure_tracker()
     assert self.tracker is not None
-    _, lateral = self.tracker.project_with_error(*self.last_position)
+    _, off_route = self.tracker.locate(*self.last_position, self.last_bearing or 0.0, self.last_speed)
     now = self.clock()
-    if lateral > OFF_ROUTE_DISTANCE:  # mapsd hides the route from here on
+    if off_route:
       if self.off_route_since is None:
         self.off_route_since = now
       return (now - self.off_route_since) >= REROUTE_TIME_MIN - 1e-6

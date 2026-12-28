@@ -276,7 +276,7 @@ class TestRouteEngine(unittest.TestCase):
     self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
     self.sm.logMonoTime = dict.fromkeys(self.sm.valid, time.monotonic_ns())
     self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic())
-    self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90, vEgo=0.0)
+    self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90, speed=0.0, vEgo=0.0)
     self.engine = route_engine(self.sm, self.pm, self.values, clock=lambda: self.now)
     self.engine.last_position, self.engine.last_bearing = (0, 0), 90
     distance = 111.195  # Mapbox's length of 0.001 degrees at the equator
@@ -430,7 +430,7 @@ class TestRouteEngine(unittest.TestCase):
     self.assertEqual(self.last_message('navInstruction').navInstruction.maneuverType, 'arrive')
 
     # 4. Genuinely missed 90 deg turn: driving straight north at 10 m/s past the 200 m corner MUST trigger reroute
-    # (1.5 s to exceed OFF_ROUTE_DISTANCE=15 m, then REROUTE_TIME_MIN=3.0 s continuously off-route -> fires at step_k=46).
+    # (1.5 s to exceed OFF_ROUTE_DISTANCE=15 m, then REROUTE_TIME_MIN=1.0 s continuously off-route -> fires at step_k=26).
     self.engine.set_route(steps)
     self.engine.off_route_since = None
     self.engine.last_position = (0, 200 * m)
@@ -443,8 +443,15 @@ class TestRouteEngine(unittest.TestCase):
         reroute_at_m = step_k
         break
     self.assertIsNotNone(reroute_at_m)
-    self.assertGreaterEqual(reroute_at_m, 45)
-    self.assertLessEqual(reroute_at_m, 47)
+    self.assertGreaterEqual(reroute_at_m, 25)
+    self.assertLessEqual(reroute_at_m, 27)
+
+  def test_reroutes_when_driving_the_wrong_way(self):
+    self.load_route()
+    self.engine.last_position, self.engine.last_bearing, self.engine.last_speed = (0.0005, 0), 270, 8.0  # on the route's road
+    self.assertFalse(self.engine.should_recompute())
+    self.now += REROUTE_TIME_MIN
+    self.assertTrue(self.engine.should_recompute())
 
   def test_instruction_at_the_car(self):
     self.load_route()
@@ -463,8 +470,8 @@ class TestRouteEngine(unittest.TestCase):
     self.assertFalse(self.last_message('navInstruction').valid)
 
   def test_gps_source(self):
-    fixes = {'gpsLocation': SimpleNamespace(hasFix=True, latitude=1, longitude=1, bearingDeg=180),
-             'gpsLocationExternal': SimpleNamespace(hasFix=True, latitude=2, longitude=2, bearingDeg=0), 'carState': SimpleNamespace(vEgo=0.0)}
+    fixes = {'gpsLocation': SimpleNamespace(hasFix=True, latitude=1, longitude=1, bearingDeg=180, speed=0.0),
+             'gpsLocationExternal': SimpleNamespace(hasFix=True, latitude=2, longitude=2, bearingDeg=0, speed=0.0), 'carState': SimpleNamespace(vEgo=0.0)}
     self.sm.__getitem__.side_effect = fixes.get
     self.sm.logMonoTime = {'gpsLocation': 2, 'gpsLocationExternal': 1}  # replayed logs are judged by receipt time
     with patch('requests.get', return_value=self.response):
@@ -473,7 +480,7 @@ class TestRouteEngine(unittest.TestCase):
       self.sm.valid['gpsLocation'] = False
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))  # unless it is invalid
-      fixes['gpsLocationExternal'] = SimpleNamespace(hasFix=True, latitude=3, longitude=3, bearingDeg=0)
+      fixes['gpsLocationExternal'] = SimpleNamespace(hasFix=True, latitude=3, longitude=3, bearingDeg=0, speed=0.0)
       self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic() - 3)  # or stale
       self.engine.update()
       self.assertEqual(self.engine.last_position, (2, 2))
@@ -604,7 +611,7 @@ class TestRouteTracking(unittest.TestCase):
 
     def left(points, bearing, speed=8.0):
       tracker = RouteTracker(route)
-      return [tracker.locate(SimpleNamespace(longitude=x * m, latitude=y * m, bearingDeg=b, speed=speed))[1]
+      return [tracker.locate(x * m, y * m, b, speed)[1]
               for (x, y), b in zip(points, np.broadcast_to(bearing, len(points)), strict=True)]
 
     self.assertFalse(any(left([(8, y) for y in range(0, 190, 10)], 0)))  # another lane
@@ -617,6 +624,16 @@ class TestRouteTracking(unittest.TestCase):
     self.assertTrue(all(missed[13:]))
     self.assertTrue(left([(0, 100)], 180)[0])  # on the road, the wrong way
     self.assertFalse(left([(0, 100)], 180, speed=1.0)[0])  # a slow course is noise
+
+  def test_uturn_on_the_same_road(self):
+    m = METER
+    tracker = RouteTracker(np.array([[0, 0], [0, 100 * m], [0, 0]]))
+    angle = np.radians(np.arange(0, 181, 10))
+    points = [(4, y) for y in range(0, 90, 5)] + [(4 * np.cos(a), 90 + 4 * np.sin(a)) for a in angle] + [(-4, y) for y in range(90, 0, -5)]
+    bearings = [0] * 18 + [-np.degrees(a) % 360 for a in angle] + [180] * 18
+    located = [tracker.locate(x * m, y * m, b, 5.0) for (x, y), b in zip(points, bearings, strict=True)]
+    self.assertFalse(any(off for _, off in located))
+    self.assertAlmostEqual(located[-1][0], 195, delta=0.5)
 
   def test_driven_since_fix(self):
     with patch('time.monotonic') as clock:
