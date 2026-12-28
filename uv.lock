@@ -130,7 +130,7 @@ wheels = [
 [[package]]
 name = "comma-deps-fastcapnp"
 version = "0.1.0"
-source = { git = "https://github.com/commaai/dependencies?subdirectory=fastcapnp&branch=fastcapnp#c9e14395a62753d9dd2e5d9bc042112f0f4a0264" }
+source = { git = "https://github.com/commaai/dependencies?subdirectory=fastcapnp&branch=fastcapnp#0164a101bc1a294fb6a39ed82399e6e9b220fe1a" }
 
 [[package]]
 name = "comma-deps-ffmpeg"
