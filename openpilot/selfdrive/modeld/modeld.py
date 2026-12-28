@@ -219,7 +219,7 @@ class ModelState:
       raise RuntimeError(f"chestnut failed with {err}")
     if after_enqueue is not None:
       after_enqueue()
-    model_output = self.copy_outputs().numpy()[0]
+    model_output = self.copy_outputs().numpy()[0].astype(np.float32, copy=False)
     if self.chestnut and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():

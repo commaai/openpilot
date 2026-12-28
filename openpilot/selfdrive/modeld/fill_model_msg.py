@@ -17,37 +17,37 @@ class PublishState:
 
 def fill_xyzt(builder, t, x, y, z, x_std=None, y_std=None, z_std=None):
   builder.t = t
-  builder.x = x.tolist()
-  builder.y = y.tolist()
-  builder.z = z.tolist()
+  builder.x = x
+  builder.y = y
+  builder.z = z
   if x_std is not None:
-    builder.xStd = x_std.tolist()
+    builder.xStd = x_std
   if y_std is not None:
-    builder.yStd = y_std.tolist()
+    builder.yStd = y_std
   if z_std is not None:
-    builder.zStd = z_std.tolist()
+    builder.zStd = z_std
 
 def fill_xyvat(builder, t, x, y, v, a, x_std=None, y_std=None, v_std=None, a_std=None):
   builder.t = t
-  builder.x = x.tolist()
-  builder.y = y.tolist()
-  builder.v = v.tolist()
-  builder.a = a.tolist()
+  builder.x = x
+  builder.y = y
+  builder.v = v
+  builder.a = a
   if x_std is not None:
-    builder.xStd = x_std.tolist()
+    builder.xStd = x_std
   if y_std is not None:
-    builder.yStd = y_std.tolist()
+    builder.yStd = y_std
   if v_std is not None:
-    builder.vStd = v_std.tolist()
+    builder.vStd = v_std
   if a_std is not None:
-    builder.aStd = a_std.tolist()
+    builder.aStd = a_std
 
 def fill_xyz_poly(builder, degree, x, y, z):
   xyz = np.stack([x, y, z], axis=1)
   coeffs = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, xyz, deg=degree)
-  builder.xCoefficients = coeffs[:, 0].tolist()
-  builder.yCoefficients = coeffs[:, 1].tolist()
-  builder.zCoefficients = coeffs[:, 2].tolist()
+  builder.xCoefficients = coeffs[:, 0]
+  builder.yCoefficients = coeffs[:, 1]
+  builder.zCoefficients = coeffs[:, 2]
 
 def fill_lane_line_meta(builder, lane_lines, lane_line_probs):
   builder.leftY = lane_lines[1].y[0]
@@ -104,15 +104,15 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
   for i in range(4):
     lane_line = modelV2.laneLines[i]
     fill_xyzt(lane_line, LINE_T_IDXS, np.array(ModelConstants.X_IDXS), net_output_data['lane_lines'][0,i,:,0], net_output_data['lane_lines'][0,i,:,1])
-  modelV2.laneLineStds = net_output_data['lane_lines_stds'][0,:,0,0].tolist()
-  modelV2.laneLineProbs = net_output_data['lane_lines_prob'][0,1::2].tolist()
+  modelV2.laneLineStds = net_output_data['lane_lines_stds'][0,:,0,0]
+  modelV2.laneLineProbs = net_output_data['lane_lines_prob'][0,1::2]
 
   # road edges
   modelV2.init('roadEdges', 2)
   for i in range(2):
     road_edge = modelV2.roadEdges[i]
     fill_xyzt(road_edge, LINE_T_IDXS, np.array(ModelConstants.X_IDXS), net_output_data['road_edges'][0,i,:,0], net_output_data['road_edges'][0,i,:,1])
-  modelV2.roadEdgeStds = net_output_data['road_edges_stds'][0,:,0,0].tolist()
+  modelV2.roadEdgeStds = net_output_data['road_edges_stds'][0,:,0,0]
 
   # leads
   modelV2.init('leadsV3', 3)
@@ -124,20 +124,20 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
 
   # meta
   meta = modelV2.meta
-  meta.desireState = net_output_data['desire_state'][0].reshape(-1).tolist()
-  meta.desirePrediction = net_output_data['desire_pred'][0].reshape(-1).tolist()
+  meta.desireState = net_output_data['desire_state'][0].reshape(-1)
+  meta.desirePrediction = net_output_data['desire_pred'][0].reshape(-1)
   meta.engagedProb = net_output_data['meta'][0,Meta.ENGAGED].item()
   meta.init('disengagePredictions')
   disengage_predictions = meta.disengagePredictions
   disengage_predictions.t = ModelConstants.META_T_IDXS
-  disengage_predictions.brakeDisengageProbs = net_output_data['meta'][0,Meta.BRAKE_DISENGAGE].tolist()
-  disengage_predictions.gasDisengageProbs = net_output_data['meta'][0,Meta.GAS_DISENGAGE].tolist()
-  disengage_predictions.steerOverrideProbs = net_output_data['meta'][0,Meta.STEER_OVERRIDE].tolist()
-  disengage_predictions.brake3MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_3].tolist()
-  disengage_predictions.brake4MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_4].tolist()
-  disengage_predictions.brake5MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_5].tolist()
-  disengage_predictions.gasPressProbs = net_output_data['meta'][0,Meta.GAS_PRESS].tolist()
-  disengage_predictions.brakePressProbs = net_output_data['meta'][0,Meta.BRAKE_PRESS].tolist()
+  disengage_predictions.brakeDisengageProbs = net_output_data['meta'][0,Meta.BRAKE_DISENGAGE]
+  disengage_predictions.gasDisengageProbs = net_output_data['meta'][0,Meta.GAS_DISENGAGE]
+  disengage_predictions.steerOverrideProbs = net_output_data['meta'][0,Meta.STEER_OVERRIDE]
+  disengage_predictions.brake3MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_3]
+  disengage_predictions.brake4MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_4]
+  disengage_predictions.brake5MetersPerSecondSquaredProbs = net_output_data['meta'][0,Meta.HARD_BRAKE_5]
+  disengage_predictions.gasPressProbs = net_output_data['meta'][0,Meta.GAS_PRESS]
+  disengage_predictions.brakePressProbs = net_output_data['meta'][0,Meta.BRAKE_PRESS]
 
   publish_state.prev_brake_5ms2_probs[:-1] = publish_state.prev_brake_5ms2_probs[1:]
   publish_state.prev_brake_5ms2_probs[-1] = net_output_data['meta'][0,Meta.HARD_BRAKE_5][0]
@@ -182,11 +182,11 @@ def fill_pose_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, n
   cameraOdometry.frameId = vipc_frame_id
   cameraOdometry.timestampEof = timestamp_eof
 
-  cameraOdometry.trans = net_output_data['pose'][0,:3].tolist()
-  cameraOdometry.rot = net_output_data['pose'][0,3:].tolist()
-  cameraOdometry.wideFromDeviceEuler = net_output_data['wide_from_device_euler'][0,:].tolist()
-  cameraOdometry.roadTransformTrans = net_output_data['road_transform'][0,:3].tolist()
-  cameraOdometry.transStd = net_output_data['pose_stds'][0,:3].tolist()
-  cameraOdometry.rotStd = net_output_data['pose_stds'][0,3:].tolist()
-  cameraOdometry.wideFromDeviceEulerStd = net_output_data['wide_from_device_euler_stds'][0,:].tolist()
-  cameraOdometry.roadTransformTransStd = net_output_data['road_transform_stds'][0,:3].tolist()
+  cameraOdometry.trans = net_output_data['pose'][0,:3]
+  cameraOdometry.rot = net_output_data['pose'][0,3:]
+  cameraOdometry.wideFromDeviceEuler = net_output_data['wide_from_device_euler'][0,:]
+  cameraOdometry.roadTransformTrans = net_output_data['road_transform'][0,:3]
+  cameraOdometry.transStd = net_output_data['pose_stds'][0,:3]
+  cameraOdometry.rotStd = net_output_data['pose_stds'][0,3:]
+  cameraOdometry.wideFromDeviceEulerStd = net_output_data['wide_from_device_euler_stds'][0,:]
+  cameraOdometry.roadTransformTransStd = net_output_data['road_transform_stds'][0,:3]
