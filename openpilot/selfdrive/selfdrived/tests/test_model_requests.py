@@ -5,9 +5,11 @@ from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events
 from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, MAX_TIME, OFF_TIME, ON_TIME, RECENT_BLINKER_TIME,
                                                            RECENT_REVERSE_TIME, REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
+from openpilot.selfdrive.selfdrived.state import StateMachine
 
 EventName = log.OnroadEvent.EventName
 GearShifter = car.CarState.GearShifter
+State = log.SelfdriveState.OpenpilotState
 HORIZONS = [0., 2., 4., 6., 8., 10.]
 LEFT = EventName.modelRequestLeftBlinker
 RIGHT = EventName.modelRequestRightBlinker
@@ -48,10 +50,17 @@ def first_cycle(events_per_cycle, event):
   return next((i for i, events in enumerate(events_per_cycle) if event in events), None)
 
 
-def test_alerts_defined():
-  # blinker requests show while openpilot is engaged; the reverse request also while it is not, as the car is never engaged in reverse
+def test_same_alert_engaged_or_not():
   for request in REQUESTS:
-    assert (ET.WARNING if request.blinker else ET.PERMANENT) in EVENTS[request.event]
+    shown = []
+    for state in (State.disabled, State.enabled):
+      state_machine = StateMachine()
+      state_machine.state = state
+      events = Events()
+      events.add(request.event)
+      state_machine.update(events)
+      shown.append(events.create_alerts(state_machine.current_alert_types))
+    assert shown[0] == shown[1] == [EVENTS[request.event][ET.PERMANENT]]
 
 
 def test_score():

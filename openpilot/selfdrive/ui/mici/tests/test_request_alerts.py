@@ -53,7 +53,7 @@ def look_checks():
       return (label._font_size, label.get_content_height(int(renderer._icon_helper(alert).text_rect.width)), place), box, brightness, middle, color
 
     for side in ("Left", "Right"):
-      seen, request = look(f"parallaxBlinker{side}"), look(f"modelRequest{side}Blinker")
+      seen, request = look(f"parallaxBlinker{side}"), look(f"modelRequest{side}Blinker", ET.PERMANENT)
       assert seen[:2] == request[:2], (seen, request)
     reverse = look("modelRequestReverse", ET.PERMANENT)
     drive = look("modelRequestDrive", ET.PERMANENT)
