@@ -305,7 +305,9 @@ class Dhcp:
   def receive(self):
     p, sender = self.sock.recvfrom(2048)
     p = p[(p[0] & 0xf) * 4 + 8:]
-    if p[4:8] != self.xid:
+    # drop anything too short to be a BOOTP reply: the fixed fields run through the magic cookie at 236, options start at 240.
+    # otherwise a truncated packet echoing our xid reaches inet_ntoa(p[16:20]) with fewer than 4 bytes and raises.
+    if len(p) < 240 or p[4:8] != self.xid:
       return
     i, opts = 240, {}
     while i + 1 < len(p) and p[i] != 255:
