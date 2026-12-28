@@ -32,6 +32,21 @@ for msg in lr:
     print(msg.carState.steeringAngleDeg)
 ```
 
+### Reading older logs
+
+Older logs store `enabled`, `active`, and `state` in `controlsState.deprecated`.
+If the log has no `selfdriveState` messages, [`migrate_all`](/openpilot/selfdrive/test/process_replay/migration.py)
+creates them from `controlsState`. It loads the whole input into memory, so start with one segment.
+
+```python
+from openpilot.selfdrive.test.process_replay.migration import migrate_all
+from openpilot.tools.lib.logreader import LogReader
+
+for msg in migrate_all(LogReader("qlog.bz2")):
+  if msg.which() == "selfdriveState":
+    print(msg.logMonoTime, msg.selfdriveState.enabled)
+```
+
 ### Segment Ranges
 
 We also support a new format called a "segment range":
