@@ -57,9 +57,7 @@ class CameraView(Widget):
       self.frame = None
       for client in self._clients.values():
         client.recv(timeout_ms=0)
-      self._target_client = None
-      self._target_stream_type = None
-      self._switching = False
+      self._reset_switch()
 
   def _set_placeholder_color(self, color: rl.Color):
     """Set a placeholder color to be drawn when no frame is available."""
@@ -67,6 +65,9 @@ class CameraView(Widget):
 
   def switch_stream(self, stream_type: VisionStreamType) -> None:
     if self._stream_type == stream_type:
+      # The requested view can change again before the first target frame arrives.
+      if self._switching:
+        self._reset_switch()
       return
 
     if self._switching and self._target_stream_type == stream_type:
@@ -212,7 +213,9 @@ class CameraView(Widget):
     self._stream_type = self._target_stream_type
     self._new_frame = True
 
-    # Reset state
+    self._reset_switch()
+
+  def _reset_switch(self) -> None:
     self._target_client = None
     self._target_stream_type = None
     self._switching = False
