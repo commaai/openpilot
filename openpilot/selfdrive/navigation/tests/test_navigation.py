@@ -625,6 +625,30 @@ class TestRouteTracking(unittest.TestCase):
     self.assertTrue(left([(0, 100)], 180)[0])  # on the road, the wrong way
     self.assertFalse(left([(0, 100)], 180, speed=1.0)[0])  # a slow course is noise
 
+  def test_wide_turn(self):
+    m = METER
+    route = np.array([[0, 0], [0, 100 * m], [100 * m, 100 * m]])
+    angle = np.radians(np.arange(0, 91, 2))
+    radius = 30.0
+    points = [(0, y) for y in range(70)] + [(radius - radius * np.cos(a), 70 + radius * np.sin(a)) for a in angle] + [(x, 100) for x in range(31, 90)]
+    bearings = [0] * 70 + list(np.degrees(angle)) + [90] * 59
+    driven = np.r_[0, np.cumsum(np.hypot(*np.diff(np.array(points), axis=0).T))]
+
+    def progress(limit):
+      tracker = RouteTracker(route)
+      return np.array([tracker.locate(x * m, y * m, b, 5.0, d if limit else None)[0] for (x, y), b, d in zip(points, bearings, driven, strict=True)])
+
+    self.assertGreater(np.diff(progress(False)).max(), 15)  # the nearest spot jumps across the corner
+    limited = progress(True)
+    self.assertLess(np.diff(limited).max(), 2)
+    past = np.argmax(limited > 100 + MANEUVER_TRANSITION_THRESHOLD)
+    self.assertGreater(bearings[past], 70)  # the turn is nearly done when its instruction goes
+    self.assertAlmostEqual(limited[-1], progress(False)[-1])  # and progress has caught up
+    tracker = RouteTracker(route)
+    tracker.locate(0, 80 * m, 0, 5.0, 80.0)
+    for _ in range(3):  # mapsd runs faster than the GPS: the same fix again does not move it on
+      self.assertAlmostEqual(tracker.locate(30 * m, 100 * m, 90, 5.0, 82.0)[0], 83, delta=0.2)
+
   def test_uturn_on_the_same_road(self):
     m = METER
     tracker = RouteTracker(np.array([[0, 0], [0, 100 * m], [0, 0]]))

@@ -24,6 +24,9 @@ class DrivenDistance:
     now = time.monotonic()
     self.history.append((now, distance + max(v_ego, 0.0) * min(now - last, 0.5)))
 
-  def since_fix(self, recv_time: float) -> float:
+  def at_fix(self, recv_time: float) -> float:
     times, distances = zip(*self.history, strict=True)
-    return distances[-1] - float(np.interp(recv_time - GPS_DELAY, times, distances))
+    return float(np.interp(recv_time - GPS_DELAY, times, distances))
+
+  def since_fix(self, recv_time: float) -> float:
+    return self.history[-1][1] - self.at_fix(recv_time)

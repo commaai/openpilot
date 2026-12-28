@@ -74,7 +74,7 @@ class MapsD:
         if source is not None:
           gps = sm[source]
           # As in training, the map is centered on the route and headed along it, not at the GPS fix.
-          progress, off_route = self.tracker.locate(gps.longitude, gps.latitude, gps.bearingDeg, gps.speed)
+          progress, off_route = self.tracker.locate(gps.longitude, gps.latitude, gps.bearingDeg, gps.speed, self.driven.at_fix(sm.recv_time[source]))
           pose = self.tracker.pose(progress + self.driven.since_fix(sm.recv_time[source]))
           image, valid = self.renderer.render(*pose, self.route)
           if valid and not off_route:

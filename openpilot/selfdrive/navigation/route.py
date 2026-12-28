@@ -7,6 +7,7 @@ METERS_PER_DEGREE = 2 * np.pi * 6371008.8 / 360  # mean Earth radius, as Mapbox 
 # the ego is projected onto the route, the frame is centered there and headed along the route's tangent.
 PROJECTION_WINDOW = (-30.0, 100.0)  # meters around the previous progress to search; a loop cannot capture the ego
 HEADING_HALF_WINDOW = 50.0  # meters; the heading is the chord of the route this far behind and ahead
+MAX_ADVANCE = 1.5  # progress per meter driven; a corner cut straight across is sqrt(2)
 OFF_ROUTE_DISTANCE = 15.0  # meters from the route
 OFF_ROUTE_ANGLE = 90.0  # degrees between the car's course and the route
 OFF_ROUTE_HALF_WINDOW = 10.0  # meters; as HEADING_HALF_WINDOW, short enough to follow a turn
@@ -58,10 +59,12 @@ class RouteTracker:
     self.bearing = np.degrees(np.arctan2(*np.diff(self.path, axis=0).T)) % 360  # of each segment
     self.heading_half_window = float(heading_half_window)
     self.progress = -np.inf  # the first fix may land anywhere on the route
+    self.driven: float | None = None  # meters, at the fix of this progress
 
-  def project_with_error(self, longitude: float, latitude: float, bearing: float | None = None) -> tuple[float, float]:
+  def project_with_error(self, longitude: float, latitude: float, bearing: float | None = None, driven: float | None = None) -> tuple[float, float]:
     """Advance to the nearest spot on the route within the window ahead of the previous progress; return (progress, lateral_m).
-    With a bearing, a part of the route driven that way comes first: past a U-turn on one road, both legs are as near."""
+    With a bearing, a part of the route driven that way comes first: past a U-turn on one road, both legs are as near.
+    With the meters driven at the fix, progress keeps to them: inside a wide turn the road after it gets nearest halfway through."""
     near = np.flatnonzero((self.distance[1:] >= self.progress + PROJECTION_WINDOW[0]) & (self.distance[:-1] <= self.progress + PROJECTION_WINDOW[1]))
     if not len(near):  # only before the first fix, when the progress is still -inf
       near = np.arange(len(self.path) - 1)
@@ -74,12 +77,16 @@ class RouteTracker:
         i, t, d = nearest_segment(self.path[same], self.path[same + 1], point)
         if d < OFF_ROUTE_DISTANCE:
           segment, along, lateral = same[i], t, d
-    self.progress = float(max(self.progress, self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment])))
+    nearest = self.distance[segment] + along * (self.distance[segment + 1] - self.distance[segment])
+    if driven is not None and self.driven is not None and np.isfinite(self.progress):
+      nearest = min(nearest, self.progress + MAX_ADVANCE * (driven - self.driven))
+    self.driven = driven
+    self.progress = float(max(self.progress, nearest))
     return self.progress, float(lateral)
 
-  def project(self, longitude: float, latitude: float) -> float:
+  def project(self, longitude: float, latitude: float, driven: float | None = None) -> float:
     """Advance to the nearest spot on the route within the window ahead of the previous progress."""
-    return self.project_with_error(longitude, latitude)[0]
+    return self.project_with_error(longitude, latitude, driven=driven)[0]
 
   def pose(self, progress: float, half_window: float | None = None) -> tuple[float, float, float]:
     """(longitude, latitude, bearing) on the route at a progress, headed along the +-window chord."""
@@ -89,10 +96,10 @@ class RouteTracker:
     bearing = np.degrees(np.arctan2((lon1 - lon0) * np.cos(np.radians(lat0)), lat1 - lat0)) % 360
     return float(lon), float(lat), float(bearing)
 
-  def locate(self, longitude: float, latitude: float, bearing: float, speed: float) -> tuple[float, bool]:
+  def locate(self, longitude: float, latitude: float, bearing: float, speed: float, driven: float | None = None) -> tuple[float, bool]:
     """Advance to a GPS fix; return (progress, whether the car left the route: too far from it, or driving another way)."""
     moving = speed > OFF_ROUTE_MIN_SPEED
-    progress, lateral = self.project_with_error(longitude, latitude, bearing if moving else None)
+    progress, lateral = self.project_with_error(longitude, latitude, bearing if moving else None, driven)
     turned = angle_between(bearing, self.pose(progress, OFF_ROUTE_HALF_WINDOW)[2])
     return progress, lateral > OFF_ROUTE_DISTANCE or (moving and bool(turned > OFF_ROUTE_ANGLE))
 

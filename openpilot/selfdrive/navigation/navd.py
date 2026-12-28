@@ -47,6 +47,7 @@ class RouteEngine:
     self.last_bearing = None
     self.last_speed = 0.0
     self.driven = DrivenDistance()
+    self.driven_at_fix: float | None = None  # meters
     self.driven_since_fix = 0.0  # meters
 
     self.nav_destination = None
@@ -96,6 +97,7 @@ class RouteEngine:
       gps = self.sm[source]
       self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
       self.last_speed = gps.speed
+      self.driven_at_fix = self.driven.at_fix(self.sm.recv_time[source])
       self.driven_since_fix = self.driven.since_fix(self.sm.recv_time[source])
     route = self.route
     try:
@@ -186,7 +188,7 @@ class RouteEngine:
     self._ensure_tracker()
     assert self.tracker is not None and self.step_start_distances is not None and self.step_end_distances is not None
 
-    progress = self.tracker.project(*self.last_position) + self.driven_since_fix
+    progress = self.tracker.project(*self.last_position, driven=self.driven_at_fix) + self.driven_since_fix
 
     # Advance past maneuvers whose hold window has cleared before publishing the instruction.
     while self.step_idx + 1 < len(self.route) and (self.step_end_distances[self.step_idx] - progress) < -MANEUVER_TRANSITION_THRESHOLD:
@@ -256,7 +258,7 @@ class RouteEngine:
 
     self._ensure_tracker()
     assert self.tracker is not None
-    _, off_route = self.tracker.locate(*self.last_position, self.last_bearing or 0.0, self.last_speed)
+    _, off_route = self.tracker.locate(*self.last_position, self.last_bearing or 0.0, self.last_speed, self.driven_at_fix)
     now = self.clock()
     if off_route:
       if self.off_route_since is None:
