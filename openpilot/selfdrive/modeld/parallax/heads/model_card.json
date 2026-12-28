@@ -1,15 +1,15 @@
 {
-  "name": "V4.4.3",
-  "id": "cc6e7c999612",
+  "name": "V4.4.4",
+  "id": "abd67d55d1fc",
   "date": "2026-12-28",
-  "summary": "Two rounds of varied practice in the simulator. To go back: V4.4.1",
+  "summary": "Fresh from V4.3.1 with more and harder practice. To go back: V4.4.3",
   "sections": [
     {
       "title": "better",
       "items": [
-        "966 new practice drives",
-        "Even: slow and fast, left, right",
-        "Blinker may stay on 3 s longer"
+        "3,391 practice drives, 539 places",
+        "Harder moments, evenly mixed",
+        "More people at night, lots, gaps"
       ]
     },
     {
