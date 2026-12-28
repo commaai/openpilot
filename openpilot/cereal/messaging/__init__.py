@@ -11,7 +11,7 @@ from typing import Union
 
 from openpilot.cereal import log
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.utils import MovingAverage
+from openpilot.common.moving_average import MovingAverage
 
 __all__ = (
   "NO_TRAVERSAL_LIMIT",
