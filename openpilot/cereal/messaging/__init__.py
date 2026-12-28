@@ -60,8 +60,11 @@ def sub_sock(endpoint: str, poller: Poller | None = None,
 
 
 def log_from_bytes(dat: bytes, struct: capnp.lib.capnp._StructModule = log.Event) -> capnp.lib.capnp._DynamicStructReader:
-  with struct.from_bytes(dat, traversal_limit_in_words=NO_TRAVERSAL_LIMIT) as msg:
-    return msg
+  # no `with`: a fastcapnp reader keeps its buffer alive by itself
+  return struct.from_bytes(dat, traversal_limit_in_words=NO_TRAVERSAL_LIMIT)
+
+
+_event_from_bytes = log.Event.from_bytes
 
 
 def new_message(service: str | None, size: int | None = None, **kwargs) -> capnp.lib.capnp._DynamicStructBuilder:
@@ -151,8 +154,9 @@ class FrequencyTracker:
 
   def record_recv_time(self, cur_time: float) -> None:
     # TODO: Handle case where cur_time is less than prev_time
-    if self.prev_time > 1e-5:
-      dt = cur_time - self.prev_time
+    prev_time = self.prev_time
+    if prev_time > 1e-5:
+      dt = cur_time - prev_time
 
       self.avg_dt.add_value(dt)
       self.recent_avg_dt.add_value(dt)
@@ -161,10 +165,11 @@ class FrequencyTracker:
 
   @property
   def valid(self) -> bool:
-    if self.avg_dt.count == 0:
+    avg_dt = self.avg_dt
+    if avg_dt.count == 0:
       return False
 
-    avg_freq = 1.0 / self.avg_dt.get_average()
+    avg_freq = 1.0 / (avg_dt.sum / avg_dt.count)
     if self.min_freq <= avg_freq <= self.max_freq:
       return True
 
@@ -208,6 +213,11 @@ class SubMaster:
     assert frequency is None or poll is None, "Do not specify 'frequency' - frequency of the polled service will be used."
     self.update_freq = frequency or max([SERVICE_LIST[s].frequency for s in polled_services])
 
+    # for update_msgs(): what is constant per service
+    self._alive_limits = [(s, 10. / SERVICE_LIST[s].frequency) for s in self.static_freq_services]
+    self._freq_ok_unset = True
+    self._check_cache: dict = {}
+
     for s in services:
       p = self.poller if s not in self.non_polled_services else None
       self.sock[s] = sub_sock(s, poller=p, conflate=True)
@@ -229,44 +239,91 @@ class SubMaster:
   def update(self, timeout: int = 100) -> None:
     msgs = []
     for sock in self.poller.poll(timeout):
-      msgs.append(recv_one_or_none(sock))
+      dat = sock.receive(True)
+      if dat is not None:
+        msgs.append(_event_from_bytes(dat, traversal_limit_in_words=NO_TRAVERSAL_LIMIT))
 
     # non-blocking receive for non-polled sockets
+    socks = self.sock
     for s in self.non_polled_services:
-      msgs.append(recv_one_or_none(self.sock[s]))
+      dat = socks[s].receive(True)
+      if dat is not None:
+        msgs.append(_event_from_bytes(dat, traversal_limit_in_words=NO_TRAVERSAL_LIMIT))
     self.update_msgs(time.monotonic(), msgs)
 
   def update_msgs(self, cur_time: float, msgs: list[capnp.lib.capnp._DynamicStructReader]) -> None:
-    self.frame += 1
-    self.updated = dict.fromkeys(self.services, False)
+    self.frame = frame = self.frame + 1
+    self.updated = updated = dict.fromkeys(self.services, False)
+    seen, recv_time, simulation = self.seen, self.recv_time, self.simulation
+    static, freq_ok = self.static_freq_services, self.freq_ok
     for msg in msgs:
       if msg is None:
         continue
 
       s = msg.which()
-      self.seen[s] = True
-      self.updated[s] = True
+      seen[s] = True
+      updated[s] = True
 
-      self.freq_tracker[s].record_recv_time(cur_time)
-      self.recv_time[s] = cur_time
-      self.recv_frame[s] = self.frame
+      tracker = self.freq_tracker[s]
+      tracker.record_recv_time(cur_time)
+      recv_time[s] = cur_time
+      self.recv_frame[s] = frame
       self.data[s] = getattr(msg, s)
       self.logMonoTime[s] = msg.logMonoTime
       self.valid[s] = msg.valid
+      if s in static:
+        # a tracker only changes when its service is received
+        freq_ok[s] = tracker.valid or simulation
 
-    for s in self.static_freq_services:
-      # alive if delay is within 10x the expected frequency; checks relaxed in simulator
-      self.alive[s] = (cur_time - self.recv_time[s]) < (10. / SERVICE_LIST[s].frequency) or (self.seen[s] and self.simulation)
-      self.freq_ok[s] = self.freq_tracker[s].valid or self.simulation
+    # alive if delay is within 10x the expected frequency; checks relaxed in simulator
+    alive = self.alive
+    for s, limit in self._alive_limits:
+      alive[s] = (cur_time - recv_time[s]) < limit or (seen[s] and simulation)
+
+    if self._freq_ok_unset:
+      self._freq_ok_unset = False
+      for s in static:
+        freq_ok[s] = self.freq_tracker[s].valid or simulation
+
+  def _checked(self, kind: int, service_list: list[str] | None) -> list[str]:
+    # the services a check applies to. The ignore lists may be changed by the owner, so the cache is keyed on their content
+    ignore = self.ignore_valid if kind == 2 else self.ignore_alive
+    if kind == 1:
+      key: tuple = (kind, tuple(service_list or ()), tuple(ignore), tuple(self.ignore_average_freq))
+    else:
+      key = (kind, tuple(service_list or ()), tuple(ignore))
+    ret = self._check_cache.get(key)
+    if ret is None:
+      if len(self._check_cache) > 64:
+        self._check_cache.clear()
+      services = service_list or self.services
+      if kind == 1:
+        ret = [s for s in services if self._check_avg_freq(s)]
+      else:
+        ret = [s for s in services if s not in ignore]
+      self._check_cache[key] = ret
+    return ret
 
   def all_alive(self, service_list: list[str] | None = None) -> bool:
-    return all(self.alive[s] for s in (service_list or self.services) if s not in self.ignore_alive)
+    d = self.alive
+    for s in self._checked(0, service_list):
+      if not d[s]:
+        return False
+    return True
 
   def all_freq_ok(self, service_list: list[str] | None = None) -> bool:
-    return all(self.freq_ok[s] for s in (service_list or self.services) if self._check_avg_freq(s))
+    d = self.freq_ok
+    for s in self._checked(1, service_list):
+      if not d[s]:
+        return False
+    return True
 
   def all_valid(self, service_list: list[str] | None = None) -> bool:
-    return all(self.valid[s] for s in (service_list or self.services) if s not in self.ignore_valid)
+    d = self.valid
+    for s in self._checked(2, service_list):
+      if not d[s]:
+        return False
+    return True
 
   def all_checks(self, service_list: list[str] | None = None) -> bool:
     return self.all_alive(service_list) and self.all_freq_ok(service_list) and self.all_valid(service_list)
