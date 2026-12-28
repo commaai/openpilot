@@ -11,7 +11,9 @@ std::string FileReader::read(const std::string &file, std::atomic<bool> *abort) 
   if (is_remote) {
     std::string local_path = PyTools::download(file, cache_to_local_, abort);
     if (local_path.empty()) return {};
-    return util::read_file(local_path);
+    std::string data = util::read_file(local_path);
+    if (!cache_to_local_) unlink(local_path.c_str());
+    return data;
   }
   char header[4] = {};
   std::ifstream stream(file, std::ios::binary);

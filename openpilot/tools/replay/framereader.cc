@@ -1,5 +1,7 @@
 #include "tools/replay/framereader.h"
 
+#include <unistd.h>
+
 #include <map>
 #include <memory>
 #include <tuple>
@@ -73,14 +75,16 @@ FrameReader::~FrameReader() {
 }
 
 bool FrameReader::load(CameraType type, const std::string &url, bool no_hw_decoder, std::atomic<bool> *abort, bool local_cache) {
-  std::string local_file_path;
   if (url.find("https://") == 0 || url.find("http://") == 0) {
-    local_file_path = PyTools::download(url, local_cache, abort);
-    if (local_file_path.empty()) return false;
-  } else {
-    local_file_path = url;
+    const std::string path = PyTools::download(url, local_cache, abort);
+    if (path.empty()) return false;
+    const bool loaded = loadFromFile(type, path, no_hw_decoder, abort);
+    // FFmpeg keeps the descriptor open for subsequent seeks. Unlink the
+    // temporary name on failure too, even if the file wasn't valid video.
+    if (!local_cache) unlink(path.c_str());
+    return loaded;
   }
-  return loadFromFile(type, local_file_path, no_hw_decoder, abort);
+  return loadFromFile(type, url, no_hw_decoder, abort);
 }
 
 bool FrameReader::loadFromFile(CameraType type, const std::string &file, bool no_hw_decoder, std::atomic<bool> *abort) {
