@@ -21,6 +21,12 @@ def local_meters(points, origin) -> np.ndarray:
   return (np.asarray(points, dtype=np.float64) - origin) * scale
 
 
+def global_position(meters, origin) -> np.ndarray:
+  """The (longitude, latitude) at east/north meters from an origin."""
+  origin = np.asarray(origin, dtype=np.float64)
+  return origin + np.asarray(meters, dtype=np.float64) / (METERS_PER_DEGREE * np.array([np.cos(np.radians(origin[1])), 1.0]))
+
+
 def angle_between(a, b):
   return abs((a - b + 180) % 360 - 180)
 

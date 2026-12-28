@@ -2486,6 +2486,13 @@ struct NavInstruction {
 
 struct NavRoute {
   coordinates @0 :List(Coordinate);
+  maneuvers @1 :List(Maneuver);
+
+  struct Maneuver {
+    index @0 :UInt32;  # of the coordinate where it starts
+    type @1 :Text;
+    modifier @2 :Text;
+  }
 
   struct Coordinate {
     latitude @0 :Float32;

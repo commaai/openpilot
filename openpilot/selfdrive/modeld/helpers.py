@@ -159,11 +159,19 @@ def read_model_metadata(path: Path) -> dict[str, str]:
     return {}
 
 
+def _nav_metadata(path: Path | None, chestnut: bool):
+  candidates = [path] if path is not None else [model_path('driving', chestnut)] + ([] if chestnut else [MODELS_DIR / 'driving_supercombo.onnx'])
+  return (read_model_metadata(candidate) for candidate in candidates)
+
+
+def model_nav_mode(path: Path | None = None) -> str:
+  """Read which map the small model was trained on from its metadata."""
+  return next((meta.get('nav_mode', '') for meta in _nav_metadata(path, False) if meta), '')
+
+
 def model_nav_heading_half_window(path: Path | None = None, *, chestnut: bool = False) -> float | None:
   """Read nav_heading_half_window (meters) from model metadata, returning None if absent."""
-  candidates = [path] if path is not None else [model_path('driving', chestnut)] + ([] if chestnut else [MODELS_DIR / 'driving_supercombo.onnx'])
-  for candidate in candidates:
-    meta = read_model_metadata(candidate)
+  for meta in _nav_metadata(path, chestnut):
     raw = meta.get('nav_heading_half_window')
     if raw is not None:
       try:

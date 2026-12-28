@@ -9,6 +9,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.route import cumulative_distance, nearest_segment
 from openpilot.selfdrive.navigation.vector_tile import Road, decode_roads
@@ -17,6 +18,7 @@ SIZE = 256
 ZOOM = 15  # tile zoom; the style zoom is derived from the 1 m per pixel scale instead
 FORWARD_OFFSET = 64.0  # the ego sits three quarters down the frame
 EGO = np.array([SIZE / 2, SIZE / 2 + FORWARD_OFFSET])  # pixel position of the ego
+VIEW_RADIUS = SIZE / math.sqrt(2) + FORWARD_OFFSET + 16  # a bounding circle includes all headings, forward offset and road stroke widths
 EARTH_CIRCUMFERENCE = 40075016.68557849  # equatorial, for Web Mercator
 BACKGROUND = 0
 ROAD_INTENSITY = 255
@@ -134,11 +136,23 @@ def draw_vehicle(image: np.ndarray):
   draw_segments(image, arrow, np.roll(arrow, -1, axis=0), ARROW_OUTLINE / 2, 0, overlay=True)
 
 
+def display_image(data) -> np.ndarray:
+  """The frame of either kind of model as one of this renderer's, for the screen."""
+  if len(data) < model_map.FRAME_SIZE:
+    return np.frombuffer(data, dtype=np.uint8, count=SIZE * SIZE)
+  (roads, route, _), _ = model_map.unpack(data)
+  image = np.where(abs(roads.astype(int) - ROUTE_INTENSITY) <= 1, ROUTE_INTENSITY + 2, roads).astype(np.uint8)
+  image[route > 127] = ROUTE_INTENSITY
+  draw_vehicle(image)
+  return image.ravel()
+
+
 class MapRenderer:
   def __init__(self, archive: PMTiles):
     self.archive = archive
     self.zoom = min(max(ZOOM, archive.min_zoom), archive.max_zoom)
     self.roads = lru_cache(maxsize=128)(self._load_roads)
+    self.model_roads = lru_cache(maxsize=128)(self._load_model_roads)
 
   def _load_roads(self, x: int, y: int):
     """A tile's visible road segments as flat arrays: mercator starts/ends, style index, level and polyline end flags."""
@@ -161,24 +175,45 @@ class MapRenderer:
       caps.append(ends_of_line)
     return np.concatenate(starts), np.concatenate(ends), np.concatenate(styles), np.concatenate(levels), np.concatenate(caps)
 
-  def view_tiles(self, longitude: float, latitude: float) -> list[tuple[int, int]]:
+  def _load_model_roads(self, x: int, y: int):
+    """A tile's roads for model_map: mercator points, the index where each road starts and the end, brightness."""
+    tile = self.archive.get(self.zoom, x, y)
+    if tile is None:
+      return None
+    roads = [(road.points, level) for road in decode_roads(tile) if (level := model_map.road_level(road.detail))]
+    points = np.concatenate([np.empty((0, 2)), *(points for points, _ in roads)])
+    starts = np.cumsum([0, *(len(points) for points, _ in roads)])
+    return (points + np.array([x, y])) / (1 << self.zoom), starts, np.array([level for _, level in roads], dtype=np.uint8)
+
+  def roads_around(self, longitude: float, latitude: float) -> model_map.Roads | None:
+    """The roads for model_map in east/north meters from a point, or None without any. The archive has no tile where nothing is, as at sea."""
+    tiles = [tile for x, y in self.view_tiles(longitude, latitude, model_map.ROADS_RADIUS) if (tile := self.model_roads(x, y)) is not None and len(tile[2])]
+    if not tiles:
+      return None
+    points, starts, levels = zip(*tiles, strict=True)
+    offsets = np.cumsum([0, *(len(p) for p in points)])
+    delta = np.concatenate(points) - mercator(np.array([[longitude, latitude]]))[0]
+    delta[:, 0] = (delta[:, 0] + 0.5) % 1.0 - 0.5  # wrap across the antimeridian
+    delta *= np.array([1, -1]) * EARTH_CIRCUMFERENCE * math.cos(math.radians(latitude))
+    return delta, np.r_[np.concatenate([s[:-1] + o for s, o in zip(starts, offsets[:-1], strict=True)]), offsets[-1]], np.concatenate(levels)
+
+  def view_tiles(self, longitude: float, latitude: float, radius: float = VIEW_RADIUS) -> list[tuple[int, int]]:
     """Tiles covering the view at a point for every heading."""
     origin = mercator(np.array([[longitude, latitude]]))[0]
-    # A bounding circle includes all headings, forward offset and road stroke widths.
-    radius = (SIZE / math.sqrt(2) + FORWARD_OFFSET + 16) / (EARTH_CIRCUMFERENCE * math.cos(math.radians(latitude)))
+    radius /= EARTH_CIRCUMFERENCE * math.cos(math.radians(latitude))
     count = 1 << self.zoom
     low = np.floor((origin - radius) * count).astype(int)
     high = np.floor((origin + radius) * count).astype(int)
     return [(x % count, y) for y in range(low[1], high[1] + 1) for x in range(low[0], high[0] + 1) if 0 <= y < count]
 
-  def route_tiles(self, route: np.ndarray) -> set[tuple[int, int]]:
+  def route_tiles(self, route: np.ndarray, radius: float = VIEW_RADIUS) -> set[tuple[int, int]]:
     """Every tile the view can show while the pose is snapped onto the route, sampled every 100 m."""
     distance = cumulative_distance(route)
     samples = np.column_stack([np.interp(np.arange(0, distance[-1], 100), distance, route[:, axis]) for axis in (0, 1)])
-    return {tile for lon, lat in np.vstack((samples, route)).tolist() for tile in self.view_tiles(lon, lat)}
+    return {tile for lon, lat in np.vstack((samples, route)).tolist() for tile in self.view_tiles(lon, lat, radius)}
 
-  def prefetch(self, route: np.ndarray):
-    self.archive.prefetch((self.zoom, x, y) for x, y in self.route_tiles(route))
+  def prefetch(self, route: np.ndarray, radius: float = VIEW_RADIUS):
+    self.archive.prefetch((self.zoom, x, y) for x, y in self.route_tiles(route, radius))
 
   def render(self, longitude: float, latitude: float, bearing: float, route: np.ndarray) -> tuple[np.ndarray, bool]:
     """The map image at a position and bearing, and whether every tile was present with a road near the ego."""

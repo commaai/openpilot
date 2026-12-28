@@ -235,6 +235,11 @@ class RouteEngine:
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coords.tolist()]
+    if self.route is not None and self.route_geometry is not None:
+      starts = np.cumsum([0, *(len(g) for g in self.route_geometry[:-1])]).tolist()
+      maneuvers = [step.get('maneuver', {}) for step in self.route]
+      msg.navRoute.maneuvers = [{'index': start, 'type': m.get('type') or '', 'modifier': m.get('modifier') or ''}
+                                for start, m in zip(starts, maneuvers, strict=True)]
     self.pm.send('navRoute', msg)
 
   def clear_route(self):

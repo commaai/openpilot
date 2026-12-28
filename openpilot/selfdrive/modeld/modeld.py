@@ -37,6 +37,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
+from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.odin import NAV_VECTOR_LEN, encode_nav_instruction
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
@@ -203,6 +204,7 @@ class ModelState:
     self.has_navigation = 'navigation' in self.input_shapes
     self.nav_distance_mode = str(self.model_metadata.get('nav_distance_mode', 'linear'))
     self.nav_include_destination = str(self.model_metadata.get('nav_include_destination', '0')) == '1'
+    self.nav_mode = str(self.model_metadata.get('nav_mode', ''))
     raw_hw = self.model_metadata.get('nav_heading_half_window')
     self.nav_heading_half_window = float(raw_hw) if raw_hw is not None else None
 
@@ -416,8 +418,9 @@ def main(demo=False):
   map_buf_shape = model.input_shapes['nav_map'][0] if model.has_map else (1, 1, 256, 256)
   nav_map_arr = np.zeros(map_buf_shape, dtype=np.float32)
   zero_nav_map_arr = np.zeros(map_buf_shape, dtype=np.float32)
-  nav_vec_arr = np.zeros((1, NAV_VECTOR_LEN), dtype=np.float32)
-  zero_nav_vec_arr = np.zeros((1, NAV_VECTOR_LEN), dtype=np.float32)
+  nav_vec_shape = model.input_shapes['navigation'][0] if model.has_navigation else (1, NAV_VECTOR_LEN)
+  nav_vec_arr = np.zeros(nav_vec_shape, dtype=np.float32)
+  zero_nav_vec_arr = np.zeros(nav_vec_shape, dtype=np.float32)
   last_map_ts = 0.0
 
   publish_state = PublishState()
@@ -537,7 +540,10 @@ def main(demo=False):
         mbuf = vipc_client_map.recv(timeout_ms=0)
         if mbuf is not None:
           if vipc_client_map.timestamp_sof > 0:
-            nav_map_arr[:] = np.frombuffer(mbuf.data, dtype=np.uint8, count=nav_map_arr.size).reshape(nav_map_arr.shape)
+            if model.nav_mode == model_map.NAV_MODE:
+              nav_map_arr[0], nav_vec_arr[0] = model_map.unpack(mbuf.data)
+            else:
+              nav_map_arr[:] = np.frombuffer(mbuf.data, dtype=np.uint8, count=nav_map_arr.size).reshape(nav_map_arr.shape)
             last_map_ts = now_nav
           else:
             nav_map_arr.fill(0.0)
@@ -547,7 +553,9 @@ def main(demo=False):
         last_map_ts = 0.0
       map_ok = last_map_ts > 0.0
     nav_ok = False
-    if model.has_navigation:
+    if model.nav_mode == model_map.NAV_MODE:
+      nav_ok = map_ok  # the numbers came with the map
+    elif model.has_navigation:
       ni = sm['navInstruction']
       nav_fresh = sm.recv_time['navInstruction'] > 0.0 and (now_nav - sm.recv_time['navInstruction']) <= NAV_STALE_TIMEOUT
       nav_ok = sm.valid['navInstruction'] and sm.alive['navInstruction'] and nav_fresh

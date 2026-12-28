@@ -19,15 +19,18 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window, read_model_metadata
+from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window, model_nav_mode, read_model_metadata
 from openpilot.selfdrive.modeld.modeld import gate_nav_inputs
-from openpilot.selfdrive.navigation.helpers import GPS_DELAY, DrivenDistance
-from openpilot.selfdrive.navigation.mapsd import MapsD
+from openpilot.selfdrive.navigation import model_map
+from openpilot.selfdrive.navigation.helpers import GPS_DELAY, CarCourse, DrivenDistance
+from openpilot.selfdrive.navigation.mapsd import MODEL_MAP_PERIOD, MapsD
 from openpilot.selfdrive.navigation.navd import (
   MANEUVER_TRANSITION_THRESHOLD, RECOMPUTE_HOLD, REROUTE_TIME_MIN, ROUTE_RESEND_PERIOD, UPDATE_FREQ, RouteEngine, set_banner,
 )
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
-from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
+from openpilot.selfdrive.navigation.renderer import (
+  MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, display_image, draw_segments, mercator, project, stroke_widths,
+)
 from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, METERS_PER_DEGREE, RouteTracker
 from openpilot.selfdrive.navigation.tiles import RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_lines, decode_roads
@@ -174,7 +177,7 @@ class TestEndToEnd(TileServerCase):
       sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute', 'carState'])
       values = {'NavDestination': dict(destination)}
       navd = route_engine(messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState']), pm, values)
-      mapsd = MapsD()
+      mapsd = MapsD(nav_mode='')
       self.addCleanup(mapsd.close)
 
       def frame(fix=True, longitude=0.0):
@@ -192,6 +195,7 @@ class TestEndToEnd(TileServerCase):
       self.assertEqual(timestamp, sm.logMonoTime['gpsLocationExternal'])
       fetched = len(self.server.requests)
       tracker = mapsd.tracker
+      self.assertEqual([(m.index, m.type) for m in sm['navRoute'].maneuvers], [(0, '')])
       navd.send_route()  # the same route again, as a restarted mapsd would get it
       frame()
       self.assertIs(mapsd.tracker, tracker)  # progress along it is kept
@@ -673,7 +677,131 @@ class TestRouteTracking(unittest.TestCase):
       self.assertAlmostEqual(driven.since_fix(clock.return_value), 0.0)
 
 
+class TestModelMap(unittest.TestCase):
+  """The map around the car: a route 300 m north, then right, on a road north."""
+  ROUTE = [[0, 0], [0, 300 * METER], [300 * METER, 300 * METER]]
+  MANEUVERS = [('depart', ''), ('turn', 'right'), ('arrive', '')]
+
+  def setUp(self):
+    self.clock = self.enterContext(patch('time.monotonic', return_value=100.0))
+    geometry = b''.join(varint(v) for v in [9, 4096, 0, 10, 0, 8192])
+    feature = field(2, b'\x00\x00\x01\x01') + field(3, 2) + field(4, geometry)
+    roads = field(15, 2) + field(1, b'roads') + field(2, feature) + field(3, b'kind') + field(3, b'kind_detail')
+    roads += field(4, field(1, b'minor_road')) + field(4, field(1, b'residential')) + field(5, 4096)
+    archive = self.enterContext(local_archive(make_archive(field(3, roads))))
+    self.mapsd = MapsD(heading_half_window=20.0, nav_mode=model_map.NAV_MODE)
+    self.mapsd.renderer = MapRenderer(archive)
+    self.mapsd.prefetched = True
+    route = messaging.new_message('navRoute').navRoute
+    route.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in self.ROUTE]
+    route.maneuvers = [{'index': i, 'type': t, 'modifier': m} for i, (t, m) in enumerate(self.MANEUVERS)]
+    self.gps = SimpleNamespace(hasFix=True, longitude=0.0, latitude=0.0, bearingDeg=0.0, speed=10.0)
+    self.car = SimpleNamespace(vEgo=10.0, gearShifter='drive')
+    self.yaw = SimpleNamespace(z=0.0, valid=True)
+    self.messages = {'navRoute': route, 'gpsLocation': SimpleNamespace(hasFix=False), 'gpsLocationExternal': self.gps, 'carState': self.car,
+                     'deviceMotion': SimpleNamespace(angularVelocityDevice=self.yaw)}
+    self.first = True
+
+  def step(self, x=0.0, y=0.0, bearing=0.0, speed=10.0):
+    """One GPS fix at a position in meters, and the frame after it."""
+    self.gps.longitude, self.gps.latitude, self.gps.bearingDeg, self.gps.speed, self.car.vEgo = x * METER, y * METER, bearing, speed, speed
+    frames = []
+    for i in range(MODEL_MAP_PERIOD):
+      self.clock.return_value += 0.05
+      if i == 0:
+        fix_time = self.clock.return_value
+      sm = MagicMock(updated={'navRoute': self.first}, valid=dict.fromkeys(self.messages, True), services=[],
+                     recv_time=dict.fromkeys(self.messages, fix_time), logMonoTime=dict.fromkeys(self.messages, 7))
+      sm.__getitem__.side_effect = self.messages.__getitem__
+      self.first = False
+      frames.append(self.mapsd.update(sm))
+    self.assertEqual(sum(f is not None for f in frames), 1)
+    frame, timestamp = next(f for f in frames if f is not None)
+    self.assertEqual(frame.shape, (model_map.FRAME_SIZE,))
+    self.assertEqual(bool(timestamp), frame.any())
+    return (*model_map.unpack(frame.tobytes()), timestamp)
+
+  def test_frame(self):
+    for y in range(0, 100, 2):
+      picture, numbers, timestamp = self.step(y=y)
+    self.assertTrue(timestamp)
+    roads, route, mark = picture
+    self.assertEqual((roads[192, 128], roads[250, 128], roads[192, 140]), (135, 135, 0))  # a residential road through the car
+    self.assertEqual((route[180, 128], route[215, 128]), (255, 0))  # the route is only ahead of the car
+    row = 192 - 200 / model_map.METERS_PER_PIXEL  # the turn, 200 m ahead
+    self.assertEqual((route[round(row), 160], route[round(row), 100]), (255, 0))
+    self.assertEqual((mark[round(row) + 10, 128], mark[round(row), 140], mark[180, 128]), (255, 255, 0))
+    turn, arrive = numbers[:model_map.CHANGE_LEN], numbers[model_map.CHANGE_LEN:2 * model_map.CHANGE_LEN]
+    self.assertEqual((turn[model_map.GROUPS.index('turn')], arrive[model_map.GROUPS.index('arrive')]), (1, 1))
+    np.testing.assert_allclose(turn[9:12], [1, 1, 1], atol=0.05)  # right, 90 degrees
+    self.assertAlmostEqual(turn[12] * 1000, 300 - 98 - 10 * (GPS_DELAY + 0.15 + 0.1), delta=2)  # where the car is, not the fix
+    np.testing.assert_array_equal(arrive[9:12], [0, 0, 1])
+    self.assertFalse(numbers[2 * model_map.CHANGE_LEN:].any())
+    image = display_image(model_map.pack(picture, numbers).tobytes()).reshape(SIZE, SIZE)
+    self.assertEqual((image[170, 128], image[188, 128], image[250, 128]), (128, 255, 135))  # the route, the car, the road
+
+  def test_no_map(self):
+    self.assertFalse(self.step(speed=1.0)[2])  # the car did not drive yet: its course is not known
+    self.assertTrue(self.step(speed=10.0)[2])
+    self.assertTrue(self.step(speed=0.0, bearing=170.0)[2])  # a standing car keeps its course
+    self.assertFalse(self.step(x=30.0, y=20.0)[2])  # off the route
+    self.assertTrue(self.step(y=20.0)[2])
+    self.gps.hasFix = False
+    self.assertFalse(self.step(y=20.0)[2])
+
+  def test_heading_up(self):
+    self.step(y=50.0)
+    self.car.gearShifter = 'reverse'
+    self.yaw.z = np.radians(30) / (0.05 * MODEL_MAP_PERIOD)
+    roads = self.step(y=50.0, bearing=180.0, speed=1.0)[0][0]  # turned 30 degrees to the right, the road north is to the left now
+    up = 60
+    self.assertEqual((roads[192 - round(up * np.cos(np.radians(30))), 128 - round(up * np.sin(np.radians(30)))], roads[192 - up, 128]), (135, 0))
+
+  def test_course(self):
+    course = CarCourse()
+    for _ in range(40):
+      self.clock.return_value += 0.05
+      course.update(20.0, 5.0)
+    self.assertIsNone(course.degrees)
+    course.fix(350.0, 1.0, self.clock.return_value)
+    self.assertIsNone(course.degrees)
+    course.fix(350.0, 5.0, self.clock.return_value + 0.001)
+    assert course.degrees is not None
+    np.testing.assert_allclose(course.degrees, (350 + 20 * GPS_DELAY) % 360, atol=0.1)  # turned since the moment the fix measures
+    for _ in range(20):
+      self.clock.return_value += 0.05
+      course.update(20.0, 0.0)  # standing
+    np.testing.assert_allclose(course.degrees, (350 + 20 * GPS_DELAY) % 360, atol=0.1)
+
+  def test_place_in_a_wide_turn(self):
+    tracker = RouteTracker(np.array(self.ROUTE))
+    place = model_map.RoutePlace(tracker)
+    angle = np.radians(np.arange(0, 91, 2))
+    points = [(0, y) for y in range(270)] + [(30 - 30 * np.cos(a), 270 + 30 * np.sin(a)) for a in angle] + [(x, 300) for x in range(31, 90)]
+    courses = [0] * 270 + list(np.degrees(angle)) + [90] * 59
+    driven = np.r_[0, np.cumsum(np.hypot(*np.diff(np.array(points), axis=0).T))]
+    places = np.array([place.update(x * METER, y * METER, c, d) for (x, y), c, d in zip(points, courses, driven, strict=True)])
+    self.assertTrue((np.diff(places) >= 0).all())
+    self.assertGreaterEqual(courses[int(np.argmax(places > 311))], 30)  # the road after the turn counts once the car points near it
+    self.assertAlmostEqual(places[-1], 389, delta=1)
+
+  def test_road_changes(self):
+    steps = [('depart', ''), ('fork', 'slight left'), ('off ramp', 'slight right'), ('merge', 'slight left'), ('turn', 'uturn'),
+             ('continue', 'straight'), ('arrive', 'left')]
+    maneuvers = [SimpleNamespace(index=i, type=t, modifier=m) for i, (t, m) in enumerate(steps)]
+    changes = model_map.road_changes(maneuvers, np.arange(0, 700, 100.0))
+    self.assertEqual(changes, [(100, 'keep', -1), (200, 'exit', 1), (300, 'merge', -1), (400, 'uturn', -1), (600, 'arrive', 0)])
+
+
 class TestMetadataAndNavGating(unittest.TestCase):
+  def test_nav_mode_from_model_metadata(self):
+    with tempfile.TemporaryDirectory() as td:
+      new, old = Path(td) / 'new.onnx', Path(td) / 'old.onnx'
+      new.write_bytes(field(7, b'\x00' * 64) + field(14, field(1, b'nav_mode') + field(2, model_map.NAV_MODE.encode())))
+      old.write_bytes(field(7, b'\x00' * 64) + field(14, field(1, b'nav_heading_half_window') + field(2, b'20.0')))
+      self.assertEqual((model_nav_mode(new), model_nav_mode(old)), (model_map.NAV_MODE, ''))
+      self.assertEqual((MapsD(model_path=new).frame_size, MapsD(model_path=old).frame_size), (model_map.FRAME_SIZE, SIZE * SIZE))
+
   def test_heading_window_from_model_metadata_pkl_and_onnx(self):
     with tempfile.TemporaryDirectory() as td:
       td_p = Path(td)
