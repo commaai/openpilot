@@ -275,6 +275,25 @@ def view_checks():
           rl.end_drawing()
         near, far = path[146], path[100:130][np.ptp(path[100:130], axis=1).argmax()]
         assert near[1] > near[0] and (far[0] > far[1] + 40) == ours
+      # the path fades by the m along it: a straight road as before, and a U-turn stays clear from every side, also where it leaves the screen
+      straight, bow = np.stack((np.arange(91.0), np.zeros(91), np.zeros(91)), 1), np.linspace(0, 1.3 * np.pi, 60)
+      meters = np.linspace(reality_view.PATH_START, reality_view.PATH_END, 60)
+      rows = reality_view.project(np.column_stack((meters, 0 * meters, 0 * meters)), *reality_view.swung(0.0))[0][:, 1]
+      up_the_screen = (rows - rows[0]) / (rows[-1] - rows[0])
+      np.testing.assert_allclose(reality_view.clear_at(meters, reality_view.shown_part(straight)[1]),
+                                 np.interp(up_the_screen, reality_view.PATH_STOPS, reality_view.PATH_ALPHAS), atol=0.02)
+      u_turn = 9 * np.stack((np.sin(bow), 1 - np.cos(bow), 0 * bow), 1)
+      for seen_from in ((0.0, 3.7), (0.6, 3.7), (np.pi / 2, 3.7), (0.0, 18.0)):
+        with patch.object(view._status, 'color', return_value=rl.BLANK), patch.object(view._status, 'weight', return_value=1.0):
+          rl.begin_drawing()
+          rl.clear_background(rl.BLACK)
+          view._draw_path(rect, view._shown._replace(path=u_turn, outline=reality_view.outline_of(u_turn, seen_from), accels=None), 1.0)
+          path = rl.cpu.screen()[::-1, :, 1].astype(int)
+          rl.end_drawing()
+        (x, y), depth = (v.T for v in reality_view.project(u_turn[20:], *reality_view.swung(*seen_from)))
+        on_screen = (depth > 2) & (x > 1) & (x < reality_view.WIDTH - 1) & (y > 3) & (y < 237)
+        shown = [path[int(b) - 2:int(b) + 3, int(a)].max() for a, b in zip(x[on_screen], y[on_screen], strict=True)]  # it is only 2 px high far away
+        assert len(shown) > 5 and min(shown) > 50, (seen_from, shown)
       assert picture[120, -30:].mean() != 90 and picture[120, -30:].std() > 1  # the map
       net.head[1] -= reality_view.STALE_SECONDS  # too slow: the screen shows the camera until the next picture
       assert not view.ready

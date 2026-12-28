@@ -16,7 +16,6 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.onroad.model_renderer import path_meters
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import MouseEvent, gui_app
-from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
 from openpilot.system.ui.lib.scroll_panel2 import AUTO_SCROLL_TC, GuiScrollPanel2, MIN_VELOCITY_FOR_CLICKING, ScrollState
 from openpilot.system.ui.widgets import Widget
 
@@ -51,7 +50,7 @@ SLOPES_AT = np.geomspace(1.0, PATH_END, 24)  # m along the path
 SLOPE_SECONDS = 0.3  # hills change more slowly than bumps
 PATH_COLORS = {UIStatus.DISENGAGED: rl.Color(205, 212, 220, 255), UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
                UIStatus.ENGAGED: rl.Color(40, 225, 130, 255)}
-PATH_STOPS, PATH_ALPHAS = (0.0, 0.7, 1.0), (0.0, 0.8, 1.0)  # share of the way from the path's near end to its far one, and how clear the path is there
+PATH_STOPS, PATH_ALPHAS = (0.0, 0.7, 1.0), (0.0, 0.8, 1.0)  # share of the way up the screen on a straight road, and how clear the path is there
 # while engaged the path shows what the plan does with the speed: green down to a light slowing, then the harder the redder
 ACCELS = -2.5, -1.5, -0.7, -0.3  # m/s^2
 ACCEL_COLORS = (235, 45, 40), (255, 130, 0), (255, 210, 0), (40, 225, 130)
@@ -100,7 +99,7 @@ class Scene(NamedTuple):
   street: np.ndarray
   own_car: np.ndarray  # our own car alone
   seen_from: tuple[float, float]  # angle and height
-  outline: tuple[np.ndarray, np.ndarray, np.ndarray] | None  # of the path
+  outline: tuple[np.ndarray, np.ndarray] | None  # of the path
   strength: float  # of the path
   accels: np.ndarray | None  # m/s^2 at SLOPES_AT m along the path
   path: np.ndarray | None
@@ -233,8 +232,16 @@ def shown_part(path: np.ndarray) -> tuple[float, float]:
   return PATH_START_BACK if path[-1, 0] < -0.5 else PATH_START, min(far[-1], PATH_END)
 
 
-def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-  """the path as a band on the screen: its outline [2 n, 2] and its middle [n, 2] in px, and m along it [n]"""
+def clear_at(meters: np.ndarray, end: float) -> np.ndarray:
+  """how clear the path is, 0 to 1, from its first m that are drawn to its end. It goes by the m along the path, as a straight road looks from behind the
+  car: where it lies on the screen does not count, a turn can bring it back beside the car or out of the picture"""
+  def share(m):
+    return (m - meters[0]) / (m - EYE[0])
+  return np.interp(share(meters) / share(end), PATH_STOPS, PATH_ALPHAS)
+
+
+def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.ndarray, np.ndarray] | None:
+  """the path as a band on the screen: its left and right edge in turns [2 n, 2] in px, and m along it [n]"""
   far = path_meters(path[:, 0], path[:, 1])
   start, end = shown_part(path)
   if end < start + 0.1:
@@ -245,10 +252,10 @@ def outline_of(path: np.ndarray, seen_from: tuple[float, float]) -> tuple[np.nda
   way /= np.linalg.norm(way, axis=1, keepdims=True) + 1e-9
   side = np.stack((-way[:, 1], way[:, 0], np.zeros(len(way))), 1) * PATH_WIDTH
   eye, at = swung(*seen_from)
-  (left, depth_left), (right, depth_right), (middle, _) = (project(points + k * side, eye, at) for k in (1, -1, 0))
+  (left, depth_left), (right, depth_right) = (project(points + k * side, eye, at) for k in (1, -1))
   in_front = np.minimum(depth_left, depth_right) > 1.0
   n = len(s) if in_front.all() else int(np.argmin(in_front))  # from the car on, up to where the path leaves the picture
-  return (np.concatenate((left[:n], right[:n][::-1])), middle[:n], s[:n]) if n >= 3 else None
+  return (np.stack((left[:n], right[:n]), 1).reshape(-1, 2), s[:n]) if n >= 3 else None
 
 
 class RealityView(Widget):
@@ -455,18 +462,12 @@ class RealityView(Widget):
     """part: how much of this scene is seen, 0 to 1"""
     if scene.outline is None or part <= 0:
       return
-    outline, middle, meters = scene.outline
-    # where the path's points lie on the straight line from its near to its far end
-    way = middle[-1] - middle[0]
-    stops = np.maximum.accumulate(((middle - middle[0]) @ way / max(way @ way, 1e-6)).clip(0, 1))
+    outline, meters = scene.outline
     shown_accels = scene.accels is not None and ui_state.has_longitudinal_control
-    stops, meters = stops[::3], meters[::3]
-    engaged = accel_colors(np.interp(meters, SLOPES_AT, scene.accels) if shown_accels else np.zeros(len(stops)))
+    engaged = accel_colors(np.interp(meters, SLOPES_AT, scene.accels) if shown_accels else np.zeros(len(meters)))
     others = self._status.color({**PATH_COLORS, UIStatus.ENGAGED: rl.Color(0, 0, 0, 0)})
     rgb = np.array((others.r, others.g, others.b)) + self._status.weight(UIStatus.ENGAGED) * engaged
-    alphas = 255 * PATH_ALPHA * scene.strength * part * np.interp(stops, PATH_STOPS, PATH_ALPHAS)
-    colors = [rl.Color(*c) for c in np.column_stack((rgb, alphas)).round().clip(0, 255).astype(int).tolist()]
-    # the gradient begins at the far end, and its y goes from the bottom of the screen up (polygon.py)
-    near, last = ((m[0] / rect.width, 1 - m[1] / rect.height) for m in (middle[0], middle[-1]))
-    gradient = Gradient(near, last, colors[::-1], (1 - stops)[::-1].tolist())
-    draw_polygon(rect, (outline + (rect.x, rect.y)).astype(np.float32), gradient=gradient)
+    alphas = 255 * PATH_ALPHA * scene.strength * part * clear_at(meters, shown_part(scene.path)[1])
+    colors = np.column_stack((rgb, alphas)).round().clip(0, 255).astype(np.uint8).repeat(2, 0)
+    rl.cpu.target_raylib()
+    rl.cpu.triangles((outline + (rect.x, rect.y)).astype(np.float32), colors.view(np.uint32)[:, 0], rl.cpu.TRIANGLE_STRIP)
