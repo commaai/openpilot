@@ -1,8 +1,8 @@
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import numpy as np
-import pytest
 
 from openpilot.cereal import log
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, view_frame_from_device_frame
@@ -10,8 +10,7 @@ from openpilot.selfdrive.ui.mici.onroad import augmented_road_view as mici_road,
 from openpilot.selfdrive.ui.onroad import augmented_road_view as road, cabin_camera_dialog as cabin, driver_state
 
 
-@pytest.mark.parametrize("module", [mici_road, road])
-def test_late_camera_metadata(module):
+def check_late_camera_metadata(module):
   # Old logs contain the two messages but neither ID. No new calibration accompanies a later sensor ID.
   sm = Mock()
   messages = {"deviceState": log.DeviceState.new_message(), "narrowRoadCameraState": log.FrameData.new_message(),
@@ -41,8 +40,7 @@ def test_late_camera_metadata(module):
     assert renderer.set_transform.call_count == 2
 
 
-@pytest.mark.parametrize("compact", [True, False])
-def test_face_box_waits_for_coordinates(compact):
+def check_face_box_waits_for_coordinates(compact):
   state = log.DriverStateV2.new_message()
   data = state.leftDriverData
   data.faceProb = 1.
@@ -66,17 +64,30 @@ def test_face_box_waits_for_coordinates(compact):
     box.assert_called_once()
 
 
-def test_face_icon_waits_for_three_pose_angles():
-  state = log.DriverStateV2.new_message()
-  sm = {"driverMonitoringState": log.DriverMonitoringState.new_message(), "driverStateV2": state,
-        "selfdriveState": log.SelfdriveState.new_message()}
-  with patch.object(driver_state.ui_state, "sm", sm), patch.object(driver_state.gui_app, "texture"), \
-       patch.object(driver_state.ui_state, "received_since_started", return_value=True):
-    renderer = driver_state.DriverStateRenderer()
-    for angles in ([], [0.1], [0.1, 0.1]):
-      state.leftDriverData.faceOrientation = angles
+class TestCameraMetadata(TestCase):
+  def test_compact_camera_metadata(self):
+    check_late_camera_metadata(mici_road)
+
+  def test_large_camera_metadata(self):
+    check_late_camera_metadata(road)
+
+  def test_compact_face_box(self):
+    check_face_box_waits_for_coordinates(compact=True)
+
+  def test_large_face_box(self):
+    check_face_box_waits_for_coordinates(compact=False)
+
+  def test_face_icon_waits_for_three_pose_angles(self):
+    state = log.DriverStateV2.new_message()
+    sm = {"driverMonitoringState": log.DriverMonitoringState.new_message(), "driverStateV2": state,
+          "selfdriveState": log.SelfdriveState.new_message()}
+    with patch.object(driver_state.ui_state, "sm", sm), patch.object(driver_state.gui_app, "texture"), \
+         patch.object(driver_state.ui_state, "received_since_started", return_value=True):
+      renderer = driver_state.DriverStateRenderer()
+      for angles in ([], [0.1], [0.1, 0.1]):
+        state.leftDriverData.faceOrientation = angles
+        renderer._update_state()
+        assert not renderer.driver_pose_vals.any()
+      state.leftDriverData.faceOrientation = [0.1, 0., 0.]
       renderer._update_state()
-      assert not renderer.driver_pose_vals.any()
-    state.leftDriverData.faceOrientation = [0.1, 0., 0.]
-    renderer._update_state()
-    assert renderer.driver_pose_vals[0] != 0
+      assert renderer.driver_pose_vals[0] != 0
