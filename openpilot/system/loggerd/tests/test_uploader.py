@@ -1,12 +1,16 @@
-import os
 import threading
 import logging
 import json
+import time
 from pathlib import Path
+from unittest import mock
+
+from requests.exceptions import ReadTimeout
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.loggerd.uploader import clear_locks, main, Uploader, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
+from openpilot.system.loggerd.uploader import clear_locks, main, Uploader, FakeResponse, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
+from openpilot.system.loggerd.xattr_cache import _getxattr, getxattr
 
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
 
@@ -88,7 +92,7 @@ class TestUploader(UploaderTestCase):
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
     for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+      assert _getxattr(str((Path(Paths.log_root()) / f_path).with_suffix("")), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 
@@ -104,9 +108,51 @@ class TestUploader(UploaderTestCase):
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
     for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+      assert _getxattr(str((Path(Paths.log_root()) / f_path).with_suffix("")), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
+
+  def test_delayed_upload_ack(self, mocker):
+    first, second = [self.make_file_with_data(self.seg_format.format(i), "qcamera.ts") for i in (0, 1)]
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    clock = mocker.patch("openpilot.system.loggerd.uploader.time")
+    clock.monotonic.side_effect = time.monotonic
+    mocker.patch("openpilot.system.loggerd.uploader.fake_upload", False)
+    put = mocker.patch("openpilot.system.loggerd.uploader.requests.put", side_effect=[ReadTimeout(), FakeResponse()])
+
+    assert uploader.step(0, False) is False
+    assert getxattr(str(first), UPLOAD_ATTR_NAME) is None
+    assert uploader.step(0, False) is True
+    assert uploader.last_filename == str(second)
+    assert uploader.step(0, False) is None
+
+    clock.monotonic.side_effect = lambda: time.monotonic() + 61
+    # The server can now confirm the first upload without receiving the body again.
+    mocker.patch.object(uploader.api, "get", return_value=mocker.Mock(status_code=412))
+    assert uploader.step(0, False) is True
+    assert put.call_count == 2
+    assert _getxattr(str(first), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE
+
+  def test_retry_unconfirmed_upload(self, mocker):
+    clip = self.make_file_with_data(self.seg_dir, "qcamera.ts")
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    mocker.patch("openpilot.system.loggerd.uploader.fake_upload", False)
+    put = mocker.patch("openpilot.system.loggerd.uploader.requests.put", side_effect=[ReadTimeout(), FakeResponse()])
+
+    # A URL lookup failure has not sent any data and should not defer this file.
+    with mock.patch.object(uploader.api, "get", side_effect=ReadTimeout()):
+      assert uploader.step(0, False) is False
+    assert uploader.step(0, False) is False
+    assert put.call_count == 1
+    assert uploader.step(0, False) is None
+    assert getxattr(str(clip), UPLOAD_ATTR_NAME) is None
+
+    clock = mocker.patch("openpilot.system.loggerd.uploader.time")
+    clock.monotonic.side_effect = lambda: time.monotonic() + 61
+    assert uploader.step(0, True) is None  # An expired delay must not bypass the metered upload policy.
+    assert uploader.step(0, False) is True
+    assert put.call_count == 2
+    assert _getxattr(str(clip), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE
 
   def test_upload_ignored(self):
     self.set_ignore()
@@ -121,7 +167,7 @@ class TestUploader(UploaderTestCase):
     assert not len(log_handler.upload_ignored) < len(exp_order), "Some files failed to ignore"
     assert not len(log_handler.upload_ignored) > len(exp_order), "Some files were ignored twice"
     for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not ignored"
+      assert _getxattr(str((Path(Paths.log_root()) / f_path).with_suffix("")), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not ignored"
 
     assert log_handler.upload_ignored == exp_order, "Files ignored in wrong order"
 
@@ -145,7 +191,7 @@ class TestUploader(UploaderTestCase):
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
     for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+      assert _getxattr(str((Path(Paths.log_root()) / f_path).with_suffix("")), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 
