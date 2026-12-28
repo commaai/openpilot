@@ -1,22 +1,22 @@
 {
-  "name": "V4.4.0",
-  "id": "e359797e913f",
+  "name": "V4.4.1",
+  "id": "ee01cd939789",
   "date": "2026-12-27",
-  "summary": "First model trained with practice in the simulator. To go back: V4.3.1",
+  "summary": "Second round of practice in the simulator. To go back: V4.4.0",
   "sections": [
     {
       "title": "better",
       "items": [
-        "In practice nearer to your path:",
-        "on the highway, in curves, turns",
-        "Gas and brake more like yours"
+        "Curves: closer to your path",
+        "Learned normal driving better",
+        "More practice at higher speed"
       ]
     },
     {
       "title": "watch for",
       "items": [
         "May start early at red lights",
-        "Also when a car ahead still waits",
+        "Blinker on: may not change lanes",
         "Exits and U turns still fail",
         "Does not stop for walkers"
       ]

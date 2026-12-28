@@ -128,6 +128,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.4.0: the first model that also practised in Shim, the simulator. It goes on from V4.3.1 (the model to go back to): the model drives alone in scenes built
   from real drives, and at every moment the teacher shows the way back to the driver's path and speed. In each batch these lessons lie beside the ordinary
   driving and the takeovers. Same net and inputs.
+- V4.4.1: the second round of practice in Shim. It goes on from V4.4.0. The teacher now steers back the way the driver does, and there are more lessons at speed:
+  slowing down, stopping, a slower car ahead, fast bends. One row in five is such a lesson. Same net and inputs. The model to go back to is V4.4.0.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
