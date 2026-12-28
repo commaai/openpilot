@@ -1,9 +1,10 @@
 #include "tools/replay/framereader.h"
 
+#include <iterator>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <tuple>
-#include <utility>
 
 #include "common/util.h"
 #include "common/yuv.h"
@@ -32,36 +33,41 @@ enum AVPixelFormat get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *
 }
 
 struct DecoderManager {
-  VideoDecoder *acquire(CameraType type, AVCodecParameters *codecpar, bool hw_decoder) {
+  std::shared_ptr<VideoDecoder> acquire(CameraType type, AVCodecParameters *codecpar, bool hw_decoder) {
     // Device replay can fall back to an H.264 qcamera segment. V4L only supports HEVC.
     if (!Hardware::PC() && codecpar->codec_id != AV_CODEC_ID_HEVC) {
       hw_decoder = false;
     }
     auto key = std::tuple(type, codecpar->width, codecpar->height, codecpar->codec_id, hw_decoder);
     std::unique_lock lock(mutex_);
+    // Readers share a decoder only while their segments overlap. An idle decoder
+    // must release its buffers before the device allocator shuts down.
+    for (auto it = decoders_.begin(); it != decoders_.end();) {
+      it = it->second.expired() ? decoders_.erase(it) : std::next(it);
+    }
     if (auto it = decoders_.find(key); it != decoders_.end()) {
-      return it->second.get();
+      if (auto decoder = it->second.lock()) return decoder;
     }
 
-    std::unique_ptr<VideoDecoder> decoder;
+    std::shared_ptr<VideoDecoder> decoder;
     #ifndef __APPLE__
     if (!Hardware::PC() && hw_decoder) {
-      decoder = std::make_unique<V4LVideoDecoder>();
+      decoder = std::make_shared<V4LVideoDecoder>();
     } else
     #endif
     {
-      decoder = std::make_unique<FFmpegVideoDecoder>();
+      decoder = std::make_shared<FFmpegVideoDecoder>();
     }
 
     if (!decoder->open(codecpar, hw_decoder)) {
       return nullptr;
     }
-    decoders_[key] = std::move(decoder);
-    return decoders_[key].get();
+    decoders_[key] = decoder;
+    return decoder;
   }
 
   std::mutex mutex_;
-  std::map<std::tuple<CameraType, int, int, AVCodecID, bool>, std::unique_ptr<VideoDecoder>> decoders_;
+  std::map<std::tuple<CameraType, int, int, AVCodecID, bool>, std::weak_ptr<VideoDecoder>> decoders_;
 };
 
 DecoderManager decoder_manager;
@@ -280,7 +286,13 @@ bool V4LVideoDecoder::open(AVCodecParameters *codecpar, bool hw_decoder) {
   }
   width = codecpar->width;
   height = codecpar->height;
-  return v4l_decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC);
+  try {
+    return v4l_decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC);
+  } catch (const std::runtime_error &e) {
+    // A failed setup ioctl must fail this segment without terminating its loader thread.
+    rError("Failed to initialize the video decoder: %s", e.what());
+    return false;
+  }
 }
 
 bool V4LVideoDecoder::decode(FrameReader *reader, int idx, VisionBuf *buf) {
