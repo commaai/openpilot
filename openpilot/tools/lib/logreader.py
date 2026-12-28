@@ -2,7 +2,7 @@
 import bz2
 from functools import partial
 import multiprocessing
-import capnp
+import fastcapnp as capnp
 import enum
 import os
 import pathlib

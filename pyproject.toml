@@ -22,11 +22,10 @@ dependencies = [
 
   # core
   "scons",
-  "pycapnp>=2.3.0",
   "numpy >=2.0",
 
   # vendored native dependencies
-  "comma-deps-capnproto",
+  "comma-deps-fastcapnp",
   "comma-deps-acados",
   "Cython",  # acados solver python bindings
   "comma-deps-ffmpeg",
@@ -153,8 +152,8 @@ lint.flake8-implicit-str-concat.allow-multiline = false
 quote-style = "preserve"
 
 [tool.ty.analysis]
-# pycapnp is a Cython extension without stubs
-replace-imports-with-any = ["capnp", "capnp.**"]
+# makes its modules from schemas at run time
+replace-imports-with-any = ["fastcapnp", "fastcapnp.**"]
 # optional dependencies: the sim, the webcam, and UP-only tools
 allowed-unresolved-imports = ["metadrive.**", "panda3d.**", "av", "cv2", "evdev", "ultimate_provisioning"]
 
