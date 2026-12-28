@@ -36,7 +36,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-from openpilot.common.transformations.model import get_warp_matrix
+from openpilot.common.transformations.model import calib_from_sbigmodel_at, get_warp_matrix
 from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.odin import NAV_VECTOR_LEN, encode_nav_instruction
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
@@ -61,6 +61,12 @@ def get_desire_input(desire: np.ndarray, prev_desire: np.ndarray) -> np.ndarray:
   desire_input = np.where(desire - prev_desire > .99, desire, 0)
   desire_input[TURN_DESIRES] = desire[TURN_DESIRES]
   return desire_input
+
+
+def wide_calib_from_model(metadata: Mapping[str, str]) -> np.ndarray | None:
+  """The framing of the wide camera a model was trained on. None is the stock one. The model has to give both numbers."""
+  fl, cy = metadata.get('sbigmodel_fl'), metadata.get('sbigmodel_cy')
+  return calib_from_sbigmodel_at(float(fl), float(cy)) if fl is not None and cy is not None else None
 
 
 def gate_nav_inputs(
@@ -207,6 +213,8 @@ class ModelState:
     self.nav_mode = str(self.model_metadata.get('nav_mode', ''))
     raw_hw = self.model_metadata.get('nav_heading_half_window')
     self.nav_heading_half_window = float(raw_hw) if raw_hw is not None else None
+    self.calib_from_sbig = wide_calib_from_model(self.model_metadata)
+    self.transform_extra = np.zeros((3, 3), dtype=np.float32)
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
@@ -404,6 +412,7 @@ def main(demo=False):
   assert model is not None
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
+  cloudlog.warning(f"wide camera framing from the model: {model.calib_from_sbig is not None}")
 
   config_realtime_process(7, 54)
 
@@ -434,7 +443,6 @@ def main(demo=False):
   run_count = 0
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
-  model_transform_extra = np.zeros((3, 3), dtype=np.float32)
   extrinsics_calibration_seen = False
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
@@ -499,7 +507,9 @@ def main(demo=False):
       model_transform_main = get_warp_matrix(device_from_calib_euler, main_intrinsics, False).astype(np.float32)
       has_wide_camera = use_extra_client or main_wide_camera
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
-      model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
+      for m in (model, small_model):
+        if m is not None:
+          m.transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True, m.calib_from_sbig).astype(np.float32)
       extrinsics_calibration_seen = True
 
     traffic_convention = np.zeros(2)
@@ -520,7 +530,7 @@ def main(demo=False):
     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
 
     bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
-    transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
+    transforms = {name: model.transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
     lat_action_t = lat_delay + frame_delay + action_delay

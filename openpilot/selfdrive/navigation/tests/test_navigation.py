@@ -19,8 +19,9 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window, model_nav_mode, read_model_metadata
-from openpilot.selfdrive.modeld.modeld import gate_nav_inputs
+from openpilot.selfdrive.modeld.modeld import gate_nav_inputs, wide_calib_from_model
 from openpilot.selfdrive.navigation import model_map
 from openpilot.selfdrive.navigation.helpers import GPS_DELAY, CarCourse, DrivenDistance
 from openpilot.selfdrive.navigation.mapsd import MODEL_MAP_PERIOD, MapsD
@@ -801,6 +802,15 @@ class TestMetadataAndNavGating(unittest.TestCase):
       old.write_bytes(field(7, b'\x00' * 64) + field(14, field(1, b'nav_heading_half_window') + field(2, b'20.0')))
       self.assertEqual((model_nav_mode(new), model_nav_mode(old)), (model_map.NAV_MODE, ''))
       self.assertEqual((MapsD(model_path=new).frame_size, MapsD(model_path=old).frame_size), (model_map.FRAME_SIZE, SIZE * SIZE))
+
+  def test_wide_camera_framing_from_model_metadata(self):
+    stock = get_warp_matrix(np.zeros(3), np.eye(3), True)
+    self.assertIsNone(wide_calib_from_model({}))
+    self.assertIsNone(wide_calib_from_model({'sbigmodel_fl': '260'}))  # an older export gave the focal length alone
+    same = wide_calib_from_model({'sbigmodel_fl': '455.0', 'sbigmodel_cy': '151.8'})
+    wide = wide_calib_from_model({'sbigmodel_fl': '260.0', 'sbigmodel_cy': '151.8'})
+    np.testing.assert_allclose(get_warp_matrix(np.zeros(3), np.eye(3), True, same), stock, atol=1e-9)
+    np.testing.assert_allclose(get_warp_matrix(np.zeros(3), np.eye(3), True, wide)[:2, :2], stock[:2, :2] * 455 / 260, atol=1e-9)
 
   def test_heading_window_from_model_metadata_pkl_and_onnx(self):
     with tempfile.TemporaryDirectory() as td:
