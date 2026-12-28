@@ -74,6 +74,7 @@ class UIState:
         "navInstruction",
         "navModelInput",
         "carOutput",
+        "cameraOdometry",
         "carControl",
         "vehicleParameters",
         "testJoystick",

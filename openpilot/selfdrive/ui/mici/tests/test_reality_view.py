@@ -15,7 +15,7 @@ def view_checks():
   from opendbc.car.structs import car
   import openpilot.cereal.messaging as messaging
   from openpilot.common.prefix import OpenpilotPrefix
-  from openpilot.selfdrive.modeld.parallax.reality import memory
+  from openpilot.selfdrive.modeld.parallax.reality import memory, pose
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
   with OpenpilotPrefix():
     from openpilot.selfdrive.ui.mici.onroad import augmented_road_view, navigation, reality_view
@@ -24,7 +24,7 @@ def view_checks():
     gui_app.init_window("reality view test")
     gear = car.CarState.GearShifter
     now, state = [100.0], SimpleNamespace(vEgo=0.0, gearShifter=gear.drive, brakePressed=True, leftBlinker=False, rightBlinker=False)
-    sm = MagicMock(updated={'modelV2': False})
+    sm = MagicMock(updated={'modelV2': False, 'cameraOdometry': False})
     sm.__getitem__.return_value = state
 
     def finger(widget, *xs, down=0.0):
@@ -93,34 +93,29 @@ def view_checks():
         assert 35 < abs(np.degrees(view._swiped)) < 52, (share, speed, np.degrees(view._swiped))
         wait(view, 20)
 
-      # half way around the car and up: back in steps, each only when the picture of the step before is there
-      pictures = SimpleNamespace(newest=lambda: (0, None, seen[-1], 0, 0.0))
-      view._pictures, seen = pictures, [(0.0, 3.7)]
+      # half way around the car and up: it glides back, slowly at both ends
       for _ in range(4):
         finger(view, 60, 60 + reality_view.WIDTH * 0.8, down=20.0)()
-      seen.append((view.angle, view.height))
       start = view.angle, view.height
-      wait(view, 5)
-      first = view.angle, view.height
-      assert 0 < abs(first[0]) < abs(start[0]) and 3.7 < first[1] < start[1]
-      wait(view, 10)
-      assert (view.angle, view.height) == first  # its picture is not there yet
-      seen.append(start)  # a picture that was begun before the step
-      wait(view, 1)
-      assert (view.angle, view.height) == first
-      while view._glide is not None:
-        seen.append((view.angle, view.height))
-        wait(view, 0.1)
-      angles = np.array([a for a, _ in seen[2:]] + [view.angle])
-      turns = -np.diff(np.abs(angles))
-      turns = turns[turns > 0]
-      assert len(turns) > 2 and turns.max() <= reality_view.GLIDE_ANGLE + 1e-6 and turns[0] < turns.max() > turns[-1]
-      assert view.angle == 0 and np.isclose(view.height, 3.7)
+      wait(view, reality_view.RETURN_SECONDS - 0.1)
+      assert (view.angle, view.height) == start and view._wish().angle == start[0]
+      angles, asked = [], []
+      for _ in range(4 * gui_app.target_fps):
+        wait(view, 1 / gui_app.target_fps)
+        angles.append(view.angle)
+        asked.append(view._wish().angle)
+      speeds = np.abs(np.diff(angles)) * gui_app.target_fps
+      assert (np.diff(np.abs(angles)) <= 1e-9).all() and view.angle == 0 and np.isclose(view.height, 3.7)
+      assert speeds.max() < 1.05 * reality_view.GLIDE_ANGLE and np.abs(np.diff(speeds)).max() < 0.1 * speeds.max()
+      # the pictures are asked for where the view will be when the screen shows them
+      later = round(reality_view.LEAD_SECONDS * gui_app.target_fps)
+      assert np.abs(np.array(asked[:-later]) - angles[later:]).max() < 0.4 * np.abs(np.array(angles[:-later]) - angles[later:]).max()
+      assert asked[-1] == 0
 
       for _ in range(3):
         finger(view, 60, 450)()
       wait(view, 4)
-      assert view._glide is not None
+      assert view._glide is not None and view.angle != 0
       held = view.angle
       up = finger(view, 200, 200)  # a new touch ends it
       wait(view, 10)
@@ -185,7 +180,7 @@ def view_checks():
                            acceleration=SimpleNamespace(x=[]))
     live = {'carState': SimpleNamespace(brakePressed=False, leftBlinker=False, rightBlinker=False, gearShifter=gear.drive, vEgo=10.0),
             'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(accel=0.0)), 'modelV2': plan}
-    sm = MagicMock(updated={'modelV2': True})
+    sm = MagicMock(updated={'modelV2': True, 'cameraOdometry': False})
     sm.__getitem__.side_effect = live.__getitem__
     with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
       for k in range(60):
@@ -197,7 +192,7 @@ def view_checks():
 
     # a standing car's short plan is not shown. One that jumps in length fades, and a longer one has its full strength
     messages = {'carState': state, 'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(accel=0.0))}
-    sm = MagicMock(updated={'modelV2': True})
+    sm = MagicMock(updated={'modelV2': True, 'cameraOdometry': False})
     sm.__getitem__.side_effect = messages.__getitem__
     with patch.object(reality_view.ui_state, 'sm', sm), patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
       view, strengths = reality_view.RealityView(), []
@@ -217,7 +212,7 @@ def view_checks():
     layers[0] = 255
     messages = {'carState': state, 'navModelInput': SimpleNamespace(picture=zlib.compress(layers.tobytes()), roadsOnly=False),
                 'carOutput': SimpleNamespace(actuatorsOutput=SimpleNamespace(accel=0.0))}
-    sm = MagicMock(updated={'modelV2': False, 'navModelInput': True}, valid={'navModelInput': True})
+    sm = MagicMock(updated={'modelV2': False, 'cameraOdometry': False, 'navModelInput': True}, valid={'navModelInput': True})
     sm.__getitem__.side_effect = messages.__getitem__
     with tempfile.TemporaryDirectory() as folder, patch.object(memory, 'FOLDER', folder), patch.object(reality_view.ui_state, 'sm', sm), \
          patch.object(reality_view.ui_state, 'reality_view', True):
@@ -233,15 +228,18 @@ def view_checks():
       assert view.ready
       net.write(drawn // 3, memory.Wish())
       with patch.object(reality_view.rl, 'get_time', side_effect=lambda: now[0]):
-        view._render(rect)
+        def shown():
+          for _ in reality_view.AT_REST:  # the street moves once in so many frames
+            rl.begin_drawing()
+            view._render(rect)
+            pixels = rl.cpu.screen()[::-1, :, :3].astype(int)
+            rl.end_drawing()
+          return pixels
+        assert (shown()[5, 5] == 30).all()
         net.write(drawn, memory.Wish())
-        for part in (0.0, 0.5, 1.0):  # the one before fades out
-          rl.begin_drawing()
-          view._render(rect)
-          shown = rl.cpu.screen()[::-1, :, :3].astype(int)
-          rl.end_drawing()
-          assert np.abs(shown[5, 5] - (30 + 60 * part)).max() <= 2 + 60 / reality_view.FADE_STEPS / 2
-          now[0] += reality_view.FADE_SECONDS / 2
+        steps = np.array([shown()[5, 5, 0] for _ in range(7)])  # the one before fades out
+        assert (np.diff(steps) >= 0).all() and steps[-1] == 90 and np.abs(np.unique(steps) - (30, 50, 70, 90)).max() <= 2, steps
+        assert (shown()[160:190, 260:280] == (30, 60, 200)).all()  # our car
       # each picture has the path of its own moment: the way of now is another one
       slowing = np.interp(reality_view.SLOPES_AT, (6.0, 12.0), (0.0, -3.0))
       ahead, aside = np.stack((np.arange(33.0), np.zeros(33), np.zeros(33)), 1), np.stack((np.arange(33.0), np.arange(33.0), np.zeros(33)), 1)
@@ -255,8 +253,7 @@ def view_checks():
         sm.updated['navModelInput'] = False
         now[0] += memory.BEHIND
         panel._update_model_map()
-      view._render(rect)
-      view._before = None
+      view._shown = None
       rl.begin_drawing()
       view._render(rect)
       panel._draw_view_map(rect)
@@ -269,6 +266,7 @@ def view_checks():
       for ours in (True, False):
         with patch.object(reality_view.ui_state, 'has_longitudinal_control', ours), \
              patch.object(view._status, 'color', return_value=rl.BLANK), patch.object(view._status, 'weight', return_value=1.0):
+          view._shown = None
           rl.begin_drawing()
           view._render(rect)
           path = rl.cpu.screen()[::-1, 266:270, :3].astype(int).mean(1)
@@ -278,7 +276,7 @@ def view_checks():
       # the path fades by the m along it: a straight road as before, and a U-turn stays clear from every side, also where it leaves the screen
       straight, bow = np.stack((np.arange(91.0), np.zeros(91), np.zeros(91)), 1), np.linspace(0, 1.3 * np.pi, 60)
       meters = np.linspace(reality_view.PATH_START, reality_view.PATH_END, 60)
-      rows = reality_view.project(np.column_stack((meters, 0 * meters, 0 * meters)), *reality_view.swung(0.0))[0][:, 1]
+      rows = pose.project(np.column_stack((meters, 0 * meters, 0 * meters)), *pose.swung(0.0))[0][:, 1]
       up_the_screen = (rows - rows[0]) / (rows[-1] - rows[0])
       np.testing.assert_allclose(reality_view.clear_at(meters, reality_view.shown_part(straight)[1]),
                                  np.interp(up_the_screen, reality_view.PATH_STOPS, reality_view.PATH_ALPHAS), atol=0.02)
@@ -287,10 +285,12 @@ def view_checks():
         with patch.object(view._status, 'color', return_value=rl.BLANK), patch.object(view._status, 'weight', return_value=1.0):
           rl.begin_drawing()
           rl.clear_background(rl.BLACK)
-          view._draw_path(rect, view._shown._replace(path=u_turn, outline=reality_view.outline_of(u_turn, seen_from), accels=None), 1.0)
+          points, colors = view._path_of(view._now()._replace(path=u_turn, strength=1.0), seen_from)
+          rl.cpu.target_raylib()
+          rl.cpu.triangles(points, colors, rl.cpu.TRIANGLE_STRIP)
           path = rl.cpu.screen()[::-1, :, 1].astype(int)
           rl.end_drawing()
-        (x, y), depth = (v.T for v in reality_view.project(u_turn[20:], *reality_view.swung(*seen_from)))
+        (x, y), depth = (v.T for v in pose.project(u_turn[20:], *pose.swung(*seen_from)))
         on_screen = (depth > 2) & (x > 1) & (x < reality_view.WIDTH - 1) & (y > 3) & (y < 237)
         shown = [path[int(b) - 2:int(b) + 3, int(a)].max() for a, b in zip(x[on_screen], y[on_screen], strict=True)]  # it is only 2 px high far away
         assert len(shown) > 5 and min(shown) > 50, (seen_from, shown)
