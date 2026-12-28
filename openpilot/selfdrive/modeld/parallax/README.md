@@ -130,6 +130,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
   driving and the takeovers. Same net and inputs.
 - V4.4.1: the second round of practice in Shim. It goes on from V4.4.0. The teacher now steers back the way the driver does, and there are more lessons at speed:
   slowing down, stopping, a slower car ahead, fast bends. One row in five is such a lesson. Same net and inputs. The model to go back to is V4.4.0.
+- V4.4.3: two rounds of practice in Shim, from V4.3.1 again. 966 new practice drives (668 by V4.3.1, 298 by the first round's model) lie beside the earlier 1,228, 63 of the places are new, and the
+  lessons are drawn evenly over speed and left and right. One row in three is a lesson. The blinker input stays on up to 3 s longer after some lane changes. Same net and inputs. The model to go back to is V4.4.1.
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

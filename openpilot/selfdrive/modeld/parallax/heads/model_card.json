@@ -1,15 +1,15 @@
 {
-  "name": "V4.4.1",
-  "id": "ee01cd939789",
-  "date": "2026-12-27",
-  "summary": "Second round of practice in the simulator. To go back: V4.4.0",
+  "name": "V4.4.3",
+  "id": "cc6e7c999612",
+  "date": "2026-12-28",
+  "summary": "Two rounds of varied practice in the simulator. To go back: V4.4.1",
   "sections": [
     {
       "title": "better",
       "items": [
-        "Curves: closer to your path",
-        "Learned normal driving better",
-        "More practice at higher speed"
+        "966 new practice drives",
+        "Even: slow and fast, left, right",
+        "Blinker may stay on 3 s longer"
       ]
     },
     {
