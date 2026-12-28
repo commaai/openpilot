@@ -33,7 +33,11 @@ enum AVPixelFormat get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *
 
 struct DecoderManager {
   VideoDecoder *acquire(CameraType type, AVCodecParameters *codecpar, bool hw_decoder) {
-    auto key = std::tuple(type, codecpar->width, codecpar->height);
+    // Device replay can fall back to an H.264 qcamera segment. V4L only supports HEVC.
+    if (!Hardware::PC() && codecpar->codec_id != AV_CODEC_ID_HEVC) {
+      hw_decoder = false;
+    }
+    auto key = std::tuple(type, codecpar->width, codecpar->height, codecpar->codec_id, hw_decoder);
     std::unique_lock lock(mutex_);
     if (auto it = decoders_.find(key); it != decoders_.end()) {
       return it->second.get();
@@ -50,14 +54,14 @@ struct DecoderManager {
     }
 
     if (!decoder->open(codecpar, hw_decoder)) {
-      decoder.reset(nullptr);
+      return nullptr;
     }
     decoders_[key] = std::move(decoder);
     return decoders_[key].get();
   }
 
   std::mutex mutex_;
-  std::map<std::tuple<CameraType, int, int>, std::unique_ptr<VideoDecoder>> decoders_;
+  std::map<std::tuple<CameraType, int, int, AVCodecID, bool>, std::unique_ptr<VideoDecoder>> decoders_;
 };
 
 DecoderManager decoder_manager;
@@ -276,8 +280,7 @@ bool V4LVideoDecoder::open(AVCodecParameters *codecpar, bool hw_decoder) {
   }
   width = codecpar->width;
   height = codecpar->height;
-  v4l_decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC);
-  return true;
+  return v4l_decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC);
 }
 
 bool V4LVideoDecoder::decode(FrameReader *reader, int idx, VisionBuf *buf) {
