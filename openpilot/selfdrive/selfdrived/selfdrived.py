@@ -46,6 +46,12 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 
+def get_personality(params: Params, fallback: int = log.LongitudinalPersonality.standard) -> int:
+  """Ignore unknown enum values persisted by a branch with different personalities."""
+  personality = params.get("LongitudinalPersonality", return_default=True)
+  return personality if personality in LONGITUDINAL_PERSONALITY_MAP else fallback
+
+
 class SelfdriveD:
   def __init__(self, CP=None):
     self.params = Params()
@@ -126,7 +132,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+    self.personality = self._personality_param = get_personality(self.params)
     self.recalibrating_seen = False
     self.startup_cruise_checked = False
     self.dm_lockout_set = False
@@ -582,7 +588,7 @@ class SelfdriveD:
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      personality = get_personality(self.params, self._personality_param)
       if personality != self._personality_param:
         self.personality = self._personality_param = personality
       time.sleep(0.1)
