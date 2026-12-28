@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
-import base64
 import ctypes
 import gc
 from functools import cached_property
@@ -17,7 +16,6 @@ from tinygrad.uop.ops import UOp
 if TYPE_CHECKING:
   from tinygrad.runtime.ops_amd import AMDDevice
 import math
-import pickle
 import threading
 import time
 import numpy as np
@@ -42,6 +40,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.output_slices import model_output_slices
 from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, wait_for_chestnut
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -160,7 +159,7 @@ class ModelState:
     self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
-    self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    self.output_slices = model_output_slices(jits)
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
