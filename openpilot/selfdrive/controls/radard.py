@@ -252,8 +252,6 @@ class RadarD:
 
 # fuses camera and radar data for best lead detection
 def main() -> None:
-  config_realtime_process(6, Priority.CTRL_LOW)
-
   # wait for stats about the car to come in from controls
   cloudlog.info("radard is waiting for CarParams")
   CP = messaging.log_from_bytes(Params().get("CarParams", block=True), car.CarParams)
@@ -264,6 +262,9 @@ def main() -> None:
   pm = messaging.PubMaster(['radarState'])
 
   RD = RadarD(CP.radarDelay)
+
+  # after the setup: it takes milliseconds, which would delay camerad's frame timestamps on this core
+  config_realtime_process(6, Priority.CTRL_LOW)
 
   while 1:
     sm.update()

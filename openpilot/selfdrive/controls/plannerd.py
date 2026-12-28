@@ -9,8 +9,6 @@ import openpilot.cereal.messaging as messaging
 
 
 def main():
-  config_realtime_process(6, Priority.CTRL_LOW)
-
   cloudlog.info("plannerd is waiting for CarParams")
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
@@ -21,6 +19,9 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'])
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters'],
                            poll='modelV2')
+
+  # after the setup: it takes milliseconds, which would delay camerad's frame timestamps on this core
+  config_realtime_process(6, Priority.CTRL_LOW)
 
   while True:
     sm.update()
