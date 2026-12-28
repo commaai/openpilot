@@ -168,6 +168,8 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
+# TEMPORARY: until https://github.com/commaai/dependencies/pull/129 is published
+comma-deps-fastcapnp = { git = "https://github.com/commaai/dependencies", branch = "fastcapnp", subdirectory = "fastcapnp" }
 # SCons owns the native build; an editable install would shadow it with a stale .so
 msgq-ipc = { path = "msgq_repo", package = false }
 opendbc = { path = "opendbc_repo", editable = true }
