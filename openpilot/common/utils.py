@@ -7,6 +7,8 @@ import time
 import functools
 import zstandard as zstd
 
+from openpilot.common.moving_average import MovingAverage  # noqa: F401  # moved, forks import it from here
+
 LOG_COMPRESSION_LEVEL = 10  # little benefit up to level 15. level ~17 is a small step change
 
 class Timer:
