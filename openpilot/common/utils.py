@@ -7,6 +7,8 @@ import time
 import functools
 import zstandard as zstd
 
+from openpilot.common.moving_average import MovingAverage  # noqa: F401  # moved, forks import it from here
+
 LOG_COMPRESSION_LEVEL = 10  # little benefit up to level 15. level ~17 is a small step change
 
 class Timer:
@@ -43,32 +45,6 @@ def sudo_write(val: str, path: str) -> None:
     except PermissionError:
       # fallback for debugfs files
       subprocess.run(f"sudo su -c 'echo {val} > {path}'", shell=True)
-
-
-class MovingAverage:
-  def __init__(self, window_size: int):
-    self.window_size: int = window_size
-    self.buffer: list[float] = [0.0] * window_size
-    self.index: int = 0
-    self.count: int = 0
-    self.sum: float = 0.0
-
-  def add_value(self, new_value: float):
-    # Update the sum: subtract the value being replaced and add the new value
-    self.sum -= self.buffer[self.index]
-    self.buffer[self.index] = new_value
-    self.sum += new_value
-
-    # Update the index in a circular manner
-    self.index = (self.index + 1) % self.window_size
-
-    # Track the number of added values (for partial windows)
-    self.count = min(self.count + 1, self.window_size)
-
-  def get_average(self) -> float:
-    if self.count == 0:
-      return float('nan')
-    return self.sum / self.count
 
 
 class CallbackReader:

@@ -4,14 +4,14 @@ from msgq import fake_event_handle, drain_sock_raw, MultiplePublishersError, Ipc
                  set_fake_prefix, get_fake_prefix, delete_fake_prefix, wait_for_one_event
 import msgq
 import os
-import capnp
+import fastcapnp as capnp
 import time
 
 from typing import Union
 
 from openpilot.cereal import log
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.utils import MovingAverage
+from openpilot.common.moving_average import MovingAverage
 
 __all__ = (
   "NO_TRAVERSAL_LIMIT",

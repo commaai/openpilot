@@ -1,3 +1,5 @@
+import fastcapnp
+
 Import('env', 'common', 'msgq')
 
 cereal_dir = Dir('.')
@@ -7,9 +9,15 @@ gen_dir = Dir('gen')
 schema_files = ['log.capnp', 'deprecated.capnp', 'custom.capnp']
 car_capnp = '#opendbc_repo/opendbc/car/car.capnp'
 all_output = schema_files + ['car.capnp']
-env.Command([f'gen/cpp/{s}.c++' for s in all_output] + [f'gen/cpp/{s}.h' for s in all_output],
-            schema_files + [car_capnp],
-            f"capnpc --src-prefix={cereal_dir.path} --src-prefix=opendbc_repo/opendbc/car --import-path=opendbc_repo/opendbc/car $SOURCES -o c++:{gen_dir.path}/cpp/")
+gen = env.Command([f'gen/cpp/{s}.c++' for s in all_output] + [f'gen/cpp/{s}.h' for s in all_output],
+                  schema_files + [car_capnp],
+                  f"python3 -m fastcapnp.capnpc -I opendbc_repo/opendbc/car -o {gen_dir.path}/cpp $SOURCES")
+env.Depends(gen, Glob(f'{fastcapnp.DIR}/*.*') + Glob(f'{fastcapnp.DIR}/lib/*.py'))  # the compiler
+env.Depends(gen, '#opendbc_repo/opendbc/car/include/c++.capnp')  # imported by the schemas
+
+# fastcapnp's runtime, built from source to get our flags
+capnp = env.Library('gen/capnp', [env.Object(f'gen/{File(f).name}.o', f) for f in fastcapnp.SOURCES])
+Export('capnp')
 
 cereal = env.Library('cereal', [f'gen/cpp/{s}.c++' for s in all_output])
 
