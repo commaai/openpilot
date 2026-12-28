@@ -8,8 +8,6 @@ from openpilot.cereal import messaging
 from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.selfdrive.ui.layouts.main import MainLayout
-from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 BIG_UI = gui_app.big_ui()
@@ -41,9 +39,12 @@ def main():
   sys.setswitchinterval(0.001)
 
   gui_app.init_window("UI")
+  # only the device's own UI: the other one's screens are never built here
   if BIG_UI:
+    from openpilot.selfdrive.ui.layouts.main import MainLayout
     MainLayout()
   else:
+    from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
     MiciMainLayout()
 
   pm = messaging.PubMaster(['uiDebug'])
