@@ -52,7 +52,7 @@ class CabinCameraDialog(CameraView):
     is_rhd = driver_state.wheelOnRightProb > 0.5
     driver_data = driver_state.rightDriverData if is_rhd else driver_state.leftDriverData
     face_detect = driver_data.faceProb > 0.7
-    if not face_detect:
+    if not face_detect or len(driver_data.facePosition) != 2 or len(driver_data.faceOrientationStd) < 2:
       return
 
     # Get face position and orientation

@@ -129,7 +129,10 @@ class AugmentedRoadView(CameraView):
     # Update device camera if not already set
     sm = ui_state.sm
     if not self.device_camera and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
-      self.device_camera = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      # Old replays may lack both IDs. Keep the display fallback until a known pair arrives.
+      self.device_camera = DEVICE_CAMERAS.get((str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor)))
+      if self.device_camera is not None:
+        self._cached_matrix = None
 
     # Check if camera calibration data is available and valid
     if not (sm.updated["extrinsicsCalibration"] and sm.valid['extrinsicsCalibration']):
