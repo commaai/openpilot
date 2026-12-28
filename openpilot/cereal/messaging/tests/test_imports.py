@@ -10,14 +10,11 @@ ALLOWED = {
   "openpilot.common", "openpilot.common.moving_average",
   "opendbc", "msgq", "msgq._ipc",
   "fastcapnp", "fastcapnp._core", "fastcapnp.lib", "fastcapnp.lib.capnp",
-  # standard library, from fastcapnp and msgq
-  "binascii",
-  "_typing", "atexit", "collections.abc", "contextlib", "typing", "typing.io", "typing.re",
-  "_collections", "_functools", "_operator", "collections", "enum", "functools", "keyword", "operator", "reprlib", "types",
 }
 
+# What the standard library imports itself depends on the Python version, so these are loaded before counting.
 IMPORT = """
-import sys
+import atexit, binascii, contextlib, enum, os, sys, time, typing
 before = set(sys.modules)
 import openpilot.cereal.messaging
 print(*set(sys.modules) - before)
