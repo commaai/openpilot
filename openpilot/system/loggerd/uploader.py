@@ -204,8 +204,8 @@ class Uploader:
       # tag file as uploaded
       try:
         setxattr(fn, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE)
-      except OSError:
-        cloudlog.event("uploader_setxattr_failed", exc=last_exc, key=key, fn=fn, sz=sz)
+      except OSError as e:
+        cloudlog.event("uploader_setxattr_failed", exc=(e, traceback.format_exc()), key=key, fn=fn, sz=sz)
 
     return success
 

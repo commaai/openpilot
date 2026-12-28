@@ -163,6 +163,26 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
+  def test_upload_marker_failure(self, mocker):
+    uploader = Uploader("0000000000000000", Paths.log_root())
+    missing = FileNotFoundError("recording removed")
+    mocker.patch("openpilot.system.loggerd.uploader.setxattr", side_effect=missing)
+    event = mocker.patch.object(cloudlog, "event")
+    send = mocker.patch.object(uploader, "do_upload", return_value=mocker.Mock(status_code=412))
+
+    path = self.make_file_with_data(self.seg_dir, "qlog", size_mb=0)
+    # The deleter can remove a file before its marker is written, even
+    # when the file was empty or too large to send in the first place.
+    for size in (0, 100_000_000, 1):
+      with self.subTest(size=size):
+        with path.open("wb") as f:
+          f.truncate(size)
+        assert uploader.step(0, False) is True
+        assert event.call_args.args[0] == "uploader_setxattr_failed"
+        exc = event.call_args.kwargs["exc"]
+        assert exc is not None and exc[0] is missing
+    send.assert_called_once()
+
   def test_clear_locks_on_startup(self, mocker):
     f_paths = self.gen_files(lock=True, boot=False)
     locks_cleared = threading.Event()
