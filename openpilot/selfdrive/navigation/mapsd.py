@@ -11,7 +11,7 @@ from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.helpers import DrivenDistance, latest_gps_source
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
 from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, RouteTracker
@@ -27,6 +27,7 @@ class MapsD:
     self.route = np.empty((0, 2))
     self.prefetched = False
     self.retry_at = 0.0
+    self.driven = DrivenDistance()
     self._explicit_window = heading_half_window
     self._model_path = model_path
     self._chestnut = False
@@ -58,6 +59,7 @@ class MapsD:
         self.route = route
         self.tracker = RouteTracker(route, self.heading_half_window) if len(route) >= 2 else None  # progress along the route starts over
         self.prefetched = False
+    self.driven.update(sm['carState'].vEgo)
     now = time.monotonic()
     source = latest_gps_source(sm)
     try:
@@ -72,8 +74,10 @@ class MapsD:
         if source is not None:
           gps = sm[source]
           # As in training, the map is centered on the route and headed along it, not at the GPS fix.
-          image, valid = self.renderer.render(*self.tracker.snap(gps.longitude, gps.latitude), self.route)
-          if valid:
+          progress, off_route = self.tracker.locate(gps)
+          pose = self.tracker.pose(progress + self.driven.since_fix(sm.recv_time[source]))
+          image, valid = self.renderer.render(*pose, self.route)
+          if valid and not off_route:
             return image, sm.logMonoTime[source]
     except Exception:  # a failed fetch, or a corrupt cached tile
       cloudlog.exception('mapsd.render_failed')
@@ -90,7 +94,7 @@ class MapsD:
 
 def main():
   rk = Ratekeeper(20.0)
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute', 'modelV2'],
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute', 'modelV2', 'carState'],
                            ignore_alive=['modelV2'], ignore_avg_freq=['modelV2'], ignore_valid=['modelV2'])
   server = VisionIpcServer('mapsd')
   server.create_buffers_with_sizes(VisionStreamType.VISION_STREAM_MAP, 4, SIZE, SIZE, SIZE * SIZE, SIZE, SIZE * SIZE)

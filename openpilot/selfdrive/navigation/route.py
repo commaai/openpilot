@@ -7,6 +7,10 @@ METERS_PER_DEGREE = 2 * np.pi * 6371008.8 / 360  # mean Earth radius, as Mapbox 
 # the ego is projected onto the route, the frame is centered there and headed along the route's tangent.
 PROJECTION_WINDOW = (-30.0, 100.0)  # meters around the previous progress to search; a loop cannot capture the ego
 HEADING_HALF_WINDOW = 50.0  # meters; the heading is the chord of the route this far behind and ahead
+OFF_ROUTE_DISTANCE = 15.0  # meters from the route
+OFF_ROUTE_ANGLE = 60.0  # degrees between the car's course and the route
+OFF_ROUTE_HALF_WINDOW = 10.0  # meters; as HEADING_HALF_WINDOW, short enough to follow a turn
+OFF_ROUTE_MIN_SPEED = 3.0  # m/s, a GPS course is noise below it
 
 
 def local_meters(points, origin) -> np.ndarray:
@@ -65,13 +69,19 @@ class RouteTracker:
     """Advance to the nearest spot on the route within the window ahead of the previous progress."""
     return self.project_with_error(longitude, latitude)[0]
 
-  def pose(self, progress: float) -> tuple[float, float, float]:
+  def pose(self, progress: float, half_window: float | None = None) -> tuple[float, float, float]:
     """(longitude, latitude, bearing) on the route at a progress, headed along the +-window chord."""
-    w = self.heading_half_window
+    w = self.heading_half_window if half_window is None else half_window
     ends = np.clip([progress - w, progress, progress + w], 0, self.distance[-1])
     (lon0, lon, lon1), (lat0, lat, lat1) = (np.interp(ends, self.distance, self.route[:, axis]) for axis in (0, 1))
     bearing = np.degrees(np.arctan2((lon1 - lon0) * np.cos(np.radians(lat0)), lat1 - lat0)) % 360
     return float(lon), float(lat), float(bearing)
+
+  def locate(self, gps) -> tuple[float, bool]:
+    """Advance to a GPS fix; return (progress, whether the car left the route: too far from it, or driving another way)."""
+    progress, lateral = self.project_with_error(gps.longitude, gps.latitude)
+    turned = abs((gps.bearingDeg - self.pose(progress, OFF_ROUTE_HALF_WINDOW)[2] + 180) % 360 - 180)
+    return progress, lateral > OFF_ROUTE_DISTANCE or (gps.speed > OFF_ROUTE_MIN_SPEED and turned > OFF_ROUTE_ANGLE)
 
   def snap(self, longitude: float, latitude: float) -> tuple[float, float, float]:
     return self.pose(self.project(longitude, latitude))

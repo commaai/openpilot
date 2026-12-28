@@ -11,11 +11,11 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.route import RouteTracker, local_meters
+from openpilot.selfdrive.navigation.helpers import DrivenDistance, latest_gps_source
+from openpilot.selfdrive.navigation.route import OFF_ROUTE_DISTANCE, RouteTracker, local_meters
 
 UPDATE_FREQ = 10.0  # Hz; matches GPS cadence and avoids 1 Hz maneuverDistance lag
-REROUTE_DISTANCE = 25.0  # meters from the full route before counting as off-route
+REROUTE_DISTANCE = 25.0  # meters from the destination, once reached, before the route ends
 MANEUVER_TRANSITION_THRESHOLD = 15.0  # meters past maneuver anchor, matching training hold_past_m
 REROUTE_TIME_MIN = 3.0  # seconds continuously off-route before triggering a reroute
 ROUTE_RESEND_PERIOD = 10.0  # seconds; a restarted mapsd gets the route within this
@@ -45,6 +45,8 @@ class RouteEngine:
 
     self.last_position = None  # (longitude, latitude)
     self.last_bearing = None
+    self.driven = DrivenDistance()
+    self.driven_since_fix = 0.0  # meters
 
     self.nav_destination = None
     self.step_idx = None
@@ -87,10 +89,12 @@ class RouteEngine:
   def update(self):
     self.sm.update(0)
 
+    self.driven.update(self.sm['carState'].vEgo)
     source = latest_gps_source(self.sm)
     if source is not None:
       gps = self.sm[source]
       self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      self.driven_since_fix = self.driven.since_fix(self.sm.recv_time[source])
     route = self.route
     try:
       self.recompute_route(gps_ok=source is not None)
@@ -180,7 +184,7 @@ class RouteEngine:
     self._ensure_tracker()
     assert self.tracker is not None and self.step_start_distances is not None and self.step_end_distances is not None
 
-    progress, _ = self.tracker.project_with_error(*self.last_position)
+    progress = self.tracker.project(*self.last_position) + self.driven_since_fix
 
     # Advance past maneuvers whose hold window has cleared before publishing the instruction.
     while self.step_idx + 1 < len(self.route) and (self.step_end_distances[self.step_idx] - progress) < -MANEUVER_TRANSITION_THRESHOLD:
@@ -252,7 +256,7 @@ class RouteEngine:
     assert self.tracker is not None
     _, lateral = self.tracker.project_with_error(*self.last_position)
     now = self.clock()
-    if lateral > REROUTE_DISTANCE:
+    if lateral > OFF_ROUTE_DISTANCE:  # mapsd hides the route from here on
       if self.off_route_since is None:
         self.off_route_since = now
       return (now - self.off_route_since) >= REROUTE_TIME_MIN - 1e-6
@@ -262,7 +266,7 @@ class RouteEngine:
 
 def main():
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState'])
 
   rk = Ratekeeper(UPDATE_FREQ)
   route_engine = RouteEngine(sm, pm)

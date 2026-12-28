@@ -21,13 +21,14 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.modeld.helpers import model_nav_heading_half_window, read_model_metadata
 from openpilot.selfdrive.modeld.modeld import gate_nav_inputs
+from openpilot.selfdrive.navigation.helpers import GPS_DELAY, DrivenDistance
 from openpilot.selfdrive.navigation.mapsd import MapsD
 from openpilot.selfdrive.navigation.navd import (
   MANEUVER_TRANSITION_THRESHOLD, RECOMPUTE_HOLD, REROUTE_TIME_MIN, ROUTE_RESEND_PERIOD, UPDATE_FREQ, RouteEngine, set_banner,
 )
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
-from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, RouteTracker
+from openpilot.selfdrive.navigation.route import HEADING_HALF_WINDOW, METERS_PER_DEGREE, RouteTracker
 from openpilot.selfdrive.navigation.tiles import RemoteTiles
 from openpilot.selfdrive.navigation.vector_tile import decode_lines, decode_roads
 
@@ -170,15 +171,16 @@ class TestEndToEnd(TileServerCase):
       {'geometry': {'coordinates': [[0, -0.01], [0, 0.01]]}, 'distance': 2224, 'duration': 100, 'bannerInstructions': []}])))
     with OpenpilotPrefix():
       pm = messaging.PubMaster(['navInstruction', 'navRoute', 'gpsLocationExternal'])
-      sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'])
+      sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute', 'carState'])
       values = {'NavDestination': dict(destination)}
-      navd = route_engine(messaging.SubMaster(['gpsLocation', 'gpsLocationExternal']), pm, values)
+      navd = route_engine(messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState']), pm, values)
       mapsd = MapsD()
       self.addCleanup(mapsd.close)
 
-      def frame(fix=True):
+      def frame(fix=True, longitude=0.0):
         gps = messaging.new_message('gpsLocationExternal', valid=True)
         gps.gpsLocationExternal.hasFix = fix
+        gps.gpsLocationExternal.longitude = longitude
         pm.send('gpsLocationExternal', gps)
         navd.update()
         sm.update(0)
@@ -200,6 +202,8 @@ class TestEndToEnd(TileServerCase):
       self.assertEqual(len(self.server.requests), fetched)  # the second route is served from the cache
       image, timestamp = frame(fix=False)
       self.assertFalse(image.any() or timestamp)  # black, not stale, without a fix
+      self.assertFalse(frame(longitude=20 * METER)[0].any())  # nor once the car left the route
+      self.assertEqual(frame()[0][128, 128], 128)
       self.api.get.assert_called_once()
       self.assertTrue(all('Range' in headers for headers in self.server.requests))
       self.assertTrue(all(headers['If-Match'] == self.server.etag for headers in self.server.requests[1:]))
@@ -272,7 +276,7 @@ class TestRouteEngine(unittest.TestCase):
     self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
     self.sm.logMonoTime = dict.fromkeys(self.sm.valid, time.monotonic_ns())
     self.sm.recv_time = dict.fromkeys(self.sm.valid, time.monotonic())
-    self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90)
+    self.sm.__getitem__.return_value = SimpleNamespace(hasFix=True, latitude=0, longitude=0, bearingDeg=90, vEgo=0.0)
     self.engine = route_engine(self.sm, self.pm, self.values, clock=lambda: self.now)
     self.engine.last_position, self.engine.last_bearing = (0, 0), 90
     distance = 111.195  # Mapbox's length of 0.001 degrees at the equator
@@ -426,7 +430,7 @@ class TestRouteEngine(unittest.TestCase):
     self.assertEqual(self.last_message('navInstruction').navInstruction.maneuverType, 'arrive')
 
     # 4. Genuinely missed 90 deg turn: driving straight north at 10 m/s past the 200 m corner MUST trigger reroute
-    # (2.5 s to exceed REROUTE_DISTANCE=25 m, then REROUTE_TIME_MIN=3.0 s continuously off-route -> fires at step_k=56).
+    # (1.5 s to exceed OFF_ROUTE_DISTANCE=15 m, then REROUTE_TIME_MIN=3.0 s continuously off-route -> fires at step_k=46).
     self.engine.set_route(steps)
     self.engine.off_route_since = None
     self.engine.last_position = (0, 200 * m)
@@ -439,8 +443,15 @@ class TestRouteEngine(unittest.TestCase):
         reroute_at_m = step_k
         break
     self.assertIsNotNone(reroute_at_m)
-    self.assertGreaterEqual(reroute_at_m, 55)
-    self.assertLessEqual(reroute_at_m, 57)
+    self.assertGreaterEqual(reroute_at_m, 45)
+    self.assertLessEqual(reroute_at_m, 47)
+
+  def test_instruction_at_the_car(self):
+    self.load_route()
+    self.engine.last_position = (0.0005, 0)
+    self.engine.driven_since_fix = 5.0
+    self.engine.send_instruction()
+    self.assertAlmostEqual(self.last_message('navInstruction').navInstruction.maneuverDistance, 0.0005 * METERS_PER_DEGREE - 5, delta=0.01)
 
   def test_failed_request_clears_route(self):
     self.load_route()
@@ -453,7 +464,7 @@ class TestRouteEngine(unittest.TestCase):
 
   def test_gps_source(self):
     fixes = {'gpsLocation': SimpleNamespace(hasFix=True, latitude=1, longitude=1, bearingDeg=180),
-             'gpsLocationExternal': SimpleNamespace(hasFix=True, latitude=2, longitude=2, bearingDeg=0)}
+             'gpsLocationExternal': SimpleNamespace(hasFix=True, latitude=2, longitude=2, bearingDeg=0), 'carState': SimpleNamespace(vEgo=0.0)}
     self.sm.__getitem__.side_effect = fixes.get
     self.sm.logMonoTime = {'gpsLocation': 2, 'gpsLocationExternal': 1}  # replayed logs are judged by receipt time
     with patch('requests.get', return_value=self.response):
@@ -585,6 +596,40 @@ class TestRouteTracking(unittest.TestCase):
     self.assertAlmostEqual(tracker.snap(9 * m, 150 * m)[2], 0, places=3)
     self.assertAlmostEqual(tracker.progress, 150, delta=0.5)
     self.assertAlmostEqual(RouteTracker(route).snap(9 * m, 150 * m)[2], 180, places=3)
+
+
+  def test_leaving_the_route(self):
+    m = METER
+    route = np.array([[0, 0], [0, 200 * m], [200 * m, 200 * m]])  # north 200m, then right
+
+    def left(points, bearing, speed=8.0):
+      tracker = RouteTracker(route)
+      return [tracker.locate(SimpleNamespace(longitude=x * m, latitude=y * m, bearingDeg=b, speed=speed))[1]
+              for (x, y), b in zip(points, np.broadcast_to(bearing, len(points)), strict=True)]
+
+    self.assertFalse(any(left([(8, y) for y in range(0, 190, 10)], 0)))  # another lane
+    angle = np.radians(np.arange(0, 91, 10))  # a wide turn and a tight one
+    for radius in (6, 15, 25):
+      turn = [(radius - radius * np.cos(a), 200 - radius + radius * np.sin(a)) for a in angle]
+      self.assertFalse(any(left(turn, np.degrees(angle))))
+    missed = left([(0, y) for y in range(190, 230, 2)], 0)  # straight on at the corner
+    self.assertEqual(missed.index(True), 13)  # 16 m past it
+    self.assertTrue(all(missed[13:]))
+    self.assertTrue(left([(0, 100)], 180)[0])  # on the road, the wrong way
+    self.assertFalse(left([(0, 100)], 180, speed=1.0)[0])  # a slow course is noise
+
+  def test_driven_since_fix(self):
+    with patch('time.monotonic') as clock:
+      clock.return_value = 0.0
+      driven = DrivenDistance()
+      for clock.return_value in np.arange(0, 2.0, 0.05):
+        driven.update(10.0)
+      now = clock.return_value
+      self.assertAlmostEqual(driven.since_fix(now), 10 * GPS_DELAY, places=5)
+      self.assertAlmostEqual(driven.since_fix(now - 0.1), 10 * (GPS_DELAY + 0.1), places=5)
+      for clock.return_value in np.arange(now, now + 1.0, 0.05):
+        driven.update(0.0)
+      self.assertAlmostEqual(driven.since_fix(clock.return_value), 0.0)
 
 
 class TestMetadataAndNavGating(unittest.TestCase):
