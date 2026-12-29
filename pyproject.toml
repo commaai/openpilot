@@ -79,6 +79,7 @@ submodules = [
   "rednose",
   "teleoprtc",
   "tinygrad",
+  "tinygrad[mesa] ; platform_machine == 'aarch64'",  # compiles the models for the device's GPU
 ]
 
 [project.urls]
@@ -166,6 +167,10 @@ python-preference = "only-managed"
 default-groups = ["standalone"]
 override-dependencies = [
   "opendbc",  # panda pins opendbc from git for standalone use; always use our submodule
+]
+
+constraint-dependencies = [
+  "libusb1 ==3.1.0", # recent versions segfault
 ]
 
 [tool.uv.sources]
