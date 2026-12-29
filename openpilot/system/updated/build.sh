@@ -27,18 +27,26 @@ function is_right_agnos() {
   grep -q "\"agnos\": \"$(cat /VERSION)\"" "$UPDATED/os.json"
 }
 
+function limit_memory() {
+  # without this, a build that needs too much freezes the whole device. with it, something in the build gets killed instead
+  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {printf \"%dK\", \$2 - 300000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs' "$1"
+}
+
 function build() {
   echo "step: getting dependencies"
   sync_venv
   for p in "${PACKAGES[@]}"; do ln -sfn "$p" "${p#*/}"; done
 
   echo "step: building"
-  # building with all cores can use too much memory, so retry with less
-  scons -j"${JOBS:-6}" || scons -j2 || scons -j1
+  # some files need 1 GB to compile. if it was too much, what's done stays done
+  scons -j"${JOBS:-4}" || scons -j2 || scons -j1
 }
 
 case "$1" in
-  "") build ;;
+  "")
+    if [ "$ROOT" != "/openpilot" ]; then limit_memory $$; fi  # that's in a slot, which has it already
+    build
+    ;;
 
   check)
     # this can't write anything to /data. it could be full, and that doesn't make openpilot broken
@@ -79,6 +87,8 @@ case "$1" in
     exec 3<&0
     (read -r <&3 || kill -9 0) &
     trap "kill $!" EXIT
+
+    limit_memory $$
 
     echo "step: copying"
     mkdir -p "$SLOT"

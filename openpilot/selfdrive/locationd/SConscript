@@ -1,5 +1,9 @@
 Import('env', 'rednose')
 
+# the generated code takes 1 GB to compile with full debug info. that's a lot when it's built on a device
+env = env.Clone()
+env.Append(CCFLAGS=["-g1"])
+
 # build ekf models
 rednose_gen_dir = 'models/generated'
 rednose_gen_deps = [
