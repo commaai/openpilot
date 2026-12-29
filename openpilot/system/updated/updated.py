@@ -26,6 +26,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import functools
 import hashlib
 import http.client
 import json
@@ -42,7 +43,7 @@ import urllib.request
 from collections import defaultdict
 from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -139,25 +140,178 @@ def read_json(path: Path) -> Any:
 
 # *** images ***
 #
-# A manifest has a list of partitions, and each is an image that's cut into 4K blocks. A block is stored once
-# and shared by all the images that have it, so an update is only the new ones.
+# This is what old versions need to be able to update, so it can never change: the URL in ENDPOINTS, and this manifest.
 #
-#   <store>/packs/<sha256>   zstd frames, each with some blocks
-#   <store>/images/<sha256>  the hash of every block, and what frame it's in
+#   {"format": 1, "build": {...}, "partitions": [{"name", "url", "size", "sha256"}, ...]}
 #
-# Block hashes are short since they're most of a small update. They're only for finding blocks: what gets
-# installed is checked with the sha256 of every extent. Those are in the image's file, and the manifest has its sha256.
-#
-# An image is for the partition with its name, from the start. "partition" and "offset" are for when it's not, like
-# openpilot's. "store" is for when it's in another store.
+# The url has the image, exactly as it gets written to the partition with that name. "partition" and "offset" are for
+# when it goes somewhere else, like openpilot. Everything else is optional, and "delta" is only there to download less.
+# If there's none, or it's another format, or it doesn't work, the whole image is downloaded instead.
 
 BLOCK = 4096
 EXTENT = 256 * BLOCK
-ENTRY = struct.Struct("<8sIB")  # hash, frame, index in the frame
 
 
 def sha256(data: bytes) -> str:
   return hashlib.sha256(data).hexdigest()
+
+
+def request(url: str, byte_range: str = "") -> http.client.HTTPResponse:
+  headers = {"User-Agent": "openpilot-updater"} | ({"Range": f"bytes={byte_range}"} if byte_range else {})
+  return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
+
+
+def backoff(attempt: int) -> None:
+  time.sleep(min(2 ** attempt / 10, 30))
+
+
+def fetch(url: str, start: int = 0, size: int | None = None, attempts: int = 10) -> bytes:
+  for attempt in range(attempts):
+    try:
+      with request(url, f"{start}-{start + size - 1}" if size is not None else "") as r:
+        data = r.read()
+      if size is None or len(data) == size:
+        return data
+    except urllib.error.HTTPError as e:
+      if e.code in (403, 404, 416):
+        raise
+    except (OSError, http.client.HTTPException):
+      pass
+    backoff(attempt)
+  raise ConnectionError(f"failed to download {url.partition('?')[0]}")
+
+
+@dataclass
+class Partition:
+  url: str
+  size: int
+  sha256: str
+  target: Path
+  offset: int
+  delta: "Delta | None" = None
+
+
+class Installer:
+  """Writes a manifest's images."""
+
+  def __init__(self, manifest: dict, source: Callable[[str], Path], target: Callable[[str], Path], progress: Progress):
+    """Works out what to do, without writing anything."""
+    if manifest["format"] != 1:
+      raise ValueError("this needs a newer updater")
+    self.progress = progress
+    self.partitions: list[Partition] = []
+    before, total = 0, sum(p["size"] for p in manifest["partitions"])
+    for entry in manifest["partitions"]:
+      name, size, offset = entry.get("partition", entry["name"]), entry["size"], entry.get("offset", 0)
+      p = Partition(entry["url"], size, entry["sha256"], target(name), offset)
+      with open(p.target, "rb") as f:
+        if f.seek(0, os.SEEK_END) < offset + size:
+          raise ValueError("this doesn't fit in the slot")
+
+      def report(step: int, done: int, n: int, before: int = before, size: int = size) -> None:
+        progress("checking", before + size * (step * n + done) // (4 * n), total)
+
+      if not self._is_right(p, functools.partial(report, 0)):
+        self.partitions.append(p)
+        if (delta := entry.get("delta", {})).get("format") == Delta.FORMAT:
+          try:
+            # what we're running can have openpilot at another offset
+            p.delta = Delta(delta, p, source(name), offset and (openpilot_offset(source(name)) or offset), report)
+          except ConnectionError:
+            raise
+          except Exception as e:
+            print(f"can't use the delta for {name}: {e!r}")
+      before += size
+    self.downloaded, self.download_size = 0, sum(p.delta.download_size if p.delta is not None else p.size for p in self.partitions)
+
+  def _is_right(self, p: Partition, report: Callable[[int, int], None]) -> bool:
+    with open(p.target, "rb") as f:
+      os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
+      f.seek(p.offset)
+      h, done = hashlib.sha256(), 0
+      while data := f.read(min(EXTENT, p.size - done)):
+        h.update(data)
+        report(done := done + len(data), p.size)
+    return h.hexdigest() == p.sha256
+
+  def _count(self, size: int) -> None:
+    self.downloaded += size
+    self.progress("downloading", self.downloaded, self.download_size)
+
+  def install(self) -> None:
+    resume = read_json(CACHE / "download")
+    (CACHE / "download").unlink(missing_ok=True)  # what's written from here on could be over it
+    fds: dict[Path, int] = {}
+    try:
+      for p in self.partitions:
+        if p.target not in fds:
+          fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
+      try:
+        for p in self.partitions:
+          if p.delta is not None:
+            p.delta.apply(fds[p.target], self.progress, self._count)
+      except ConnectionError:
+        raise  # it'll work another time, and that's a lot less to download
+      except Exception as e:
+        print(f"delta failed: {e!r}")
+
+      for p in self.partitions:
+        os.fsync(fds[p.target])
+        verify = functools.partial(self.progress, "verifying")
+        if p.delta is None or not self._is_right(p, verify):
+          self._download(p, fds[p.target], resume)
+          os.fsync(fds[p.target])
+          if not self._is_right(p, verify):
+            (CACHE / "download").unlink(missing_ok=True)
+            raise ValueError(f"{p.target.name} is wrong after writing it")
+    finally:
+      for fd in fds.values():
+        os.close(fd)
+
+  def _download(self, p: Partition, fd: int, resume: dict | None) -> None:
+    """The whole image. This works with any server, and continues where it was if the server can do that."""
+    key = [str(p.target), p.offset, p.sha256]
+    done = saved = resume["done"] if resume is not None and resume["key"] == key else 0
+    if p.delta is not None:
+      self.download_size = self.downloaded + p.size
+    self._count(done)
+    attempt = 0
+    while done < p.size:
+      try:
+        with request(p.url, f"{done}-" if done else "") as r:
+          if done and r.status != 206:
+            self._count(-done)
+            done = saved = 0
+          while data := r.read(min(EXTENT, p.size - done)):
+            os.pwrite(fd, data, p.offset + done)
+            done, attempt = done + len(data), 0
+            self._count(len(data))
+            if done - saved >= 32 * EXTENT:
+              os.fsync(fd)
+              (CACHE / "download").write_text(json.dumps({"key": key, "done": (saved := done)}))
+      except urllib.error.HTTPError as e:
+        if e.code in (403, 404, 416):
+          raise
+      except (OSError, http.client.HTTPException):
+        pass
+      if done < p.size:
+        if (attempt := attempt + 1) > 10:
+          raise ConnectionError(f"failed to download {p.url}")
+        backoff(attempt)
+
+
+# *** deltas ***
+#
+# An image is cut into 4K blocks. A block is stored once and shared by all the images that have it, so an update is only
+# the new ones. This can change in any release, with another number in "format".
+#
+#   <store>/packs/<sha256>   zstd frames, each with some blocks
+#   <store>/images/<sha256>  the hash of every block, and what frame it's in
+#
+# Block hashes are short since they're most of a small update. They're only for finding blocks, the result is always
+# checked with the image's sha256.
+
+ENTRY = struct.Struct("<8sIB")  # hash, frame, index in the frame
 
 
 def block_hashes(data: bytes) -> list[bytes]:
@@ -179,159 +333,85 @@ class Image:
       yield extent * EXTENT + i * BLOCK, *entry
 
 
-def fetch(url: str, start: int = 0, size: int | None = None, attempts: int = 10) -> bytes:
-  headers = {"User-Agent": "openpilot-updater"} | ({"Range": f"bytes={start}-{start + size - 1}"} if size is not None else {})
-  for attempt in range(attempts):
-    try:
-      with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
-        data = r.read()
-      if size is None or len(data) == size:
-        return data
-    except urllib.error.HTTPError as e:
-      if e.code in (403, 404, 416):
-        raise
-    except (OSError, http.client.HTTPException):
-      pass
-    time.sleep(min(2 ** attempt / 10, 30))
-  raise ConnectionError(f"failed to download {url.partition('?')[0]}")
+class Delta:
+  """Makes an image from what's already on the device, and a download of the rest."""
+  FORMAT = 1
 
+  def __init__(self, delta: dict, p: Partition, source: Path, source_offset: int, report: Callable[[int, int, int], None]):
+    self.store, self.offset, self.source, self.source_offset = delta["store"], p.offset, source, source_offset
+    if sha256(data := fetch(f"{self.store}/images/{delta['image']}")) != delta["image"]:
+      raise ValueError("corrupt download")
+    self.image = image = Image(data)
+    if image.size != p.size:
+      raise ValueError("this is for another image")
+    self.copies: list[tuple[int, int, int]] = []  # offset in the source, offset in the image, size
+    self.zeros: list[int] = []
+    self.downloads: dict[int, list[tuple[int, int]]] = defaultdict(list)  # frame: [(index in the frame, offset)]
 
-@dataclass
-class Partition:
-  image: Image
-  store: str
-  source: Path  # in the slot we're running from
-  target: Path
-  source_offset: int
-  target_offset: int
-  changed: list[int] = field(default_factory=list)                 # extents that aren't in the target yet
-  copies: list[tuple[int, int, int]] = field(default_factory=list)  # offset in the source, offset in the target, size
-  zeros: list[int] = field(default_factory=list)
-  downloads: dict[int, list[tuple[int, int]]] = field(default_factory=lambda: defaultdict(list))  # frame: [(index in the frame, offset)]
-
-
-class Installer:
-  """Writes a manifest's images, from what's already on the device and a download of the rest."""
-
-  def __init__(self, manifest: dict, source: Callable[[str], Path], target: Callable[[str], Path], progress: Progress):
-    """Works out what to copy and what to download, without writing anything."""
-    if manifest["format"] != 1:
-      raise ValueError("this needs a newer updater")
-    self.progress = progress
-    self.partitions: list[Partition] = []
-    self.requests: list[tuple[Partition, str, int, int, list[int]]] = []  # partition, pack, offset, size, frames in it
-    self.total = sum(p["size"] for p in manifest["partitions"])
-    for p in manifest["partitions"]:
-      store, name, offset = p.get("store", manifest["store"]), p.get("partition", p["name"]), p.get("offset", 0)
-      if sha256(data := fetch(f"{store}/images/{p['image']}")) != p["image"]:
-        raise ValueError("corrupt download")
-      # what we're running can have it at another offset
-      part = Partition(Image(data), store, source(name), target(name), offset and (openpilot_offset(source(name)) or offset), offset)
-      self._plan(part)
-      self.partitions.append(part)
-    self.download_size = sum(size for _, _, _, size, _ in self.requests)
-
-  def _hash(self, path: Path, offset: int, size: int, extents: list[int], f: Callable[[bytes], Any], report: Callable[[int, int], None]) -> dict[int, Any]:
-    with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
-      size = min(size, file.seek(0, os.SEEK_END) - offset)
-      extents = [i for i in extents if i * EXTENT < size]
-      out = {}
-      for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), offset + i * EXTENT)), extents), strict=True):
-        out[i] = h
-        report(len(out), len(extents))
-      return out
-
-  def _plan(self, p: Partition) -> None:
-    def report(step: int) -> Callable[[int, int], None]:
-      return lambda done, total: self.progress("checking", before + image.size * (step * total + done) // (3 * total), self.total)
-
-    image, extents = p.image, list(range(len(p.image.extents)))
-    before = sum(other.image.size for other in self.partitions)
-    with open(p.target, "rb") as f:
-      if f.seek(0, os.SEEK_END) < p.target_offset + image.size:
-        raise ValueError("this doesn't fit in the slot")
-    target = self._hash(p.target, p.target_offset, image.size, extents, sha256, report(0))
-    p.changed = [i for i in extents if target[i] != image.extents[i]]
-    if not p.changed:
-      return
+    def hash_extents(path: Path, offset: int, extents: list[int], f: Callable[[bytes], Any], step: int) -> dict[int, Any]:
+      with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
+        size = min(image.size, file.seek(0, os.SEEK_END) - offset)
+        extents = [i for i in extents if i * EXTENT < size]
+        out = {}
+        for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), offset + i * EXTENT)), extents), strict=True):
+          out[i] = h
+          report(step, len(out), len(extents))
+        return out
 
     # most of it is the same, in the same place. looking for what moved is slow, so only do it for the rest
-    source = self._hash(p.source, p.source_offset, image.size, extents, sha256, report(1))
+    everything = list(range(len(image.extents)))
+    target = hash_extents(p.target, p.offset, everything, sha256, 1)
+    current = hash_extents(source, source_offset, everything, sha256, 2)
     moved: dict[bytes, int] = {}
-    different = [i for i, h in source.items() if h != image.extents[i]]
-    for i, hashes in self._hash(p.source, p.source_offset, image.size, different, block_hashes, report(2)).items():
+    for i, hashes in hash_extents(source, source_offset, [i for i, h in current.items() if h != image.extents[i]], block_hashes, 3).items():
       moved.update((h, i * EXTENT + n * BLOCK) for n, h in enumerate(hashes))
-    for i in p.changed:
-      if source.get(i) == image.extents[i]:
-        p.copies.append((i * EXTENT, i * EXTENT, EXTENT))
+    for i in everything:
+      if target[i] == image.extents[i]:
+        continue
+      if current.get(i) == image.extents[i]:
+        self.copies.append((i * EXTENT, i * EXTENT, EXTENT))
         continue
       for offset, h, frame, index in image.blocks(i):
         if h == ZERO_BLOCK:
-          p.zeros.append(offset)
+          self.zeros.append(offset)
         elif h in moved:
-          p.copies.append((moved[h], offset, BLOCK))
+          self.copies.append((moved[h], offset, BLOCK))
         else:
-          p.downloads[frame].append((index, offset))
+          self.downloads[frame].append((index, offset))
 
     # get frames that are close to each other in one request
-    last = None
-    for frame in sorted(p.downloads, key=lambda i: image.frames[i]):
+    self.requests: list[tuple[str, int, int, list[int]]] = []  # pack, offset, size, frames in it
+    for frame in sorted(self.downloads, key=lambda i: image.frames[i]):
       pack, offset, size = image.frames[frame]
-      if last is not None and last[1] == pack and offset - (last[2] + last[3]) < 32 * 1024 and offset + size - last[2] < 4 * EXTENT:
-        last = (p, pack, last[2], offset + size - last[2], [*last[4], frame])
-        self.requests[-1] = last
-      else:
-        last = (p, pack, offset, size, [frame])
-        self.requests.append(last)
+      if self.requests:
+        last_pack, start, length, frames = self.requests[-1]
+        if last_pack == pack and offset - (start + length) < 32 * 1024 and offset + size - start < 4 * EXTENT:
+          self.requests[-1] = (pack, start, offset + size - start, [*frames, frame])
+          continue
+      self.requests.append((pack, offset, size, [frame]))
+    self.download_size = sum(size for _, _, size, _ in self.requests)
 
-  def install(self) -> None:
-    fds: dict[Path, int] = {}
-    try:
-      for p in self.partitions:
-        if p.target not in fds:
-          fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
-      self._copy(fds)
-      self._download(fds)
-      changed = sum(len(p.changed) for p in self.partitions)
-      for n, p in enumerate(self.partitions):
-        before = sum(len(other.changed) for other in self.partitions[:n])
-        # check what's really there, and not what's still in memory
-        os.fsync(fds[p.target])
-        os.posix_fadvise(fds[p.target], 0, 0, os.POSIX_FADV_DONTNEED)
-        written = self._hash(p.target, p.target_offset, p.image.size, p.changed, sha256,
-                             lambda done, _, before=before: self.progress("verifying", before + done, changed))
-        if any(written[i] != p.image.extents[i] for i in p.changed):
-          raise ValueError(f"{p.target.name} is wrong after writing it")
-    finally:
-      for fd in fds.values():
-        os.close(fd)
+  def apply(self, fd: int, progress: Progress, count: Callable[[int], None]) -> None:
+    with open(self.source, "rb") as source:
+      for n, (src, dst, size) in enumerate(self.copies):
+        os.pwrite(fd, os.pread(source.fileno(), min(size, self.image.size - dst), self.source_offset + src), self.offset + dst)
+        progress("copying", n + 1, len(self.copies))
+    for dst in self.zeros:
+      os.pwrite(fd, bytes(min(BLOCK, self.image.size - dst)), self.offset + dst)
 
-  def _copy(self, fds: dict[Path, int]) -> None:
-    done, total = 0, sum(len(p.copies) for p in self.partitions)
-    for p in self.partitions:
-      with open(p.source, "rb") as source:
-        for src, dst, size in p.copies:
-          os.pwrite(fds[p.target], os.pread(source.fileno(), min(size, p.image.size - dst), p.source_offset + src), p.target_offset + dst)
-          self.progress("copying", done := done + 1, total)
-      for offset in p.zeros:
-        os.pwrite(fds[p.target], bytes(min(BLOCK, p.image.size - offset)), p.target_offset + offset)
-
-  def _download(self, fds: dict[Path, int]) -> None:
-    def run(p: Partition, pack: str, start: int, size: int, frames: list[int]) -> int:
-      data = fetch(f"{p.store}/packs/{pack}", start, size)
+    def download(pack: str, start: int, size: int, frames: list[int]) -> int:
+      data = fetch(f"{self.store}/packs/{pack}", start, size)
       for frame in frames:
-        _, offset, length = p.image.frames[frame]
+        _, offset, length = self.image.frames[frame]
         blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + length])
-        for index, dst in p.downloads[frame]:
-          os.pwrite(fds[p.target], blocks[index * BLOCK:(index + 1) * BLOCK], p.target_offset + dst)
+        for index, dst in self.downloads[frame]:
+          os.pwrite(fd, blocks[index * BLOCK:(index + 1) * BLOCK], self.offset + dst)
       return size
 
-    done = 0
     with ThreadPoolExecutor(4) as pool:
       try:
-        for future in as_completed([pool.submit(run, *r) for r in self.requests]):
-          done += future.result()
-          self.progress("downloading", done, self.download_size)
+        for future in as_completed([pool.submit(download, *r) for r in self.requests]):
+          count(future.result())
       finally:
         pool.shutdown(cancel_futures=True)
 

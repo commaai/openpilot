@@ -9,22 +9,24 @@ the same one that os.json has.
   # add it to the store. only the blocks that aren't in the parents are new
   release_image.py publish app.img OUT --url https://... --parent old_manifest.json
 
-OUT/store has the files to upload, and OUT/manifest.json is what devices look for.
+OUT/store has the files to upload: the whole image, and what's needed for deltas. And OUT/manifest.json is what devices look for.
 AGNOS is published the same way, with --agnos VERSION instead of a build. Its manifest is os.json.
 """
 import argparse
 import functools
+import hashlib
 import json
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import zstandard
 
 from openpilot.system.updated import updated
-from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
+from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Delta, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
 
-APP_SIZE = 3 * 1024**3  # free space doesn't add to the download, but the updater reads all of it
+APP_SIZE = 4 * 1024**3  # while building, there's no free space in the release
 FRAME = 64  # blocks
 
 
@@ -53,15 +55,15 @@ def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
 
 def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents: list[dict], level: int = 19, agnos: dict | None = None) -> dict:
   """Returns the manifest. The store is a folder, which gets the files that are new. With agnos, the image is an app for it."""
-  for kind in ("packs", "images"):
+  for kind in ("raw", "packs", "images"):
     (store / kind).mkdir(parents=True, exist_ok=True)
 
   known: dict[bytes, tuple[str, int, int, int]] = {ZERO_BLOCK: ("", 0, 0, 0)}  # pack, offset, size, index in the frame
   for parent in parents:
     for p in parent["partitions"]:
-      if p.get("store", parent["store"]) != url:
+      if (delta := p.get("delta", {})).get("format") != Delta.FORMAT or delta["store"] != url:
         continue
-      image = Image(fetch(f"{url}/images/{p['image']}"))
+      image = Image(fetch(f"{url}/images/{delta['image']}"))
       for i in range(len(image.extents)):
         for _, h, frame, index in image.blocks(i):
           known.setdefault(h, (*image.frames[frame], index))
@@ -69,19 +71,21 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
   partitions: list[dict] = []
   where = {}
   if agnos is not None:
-    partitions = [{"store": agnos["store"]} | p for p in agnos["partitions"]]
+    partitions = list(agnos["partitions"])
     where = {"partition": "system", "offset": next(p["size"] for p in partitions if p["name"] == "system")}
   for name, path in images.items():
     # put the new blocks in a pack
     extents: list[str] = []
     blocks: list[bytes] = []
     new: dict[bytes, int] = {}
+    whole = hashlib.sha256()
     with open(path, "rb") as f:
       while extent := f.read(EXTENT):
         for n, h in enumerate(block_hashes(extent)):
           blocks.append(h)
           if h not in known and h not in new:
             new[h] = len(extents) * EXTENT + n * BLOCK
+        whole.update(extent)
         extents.append(sha256(extent))
       new_blocks = list(new.items())
       new_frames = [new_blocks[i:i + FRAME] for i in range(0, len(new_blocks), FRAME)]
@@ -103,10 +107,13 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     header = json.dumps({"size": path.stat().st_size, "extents": extents, "frames": list(frames)}).encode()
     data = zstandard.ZstdCompressor(level=level).compress(header + b"\n" + entries)
     (store / "images" / sha256(data)).write_bytes(data)
-    partitions.append({"name": name, **where, "size": path.stat().st_size, "image": sha256(data)})
+    raw = f"raw/{whole.hexdigest()}"
+    shutil.copyfile(path, store / raw)
+    partitions.append({"name": name, **where, "url": f"{url}/{raw}", "size": path.stat().st_size, "sha256": whole.hexdigest(),
+                       "delta": {"format": Delta.FORMAT, "store": url, "image": sha256(data)}})
     print(f"{name}: {offset / 1e6:.1f} MB of new blocks, {len(data) / 1e6:.1f} MB to list them all, " +
-          f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install", flush=True)
-  return {"format": 1, "store": url, "build": info, "partitions": partitions}
+          f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install, {path.stat().st_size / 1e6:.1f} MB without deltas", flush=True)
+  return {"format": 1, "build": info, "partitions": partitions}
 
 
 if __name__ == "__main__":

@@ -57,23 +57,28 @@ umount "$4/slot"
 
 class Store(http.server.SimpleHTTPRequestHandler):
   """Like the real one, with range requests. It can have some problems."""
-  sent = 0
+  sent = 0  # for deltas
+  sent_raw = 0
+  ranges = True
   drop_every = 0
-  corrupt = False
+  corrupt = ""
   requests = 0
 
   def log_message(self, format, *args):  # noqa: A002
     pass
 
   def do_GET(self):
+    self.get()
+
+  def get(self):
     Store.requests += 1
     path = Path(self.translate_path(self.path))
     if not path.is_file():
       return self.send_error(404)
     data = path.read_bytes()
-    if m := re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", "")):
-      data = data[int(m[1]):int(m[2]) + 1]
-    if Store.corrupt and "images" in self.path:
+    if m := re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "") if Store.ranges else ""):
+      data = data[int(m[1]):int(m[2] or len(data)) + 1]
+    if Store.corrupt and re.search(Store.corrupt, self.path):
       data = bytes(b ^ 1 for b in data)
     self.send_response(206 if m else 200)
     self.send_header("Content-Length", str(len(data)))
@@ -82,6 +87,7 @@ class Store(http.server.SimpleHTTPRequestHandler):
       data = data[:len(data) // 2]
     self.wfile.write(data)
     Store.sent += len(data) if "packs" in self.path else 0
+    Store.sent_raw += len(data) if "raw" in self.path else 0
 
 
 @unittest.skipIf(subprocess.run(["sudo", "-n", "losetup", "-f"], capture_output=True, check=False).returncode != 0, "needs to mount images")
@@ -98,8 +104,8 @@ class TestUpdated(unittest.TestCase):
     self.enterContext(mock.patch("time.sleep"))
     self.enterContext(OpenpilotPrefix())
 
-    Store.sent = Store.requests = Store.drop_every = 0
-    Store.corrupt = False
+    Store.sent = Store.sent_raw = Store.requests = Store.drop_every = 0
+    Store.corrupt, Store.ranges = "", True
     def serve(server: http.server.ThreadingHTTPServer) -> str:
       threading.Thread(target=server.serve_forever, daemon=True).start()
       self.addCleanup(server.server_close)
@@ -123,6 +129,7 @@ class TestUpdated(unittest.TestCase):
 
     self.files = {"agnos": os.urandom(8 * MB), "openpilot/model": os.urandom(4 * MB), "openpilot/code": os.urandom(10000)}
     self.agnos_size = AGNOS_SIZE
+    self.built_agnos: tuple = ()
     self.kernel = os.urandom(MB + 1234)  # not a multiple of the block size, like xbl
     git("init", "-q", str(self.tmp / "remote"))
     git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.tmp / "remote")
@@ -149,13 +156,12 @@ class TestUpdated(unittest.TestCase):
     for file, data in files.items():
       (root / file).write_bytes(data)
     image.unlink(missing_ok=True)
-    # these are the same every time, like a real AGNOS that's only built once
-    subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-U", "1" * 8 + "-1111-1111-1111-" + "1" * 12, "-E", "hash_seed=" + "1" * 8 +
-                    "-1111-1111-1111-" + "1" * 12, "-d", root, image, f"{size // 1024}k"], check=True, env=os.environ | {"SOURCE_DATE_EPOCH": "1"})
+    subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-d", root, image, f"{size // 1024}k"], check=True)
     return image
 
   def publish_agnos(self) -> dict:
-    self.agnos = self.make_image("system", {"agnos": self.files["agnos"]}, self.agnos_size)
+    if self.built_agnos != (built := (self.files["agnos"], self.agnos_size)):
+      self.built_agnos, self.agnos = built, self.make_image("system", {"agnos": self.files["agnos"]}, self.agnos_size)
     (kernel := self.tmp / "boot.img").write_bytes(self.kernel)
     return publish(self.tmp / "store", self.url, {"agnos": "1"}, {"boot": kernel, "system": self.agnos}, [], level=1)
 
@@ -290,6 +296,75 @@ class TestUpdated(unittest.TestCase):
       self.assert_installed("b", target)
       self.assertLess(Store.sent, 5 * MB)
 
+  def test_raw(self):
+    """Deltas are optional. This is all an old version needs to be able to do."""
+    release, manifest = self.push_release()
+    size = sum(p["size"] for p in manifest["partitions"])
+    self.assertEqual({k for p in manifest["partitions"] for k in p}, {"name", "partition", "offset", "url", "size", "sha256", "delta"})
+
+    def with_delta(delta: dict) -> dict:
+      return manifest | {"partitions": [p | {"delta": delta} for p in manifest["partitions"]]}
+
+    def clean() -> None:
+      for name in ("boot", "system"):
+        partition(name, "b").write_bytes(bytes(partition(name, "b").stat().st_size))
+      Store.sent = Store.sent_raw = Store.requests = 0
+
+    no_delta = manifest | {"partitions": [{k: v for k, v in p.items() if k != "delta"} for p in manifest["partitions"]]}
+    for name, m, corrupt in (("none", no_delta, ""), ("newer", with_delta({"format": 2}), ""), ("missing", with_delta({"format": 1}), ""),
+                             ("wrong image", with_delta(manifest["partitions"][0]["delta"]), ""), ("bad list", manifest, "images"),
+                             ("bad blocks", manifest, "packs")):
+      with self.subTest(name):
+        clean()
+        Store.corrupt = corrupt
+        release = self.release(m)
+        sizes = []
+        install(release, lambda step, done, total, sizes=sizes: sizes.append((done, total)) if step == "downloading" else None)
+        self.assert_installed("b", release)
+        self.assertGreater(Store.sent_raw, AGNOS_SIZE)
+        self.assertEqual(*sizes[-1])
+    Store.corrupt = ""
+
+    # what's already there isn't downloaded again
+    release = self.release(no_delta)
+    Store.sent_raw = 0
+    install(release, lambda *_: None)
+    self.assert_installed("b", release)
+    self.assertLessEqual(Store.sent_raw, APP_SIZE)  # we wrote build.json in that
+
+    # the connection drops all the time, and the server might only be able to start over
+    clean()
+    Store.drop_every = 2
+    install(release, lambda *_: None)
+    self.assert_installed("b", release)
+    self.assertLess(Store.sent_raw, 1.1 * size)
+    clean()
+    Store.drop_every, Store.ranges = 3, False
+    install(release, lambda *_: None)
+    self.assert_installed("b", release)
+
+    # power loss. it saves where it was every 32 MB, so this needs a large one
+    clean()
+    Store.drop_every, Store.ranges = 0, True
+    large = self.tmp / "large.img"
+    large.write_bytes(os.urandom(40 * MB))
+    entry = publish(self.tmp / "store", self.url, {}, {"system": large}, [], level=1)["partitions"][0]
+    def new_installer(progress) -> updated.Installer:
+      return updated.Installer({"format": 1, "partitions": [entry | {"delta": {}}]}, lambda n: partition(n, "a"), lambda n: partition(n, "b"), progress)
+    def cut(step: str, done: int, total: int) -> None:
+      if step == "downloading" and done >= 36 * MB:
+        os.kill(os.getpid(), signal.SIGKILL)
+    if (pid := os.fork()) == 0:
+      try:
+        new_installer(cut).install()
+      finally:
+        os._exit(0)
+    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+    Store.sent_raw = 0
+    new_installer(lambda *_: None).install()
+    self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
+    self.assertEqual(Store.sent_raw, 8 * MB)
+
   def test_layout(self):
     """Where openpilot is only depends on AGNOS, and can be different in every slot."""
     release, first = self.push_release()
@@ -361,8 +436,7 @@ class TestUpdated(unittest.TestCase):
     release, manifest = self.push_release()
     for message, change in (("newer updater", {"format": 2}),
                             ("can't be updated", {"partitions": [manifest["partitions"][0] | {"name": "userdata"}]}),
-                            ("doesn't fit", {"partitions": [manifest["partitions"][1] | {"name": "boot"}]}),
-                            ("404", {"partitions": [manifest["partitions"][0] | {"image": "0" * 64}]})):
+                            ("doesn't fit", {"partitions": [manifest["partitions"][1] | {"name": "boot"}]})):
       assert_fails(message, self.release(manifest | change))
     release = self.release(manifest)
     assert_fails("no branch named", Target(self.push_source("x").url, "nope"))
@@ -377,16 +451,22 @@ class TestUpdated(unittest.TestCase):
     with mock.patch.object(updated, "label", side_effect=RuntimeError("no label")):
       assert_fails("no label")
     self.assert_untouched()
-    with mock.patch.object(updated.Image, "blocks", lambda self, extent: iter(())):  # nothing gets written
-      partition("system", "b").write_bytes(bytes(SLOT_SIZE))
-      assert_fails("wrong after writing")
+    missing = {"partitions": [manifest["partitions"][0] | {"url": f"{self.url}/nope", "sha256": "0" * 64, "delta": {}}]}
+    assert_fails("404", self.release(manifest | missing))
     self.assert_untouched()
-    Store.corrupt = True
-    assert_fails("corrupt")
+    release = self.release(manifest)
+    Store.corrupt = "raw|packs"
+    partition("system", "b").write_bytes(bytes(SLOT_SIZE))
+    assert_fails("wrong after writing")
+    self.assert_untouched()
+    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503) if "packs" in handler.path else Store.get(handler)):
+      Store.corrupt, Store.sent_raw = "", 0
+      assert_fails("failed to download")  # this isn't a reason to download everything
+    self.assertEqual(Store.sent_raw, 0)
     self.assert_untouched()
 
     # a bad connection only makes it slower
-    Store.corrupt, Store.drop_every = False, 3
+    Store.drop_every = 3
     release, _ = self.push_release()
     install(release, lambda *_: None)
     self.assert_installed("b", release)

@@ -70,7 +70,7 @@ case "$1" in
   slot)
     # root runs this, with its own mounts and session. the updater that's calling can be older than this file
     DEVICE="$2" USER_ID="$3" CACHE="$4" SLOT="$4/slot"
-    # openpilot goes after AGNOS. a release has its own file for it
+    # openpilot goes after AGNOS. a release has its own file for it, which is only large while building
     APP="$DEVICE"
     OFFSET="$(dumpe2fs -h "$DEVICE" 2>/dev/null | awk '/^Block count:/ {n=$3} /^Block size:/ {printf "%d", n*$3}')"
     if [ -n "$APP_IMAGE" ]; then APP="$APP_IMAGE" OFFSET=0; fi
@@ -109,13 +109,13 @@ case "$1" in
     # python and git can leave helpers running for a bit, and the slot can't be unmounted until they're gone
     while pkill -9 --session 0 --uid "$USER_ID"; do sleep 0.1; done
 
-    if [ -n "$RELEASE" ]; then
-      # deleted files are still in the image, and would be downloaded
-      dd if=/dev/zero of="$SLOT/openpilot/zero" bs=1M status=none 2>/dev/null || true
-      sync "$SLOT/openpilot/zero"
-      rm "$SLOT/openpilot/zero"
+    if [ -n "$APP_IMAGE" ]; then
+      # just the files, without what got deleted and all the free space
+      MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
+      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -d "$SLOT/openpilot" "$APP_IMAGE.new" "$((MB * 105 / 100 + 32))M"
     fi
     umount --recursive "$SLOT"
+    if [ -n "$APP_IMAGE" ]; then mv "$APP_IMAGE.new" "$APP_IMAGE"; fi
     ;;
 
   *) echo "unknown command: $1"; exit 1 ;;
