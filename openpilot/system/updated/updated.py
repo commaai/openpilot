@@ -209,18 +209,19 @@ class Installer:
           raise ValueError("this doesn't fit in the slot")
 
       def report(step: int, done: int, n: int, before: int = before, size: int = size) -> None:
-        progress("checking", before + size * (step * n + done) // (4 * n), total)
+        progress("checking", before + size * (step * n + done) // (3 * n), total)
 
-      if not self._is_right(p, functools.partial(report, 0)):
+      if (delta := entry.get("delta", {})).get("format") == Delta.FORMAT:
+        try:
+          # what we're running can have openpilot at another offset
+          p.delta = Delta(delta, p, source(name), offset and (openpilot_offset(source(name)) or offset), report)
+        except ConnectionError:
+          raise
+        except Exception as e:
+          print(f"can't use the delta for {name}: {e!r}")
+      # the delta already compared all of it
+      if not (p.delta.is_right if p.delta is not None else self._is_right(p, functools.partial(report, 0))):
         self.partitions.append(p)
-        if (delta := entry.get("delta", {})).get("format") == Delta.FORMAT:
-          try:
-            # what we're running can have openpilot at another offset
-            p.delta = Delta(delta, p, source(name), offset and (openpilot_offset(source(name)) or offset), report)
-          except ConnectionError:
-            raise
-          except Exception as e:
-            print(f"can't use the delta for {name}: {e!r}")
       before += size
     self.downloaded, self.download_size = 0, sum(p.delta.download_size if p.delta is not None else p.size for p in self.partitions)
 
@@ -333,6 +334,14 @@ class Image:
       yield extent * EXTENT + i * BLOCK, *entry
 
 
+def add_block(runs: list[tuple[int, int, int]], src: int, dst: int) -> None:
+  """Blocks that are next to each other get written together. One by one takes a lot more CPU."""
+  if runs and (runs[-1][0] + runs[-1][2], runs[-1][1] + runs[-1][2]) == (src, dst) and runs[-1][2] < EXTENT:
+    runs[-1] = (*runs[-1][:2], runs[-1][2] + BLOCK)
+  else:
+    runs.append((src, dst, BLOCK))
+
+
 class Delta:
   """Makes an image from what's already on the device, and a download of the rest."""
   FORMAT = 1
@@ -346,28 +355,29 @@ class Delta:
       raise ValueError("this is for another image")
     self.copies: list[tuple[int, int, int]] = []  # offset in the source, offset in the image, size
     self.zeros: list[int] = []
-    self.downloads: dict[int, list[tuple[int, int]]] = defaultdict(list)  # frame: [(index in the frame, offset)]
+    self.downloads: dict[int, list[tuple[int, int, int]]] = defaultdict(list)  # frame: [(offset in the frame, offset in the image, size)]
 
     def hash_extents(path: Path, offset: int, extents: list[int], f: Callable[[bytes], Any], step: int) -> dict[int, Any]:
-      with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
+      with open(path, "rb") as file:
+        os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
         size = min(image.size, file.seek(0, os.SEEK_END) - offset)
         extents = [i for i in extents if i * EXTENT < size]
         out = {}
-        for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), offset + i * EXTENT)), extents), strict=True):
-          out[i] = h
+        for i in extents:
+          out[i] = f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), offset + i * EXTENT))
           report(step, len(out), len(extents))
         return out
 
-    # most of it is the same, in the same place. looking for what moved is slow, so only do it for the rest
-    everything = list(range(len(image.extents)))
-    target = hash_extents(p.target, p.offset, everything, sha256, 1)
-    current = hash_extents(source, source_offset, everything, sha256, 2)
+    # reading and hashing is most of what an update costs. the other slot usually has almost all of it already,
+    # so only look at the rest in the slot we're running, and only look for what moved where that's different too
+    target = hash_extents(p.target, p.offset, list(range(len(image.extents))), sha256, 0)
+    wrong = [i for i, h in enumerate(image.extents) if target[i] != h]
+    self.is_right = not wrong
+    current = hash_extents(source, source_offset, wrong, sha256, 1)
     moved: dict[bytes, int] = {}
-    for i, hashes in hash_extents(source, source_offset, [i for i, h in current.items() if h != image.extents[i]], block_hashes, 3).items():
+    for i, hashes in hash_extents(source, source_offset, [i for i, h in current.items() if h != image.extents[i]], block_hashes, 2).items():
       moved.update((h, i * EXTENT + n * BLOCK) for n, h in enumerate(hashes))
-    for i in everything:
-      if target[i] == image.extents[i]:
-        continue
+    for i in wrong:
       if current.get(i) == image.extents[i]:
         self.copies.append((i * EXTENT, i * EXTENT, EXTENT))
         continue
@@ -375,9 +385,9 @@ class Delta:
         if h == ZERO_BLOCK:
           self.zeros.append(offset)
         elif h in moved:
-          self.copies.append((moved[h], offset, BLOCK))
+          add_block(self.copies, moved[h], offset)
         else:
-          self.downloads[frame].append((index, offset))
+          add_block(self.downloads[frame], index * BLOCK, offset)
 
     # get frames that are close to each other in one request
     self.requests: list[tuple[str, int, int, list[int]]] = []  # pack, offset, size, frames in it
@@ -399,14 +409,14 @@ class Delta:
     for dst in self.zeros:
       os.pwrite(fd, bytes(min(BLOCK, self.image.size - dst)), self.offset + dst)
 
-    def download(pack: str, start: int, size: int, frames: list[int]) -> int:
-      data = fetch(f"{self.store}/packs/{pack}", start, size)
+    def download(pack: str, start: int, length: int, frames: list[int]) -> int:
+      data = fetch(f"{self.store}/packs/{pack}", start, length)
       for frame in frames:
-        _, offset, length = self.image.frames[frame]
-        blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + length])
-        for index, dst in self.downloads[frame]:
-          os.pwrite(fd, blocks[index * BLOCK:(index + 1) * BLOCK], self.offset + dst)
-      return size
+        _, offset, compressed = self.image.frames[frame]
+        blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + compressed])
+        for src, dst, size in self.downloads[frame]:
+          os.pwrite(fd, blocks[src:src + size], self.offset + dst)
+      return length
 
     with ThreadPoolExecutor(4) as pool:
       try:
