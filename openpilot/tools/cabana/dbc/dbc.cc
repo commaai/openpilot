@@ -151,7 +151,7 @@ void cabana::Signal::update() {
 
 std::string cabana::Signal::formatValue(double value, bool with_unit) const {
   // Show enum string
-  int64_t raw_value = round((value - offset) / factor);
+  const double raw_value = std::round((value - offset) / factor);
   for (const auto &[val, desc] : val_desc) {
     if (std::abs(raw_value - val) < 1e-6) {
       return desc;
@@ -212,8 +212,12 @@ double get_raw_value(const uint8_t *data, size_t data_size, const cabana::Signal
     }
   }
 
+  if (!sig.is_signed) {
+    return val * sig.factor + sig.offset;
+  }
+
   // Sign extension (if needed)
-  if (sig.is_signed && (val & (1ULL << (sig.size - 1)))) {
+  if (sig.size < 64 && (val & (1ULL << (sig.size - 1)))) {
     val |= ~((1ULL << sig.size) - 1);
   }
 
