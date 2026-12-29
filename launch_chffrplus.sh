@@ -19,11 +19,8 @@ function agnos_init {
     if "$AGNOS_PY" --verify "$MANIFEST"; then
       sudo reboot
     fi
-    # ours draws with the downstream kernel's display driver, AGNOS has one that fits its kernel
-    UPDATER="$DIR/openpilot/common/hardware/comma/updater"
-    [ -e /dev/ion ] || UPDATER=/usr/comma/updater
     while true; do
-      "$UPDATER" "$AGNOS_PY" "$MANIFEST"
+      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
     done
   fi
 }
@@ -82,9 +79,9 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
-    agnos_init
-    # after agnos_init, the AGNOS updater needs NetworkManager. systemd-cat: errors go to the journal
+    # before agnos_init, for the updater's Wi-Fi. systemd-cat: errors go to the journal
     until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &
+    agnos_init
   fi
 
   # write tmux scrollback to a file

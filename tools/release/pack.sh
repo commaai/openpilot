@@ -15,7 +15,7 @@ export UV_PROJECT_ENVIRONMENT="$VENV"
 uv sync -q --project "$ROOT" --frozen --no-default-groups --no-install-project
 
 # the apps use raylib's CPU renderer, which only needs libdrm
-uv pip install -q --python "$VENV" comma-deps-raylib==6.0.0.1.post112 \
+uv pip install -q --python "$VENV" comma-deps-raylib==6.0.0.1.post122 \
   Nuitka==4.3.5 ordered-set==4.1.0 patchelf==0.17.2.4
 export PATH="$VENV/bin:$PATH"
 
