@@ -8,15 +8,14 @@ cd "$SOURCE_DIR"
 export PYTHONPATH="$SOURCE_DIR"
 
 # RELEASE_DEVICES is for when a build is only for some of the devices, they all get it by default
-read -ra DEVICES <<< "$RELEASE_DEVICES"
-NAMES="$(python3 openpilot/common/channels.py "${RELEASE_CHANNEL:?}" "${DEVICES[@]}")"
-mapfile -t BRANCHES <<< "$NAMES"
+read -ra DEVICES <<< "${RELEASE_DEVICES:-tizi mici}"
+: "${RELEASE_CHANNEL:?}"
 : "${STORE_URL:?where the store is served from}"
 
 OUT="${OUT:-/data/release}"
 URL="$(git remote get-url origin)"
 COMMIT="$(git rev-parse HEAD)"
-mkdir -p "$OUT/parents"
+mkdir -p "$OUT"
 
 # use the full CPU available for speeding up the build.
 # openpilot resets the CPU frequencies when test_onroad.py runs below.
@@ -41,41 +40,40 @@ sudo umount /tmp/release
 trap - EXIT
 
 echo "[-] publishing T=$SECONDS"
-# deltas are from what's in the branches now
+# the API serves manifests/<channel>/<device>.json from the store. this branch has the same files, for when it's down
+source "$DIR/identity.sh"
+MANIFESTS="$OUT/api/manifests"
+function get_manifests() {
+  rm -rf "$MANIFESTS"
+  git clone --depth=1 --branch manifests "$URL" "$MANIFESTS" || git init -b manifests "$MANIFESTS"
+  mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
+}
+
+# deltas are from what's released now
+get_manifests
 PARENTS=()
-for branch in "${BRANCHES[@]}"; do
-  if git fetch --depth=1 origin "$branch" && git show FETCH_HEAD:manifest.json > "$OUT/parents/$branch.json"; then
-    PARENTS+=(--parent "$OUT/parents/$branch.json")
-  fi
+for parent in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
+  if [ -f "$parent" ]; then PARENTS+=(--parent "$parent"); fi
 done
 tools/release/release_image.py publish "$OUT/system.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
 
 # the store goes first, so that what's in a manifest can always be downloaded
 "${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"
 
-# the API serves these
-rm -rf "$OUT/api"
-mkdir -p "$OUT/api/manifests"
-for branch in "${BRANCHES[@]}"; do
-  cp "$OUT/manifest.json" "$OUT/api/manifests/$branch"
+# another channel can get released at the same time
+VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["build"]["openpilot"]["version"])' "$OUT/manifest.json")"
+for attempt in 1 2 3 4 5; do
+  get_manifests
+  for device in "${DEVICES[@]}"; do
+    cp "$OUT/manifest.json" "$MANIFESTS/$RELEASE_CHANNEL/$device.json"
+  done
+  git -C "$MANIFESTS" add .
+  git -C "$MANIFESTS" commit --allow-empty -m "$RELEASE_CHANNEL: openpilot v$VERSION" -m "source: $COMMIT"
+  if git -C "$MANIFESTS" push "$URL" HEAD:refs/heads/manifests; then break; fi
+  if [ "$attempt" == 5 ]; then exit 1; fi
 done
+rm -rf "$MANIFESTS/.git"
+find "$MANIFESTS" -mindepth 1 -maxdepth 1 ! -name "$RELEASE_CHANNEL" -exec rm -rf {} +
 "$UPLOAD_STORE" "$OUT/api"
-
-# and these are for when it's down
-source "$DIR/identity.sh"
-rm -rf "$OUT/branch"
-mkdir "$OUT/branch"
-cd "$OUT/branch"
-cp "$OUT/manifest.json" .
-git init -q
-git add -f .
-git commit -qm "openpilot v$(python3 -c 'import json; print(json.load(open("manifest.json"))["build"]["openpilot"]["version"])')
-
-source: $COMMIT"
-REFS=()
-for branch in "${BRANCHES[@]}"; do
-  REFS+=("HEAD:refs/heads/$branch")
-done
-git push -f "$URL" "${REFS[@]}"
 
 echo "[-] done T=$SECONDS"

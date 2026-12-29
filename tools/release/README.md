@@ -12,7 +12,7 @@
   - [ ] push the new branch and confirm CI passes
 - [ ] push to staging:
   - [ ] make sure you are on the newly created release master branch (`zerotentwo`)
-  - [ ] push it to `devel-staging`. alfred will then build the image on a device with `build_release.sh`, run `test_onroad`, publish it, and update the `staging` channel, which is a branch for each device: `staging-mici` and `staging-tizi`
+  - [ ] push it to `devel-staging`. alfred will then build the image on a device with `build_release.sh`, run `test_onroad`, publish it, and update the `staging` channel, for both devices
 - [ ] bump version on master: `openpilot/common/version.h` and `RELEASES.md`
 - [ ] post on Discord, tag `@release crew`
 
@@ -97,7 +97,7 @@ Test on both comma 3X and comma four.
 
 ### Go to release
 - [ ] publish the blog post
-- [ ] push `staging-mici` to `release-mici`, and `staging-tizi` to `release-tizi`. it's the same image, so nothing gets rebuilt
+- [ ] copy `staging/` to `release/` in the `manifests` branch and the store. it's the same image, so nothing gets rebuilt
 - [ ] tag the release on the release master branch commit (`git_src_commit`): `git tag v0.X.X <commit-hash> && git push origin v0.X.X`
 - [ ] create GitHub release
 - [ ] final test install on `openpilot.comma.ai`
@@ -112,10 +112,10 @@ A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, un
 
 | | |
 |---|---|
-| request | `GET /v1/updates/release-mici?dongle_id=...`, there's no `dongle_id` in setup |
-| response | the manifest, as it was uploaded to `manifests/release-mici` |
+| request | `GET /v1/updates/release?device=mici&dongle_id=...`, there's no `dongle_id` in setup |
+| response | the manifest, as it was uploaded to `manifests/release/mici.json` |
 
 `update_api.py` is the API, and all it does is send that file. For a rollout, it can send the previous one to some of the devices.
 
 - A device always installs what it's given, also if that's older. To roll back, upload the old manifest again.
-- The mirrors have to be kept the same as the API: a device that uses one while the API is down installs what's there. During a rollout, or after rolling back, that's a different one.
+- The mirror is the `manifests` branch. It has to be kept the same as the API: a device that uses one while the API is down installs what's there. During a rollout, or after rolling back, that's a different one.

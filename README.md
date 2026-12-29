@@ -59,12 +59,13 @@ Running `master` and other branches directly is supported, but it's recommended 
 | `nightly-chestnut-dev` | Same as nightly-chestnut, but includes experimental development features.            |
 
 Each one is a complete image of the device's software, so updates are small downloads. To install one, enter its name
-during setup, or use `op switch nightly` on the device. A device follows its own branch for the channel, like `nightly-mici`.
+during setup, or use `op switch nightly` on the device.
 
 Any other branch is built on the device after it's downloaded, which takes longer. For one from a fork, use `username/branch`.
 
-To change openpilot on a device, run `op setup dev` over SSH. It makes `/openpilot` a normal git checkout that's
-writable, and pauses updates. `op setup undo` goes back to what was installed.
+To work on openpilot on a device, run `op setup dev` over SSH. It checks out what's installed to `/data/openpilot`, which then
+runs instead of what's installed, and updates are paused while it's there. `op setup undo`, or the button in the software
+settings, goes back to what's installed and moves your checkout to a different folder.
 
 ## To start developing openpilot
 

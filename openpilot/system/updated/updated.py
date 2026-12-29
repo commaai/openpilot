@@ -7,11 +7,15 @@ There are two things to install
  - a channel: an image with AGNOS and openpilot. The manifest that says where to download it comes from our API
  - any other branch: a git checkout. os.json is the manifest for the AGNOS it runs on, and build.sh builds it on that
 
+Someone's own checkout in /data/openpilot runs instead of what's in the slot. Nothing gets updated while it's there.
+
 It's fine to get killed or lose power at any point. The other slot can't boot until it's complete, and the next
 attempt continues from what's already in it.
 
   updated.py install nightly
   updated.py install someone/their-branch
+  updated.py checkout   # what's installed, to /data/openpilot
+  updated.py leave      # moves that away
 """
 import argparse
 import contextlib
@@ -32,7 +36,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +47,7 @@ import zstandard
 
 # NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.channels import CHANNELS, DEVICES, find_channel, get_device_type, shown_name
+from openpilot.common.channels import CHANNELS, find_channel, get_device_type, shown_name
 
 COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
@@ -51,8 +55,8 @@ DEFAULT_BRANCH = "release"
 # Where a channel's manifest comes from. The first one that works is used, so these shouldn't have a domain or host in
 # common. Whoever has one of these can put anything on a device, so take one out before giving up its domain.
 ENDPOINTS: tuple[str, ...] = (
-  "https://api.comma.ai/v1/updates/{branch}?dongle_id={dongle_id}",
-  "https://raw.githubusercontent.com/commaai/openpilot/{branch}/manifest.json",
+  "https://api.comma.ai/v1/updates/{channel}?device={device}&dongle_id={dongle_id}",
+  "https://raw.githubusercontent.com/commaai/openpilot/manifests/{channel}/{device}.json",
 )
 
 SLOTS = Path("/dev/disk/by-partlabel")
@@ -60,6 +64,7 @@ PARTITIONS = ("xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system")
 ABCTL = "abctl"
 
 CACHE = Path("/data/updater")
+CHECKOUT = Path("/data/openpilot")
 SETUP_DONE = Path("/data/setup_done")  # AGNOS runs setup without this
 LOCK = "/tmp/updater.lock"
 UPDATED = "openpilot/system/updated"
@@ -362,6 +367,7 @@ def source_info(tree: Path, url: str) -> dict:
   return {"openpilot": {
     "version": (tree / "openpilot/common/version.h").read_text().split('"')[1],
     "release_notes": (tree / "RELEASES.md").read_text().split("\n\n", 1)[0],
+    "git_branch": git("branch", "--show-current", cwd=tree),
     "git_commit": git("rev-parse", "HEAD", cwd=tree),
     "git_origin": url,
     "git_commit_date": git("show", "--no-patch", "--format=%ct %ci", cwd=tree),
@@ -387,20 +393,20 @@ def label(system: Path, info: dict) -> None:
 
 # *** updates ***
 
-def channel_manifest(branch: str) -> dict:
+def channel_manifest(channel: str) -> dict:
   """The API can give every device a different one, like for a rollout, and the others are only used when it's down."""
   dongle_id, errors = "", []
   with contextlib.suppress(OSError):
     dongle_id = Path("/data/params/d/DongleId").read_text()
   for endpoint in ENDPOINTS:
-    url = endpoint.format(branch=branch, dongle_id=dongle_id)
+    url = endpoint.format(channel=channel, device=get_device_type(), dongle_id=dongle_id)
     try:
       manifest = json.loads(fetch(url, attempts=3))
       if manifest["build"]["openpilot"]:
         return manifest
     except (OSError, ValueError, KeyError, TypeError) as e:  # it could be any page
       errors.append(f"{urlparse(url).netloc}: {e!r}")
-  raise ConnectionError(f"can't get {branch}. {', '.join(errors)}")
+  raise ConnectionError(f"can't get {channel}. {', '.join(errors)}")
 
 
 @dataclass(frozen=True)
@@ -432,7 +438,7 @@ class Target:
       if m := re.fullmatch(r"([\w-]+)/([\w./-]+)", name):
         return Target(f"https://github.com/{m[1]}/openpilot.git", m[2])
       if (channel := find_channel(name)) is not None:
-        return Target(COMMA, channel.branch(get_device_type()))
+        return Target(COMMA, channel.name)
       if re.fullmatch(r"[\w-]+", name):
         return Target(COMMA, name)
     raise ValueError(f"not a branch: {text}")
@@ -448,23 +454,19 @@ class Target:
     """Where this openpilot came from."""
     if (info := read_json(tree / "build.json")) is not None:
       return Target(info["installed_from"]["url"], info["installed_from"]["branch"])
-    return Target(git("remote", "get-url", "origin", cwd=tree), git("branch", "--show-current", cwd=tree))
-
-  @property
-  def channel(self) -> str:
-    """The channel's name, or the branch if it's not one."""
-    return next((c.name for c in CHANNELS if self == Target(COMMA, c.branch(get_device_type()))), self.branch)
+    url = re.sub(r"^git@([^:]+):", r"https://\1/", git("remote", "get-url", "origin", cwd=tree))
+    return Target(url, git("branch", "--show-current", cwd=tree))
 
   def __str__(self) -> str:
     """What people see, and can type to get here again."""
     if self.url == COMMA:
-      return shown_name(self.channel)
+      return shown_name(self.branch)
     if m := re.fullmatch(r"https://github\.com/([\w-]+)/openpilot\.git", self.url):
       return f"{m[1]}/{self.branch}"
     return f"{self.url}#{self.branch}"
 
   def latest(self) -> Latest:
-    if self.url == COMMA and any(self.branch == c.branch(d) for c in CHANNELS for d in DEVICES):
+    if self.url == COMMA and find_channel(self.branch) is not None:
       manifest = channel_manifest(self.branch)
       return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
                      "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest)
@@ -477,33 +479,40 @@ class Target:
     return Latest({"url": self.url, "branch": self.branch, "commit": out.split()[0]})
 
 
-def install(target: Target, progress: Progress, latest: Latest | None = None) -> dict:
-  """The whole update. Returns the build, which starts on the next boot."""
+@contextlib.contextmanager
+def locked() -> Generator[None]:
   with open(LOCK, "a") as lock:
     try:
       fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
       raise RuntimeError("another update is running") from e
-
     CACHE.mkdir(parents=True, exist_ok=True)
+    yield
+
+
+def install(target: Target, progress: Progress, latest: Latest | None = None, tree: Path | None = None) -> dict:
+  """The whole update. Returns the build, which starts on the next boot. With a tree, it's for that and not what's in the branch."""
+  with locked():
+    if tree is not None:
+      latest = Latest({"url": target.url, "branch": target.branch, "commit": "local"})  # so that the branch is always an update
     latest = latest or target.latest()
     manifest = latest.manifest
     if manifest is None:
-      tree = checkout(**latest.installed_from, progress=progress)
+      tree = tree or checkout(**latest.installed_from, progress=progress)
       manifest = read_json(tree / UPDATED / "os.json")
       if manifest is None or not (tree / UPDATED / "build.sh").exists():
         raise ValueError(f"{target} is too old to install")
       info = source_info(tree, target.url)
     else:
       info = manifest["build"]
-    info |= {"channel": target.channel, "installed_from": latest.installed_from}
+    info |= {"channel": target.branch, "installed_from": latest.installed_from}
 
     current, other = current_slot(), other_slot()
     installer = Installer(manifest, lambda name: partition(name, current), lambda name: partition(name, other), progress)
     unstage()
     installer.install()
     system = partition("system", other)
-    if latest.manifest is None:
+    if tree is not None:
       build(system, tree, progress)
     label(system, info)
     os.sync()
@@ -514,14 +523,37 @@ def install(target: Target, progress: Progress, latest: Latest | None = None) ->
 
 def finish(tree: Path, progress: Progress) -> bool:
   """
-  For when launch_openpilot.sh finds that openpilot isn't ready to run. A checkout that changed gets built in place.
-  Anything else gets installed again. Returns whether that needs a reboot.
+  For when launch_openpilot.sh finds that openpilot isn't ready to run. Returns whether that needs a reboot.
+   - /data/openpilot gets built in place. If it's for another AGNOS, that gets installed first, with a copy of this in it
+   - what's in the slot gets installed again
   """
+  if tree == CHECKOUT and not (tree / UPDATED / "build.sh").exists():
+    raise ValueError(f"what's in {tree} is too old for this AGNOS")
   if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
     run([str(tree / UPDATED / "build.sh")], "building", progress)
     return False
-  install(Target.of(tree), progress)
+  install(Target.of(tree), progress, tree=tree if tree == CHECKOUT else None)
   return True
+
+
+# *** /data/openpilot ***
+
+def start_checkout(progress: Progress) -> None:
+  """For working on what's installed."""
+  if CHECKOUT.exists():
+    raise RuntimeError(f"{CHECKOUT} already exists")
+  info = read_json(Path(BASEDIR) / "build.json")["openpilot"]
+  with locked():
+    tree = checkout(info["git_origin"], info["git_branch"], info["git_commit"], progress)
+    unstage()  # it's for the AGNOS we're on
+    tree.rename(CHECKOUT)
+  run([str(CHECKOUT / UPDATED / "build.sh")], "building", progress)
+
+
+def leave_checkout() -> None:
+  """What's in the slot starts after this. Nobody's work gets deleted."""
+  CHECKOUT.rename(CHECKOUT.with_name(f"{CHECKOUT.name}-{datetime.datetime.now():%Y-%m-%d--%H-%M-%S}"))
+  os.sync()
 
 
 # *** the process that manager runs while offroad ***
@@ -538,7 +570,8 @@ class Updater:
     self.params = Params()
     self.failed_count = 0
     self.last_progress = 0.
-    self.current = read_json(Path(BASEDIR) / "build.json") or {}
+    tree = Path(BASEDIR)
+    self.current: dict[str, Any] = read_json(tree / "build.json") or source_info(tree, Target.of(tree).url) | {"channel": Target.of(tree).branch}
 
   def put(self, **params: Any) -> None:
     for k, v in params.items():
@@ -561,6 +594,9 @@ class Updater:
 
   def update(self, fetch_requested: bool, check_requested: bool) -> None:
     """One check for an update. Installs it if there is one."""
+    if CHECKOUT.exists():  # paused
+      self.put(UpdaterFetchAvailable=False)
+      return
     self.put(UpdaterState="checking...")
     target = Target.parse(self.params.get("UpdaterTargetBranch"))
     if (new := staged()) is not None and Target(new["installed_from"]["url"], new["installed_from"]["branch"]) != target:
@@ -638,20 +674,29 @@ class Updater:
 
 def main() -> None:
   updater = Updater()
-  # "op setup dev" mounts something there, and an update would leave the local changes behind
-  if not updater.params.get_bool("DisableUpdates") and not os.path.ismount(BASEDIR):
+  if not updater.params.get_bool("DisableUpdates"):
     updater.run()
 
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument("cmd", choices=["install"])
-  parser.add_argument("branch")
+  parser.add_argument("cmd", choices=["install", "checkout", "leave"])
+  parser.add_argument("branch", nargs="?", default=DEFAULT_BRANCH)
 
   def show(step: str, done: int, total: int) -> None:
     size = f" of {total / 1e6:.1f} MB" if step == "downloading" and total > 100 else ""
     print(f"\r\033[K{step} {done * 100 // total}%{size}" if total else f"\r\033[K{step}...", end="", flush=True)
 
   signal.signal(signal.SIGINT, signal.SIG_DFL)
-  new = install(Target.parse(parser.parse_args().branch), show)
-  print(f"\r\033[K{new['openpilot']['version']} ({shown_name(new['channel'])}) is ready, reboot to start it")
+  args = parser.parse_args()
+  if args.cmd == "checkout":
+    start_checkout(show)
+    print(f"\r\033[K{CHECKOUT} is ready to work in, and updates are paused. openpilot runs from there after a restart: op restart")
+  elif args.cmd == "leave":
+    leave_checkout()
+    print("what's installed runs after a restart: op restart")
+  else:
+    new = install(Target.parse(args.branch), show)
+    print(f"\r\033[K{new['openpilot']['version']} ({shown_name(new['channel'])}) is ready, reboot to start it")
+    if CHECKOUT.exists():
+      print(f"{CHECKOUT} still runs instead of it, until you do: op setup undo")

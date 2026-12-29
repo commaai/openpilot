@@ -10,19 +10,21 @@ export OPENBLAS_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1
 
 if [ -f /AGNOS ]; then
-  # with local changes from "op setup dev", start those instead
-  if tools/dev.sh mount; then
-    cd /
-    exec "$DIR/launch_openpilot.sh"
-  fi
-
   # this slot boots. the bootloader goes back to the other one if we never get here
   sudo abctl --set_success
 
-  # if there's anything left to do, AGNOS's setup does it, and shows it on the screen. it works no matter what's broken here
-  until openpilot/system/updated/build.sh check; do
-    /usr/comma/setup "$DIR" || sleep 1
-  done
+  # AGNOS starts what's in the slot. someone's own checkout runs instead of that
+  if [ "$DIR" == "/openpilot" ]; then
+    TREE="$DIR"
+    if [ -e /data/openpilot ]; then TREE=/data/openpilot; fi
+
+    # if there's anything left to do, AGNOS's setup does it, and shows it on the screen. it works no matter what's broken here
+    until "$TREE/openpilot/system/updated/build.sh" check; do
+      /usr/comma/setup "$TREE" || sleep 1
+      if [ ! -e "$TREE" ]; then exec "$DIR/launch_openpilot.sh"; fi  # they went back to what's in the slot
+    done
+    if [ "$TREE" != "$DIR" ]; then exec "$TREE/launch_openpilot.sh"; fi
+  fi
 
   source "$DIR/.venv/bin/activate"
   until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &

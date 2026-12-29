@@ -79,7 +79,9 @@ case "$1" in
     mkdir -p "$SLOT"
     mount -o noatime "$DEVICE" "$SLOT"
     rm -rf "$SLOT/openpilot"
-    cp -a "$ROOT" "$SLOT/openpilot"
+    mkdir "$SLOT/openpilot"
+    cp -a "$ROOT/." "$SLOT/openpilot"
+    rm -rf "$SLOT/openpilot/.venv"  # it has the path it was made for
 
     mount -t proc proc "$SLOT/proc"
     for d in dev sys; do mount --rbind "/$d" "$SLOT/$d"; done

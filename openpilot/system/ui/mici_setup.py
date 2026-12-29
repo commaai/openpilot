@@ -19,7 +19,7 @@ from openpilot.system.ui.widgets.nav_widget import NavWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller, ITEM_SPACING
 from openpilot.system.ui.widgets.slider import LargerSlider
-from openpilot.system.updated.updated import DEFAULT_BRANCH, SETUP_DONE, Target, finish, install
+from openpilot.system.updated.updated import CHECKOUT, DEFAULT_BRANCH, SETUP_DONE, Target, finish, install, leave_checkout
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton
@@ -212,7 +212,8 @@ class DownloadingPage(NavWidget):
 
 class FailedPage(NavScroller):
   def __init__(self, retry_callback: Callable | None, title: str = "download failed",
-               description: str | None = None, icon: str = "icons_mici/setup/warning.png"):
+               description: str | None = None, icon: str = "icons_mici/setup/warning.png",
+               go_back_callback: Callable[[], None] | None = None):
     super().__init__()
     self.set_back_callback(retry_callback)
 
@@ -223,6 +224,8 @@ class FailedPage(NavScroller):
       GreyBigButton(title, description or "swipe down to go\nback and try again",
                     gui_app.texture(icon, 64, 58)),
       self._reason_card,
+      *([BigConfirmationCircleButton("use installed\nversion", gui_app.texture("icons_mici/settings/device/update.png", 64, 75),
+                                     go_back_callback, exit_on_confirm=False)] if go_back_callback is not None else []),
       BigConfirmationCircleButton("reboot\ndevice", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70),
                                   HARDWARE.reboot, exit_on_confirm=False),
     ])
@@ -399,8 +402,10 @@ class Setup(Widget):
 
     self._software_selection_page = SoftwareSelectionPage(self._push_network_setup, lambda: gui_app.push_widget(self._custom_software_warning_page))
 
-    self._download_failed_page = FailedPage(self._pop_to_start, title="download failed" if tree is None else "update failed",
-                                            icon="icons_mici/setup/red_warning.png")
+    self._download_failed_page = FailedPage(self._pop_to_start,
+                                            title="download failed" if tree is None else "build failed" if tree == CHECKOUT else "update failed",
+                                            icon="icons_mici/setup/red_warning.png",
+                                            go_back_callback=self._leave_checkout if tree == CHECKOUT else None)
 
     self._custom_software_warning_page = CustomSoftwareWarningPage(lambda: self._push_network_setup(True), self._pop_to_start)
 
@@ -412,6 +417,10 @@ class Setup(Widget):
     super().show_event()
     if self._tree is not None and not self._install_step:
       self._install(None)  # try it first, it might not need internet
+
+  def _leave_checkout(self):
+    leave_checkout()
+    gui_app.request_close()
 
   def _nav_stack_tick(self):
     self._downloading_page.set_progress(self._install_step, self._install_progress)

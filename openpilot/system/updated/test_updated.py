@@ -25,7 +25,8 @@ from tools.release.release_image import publish
 
 MB = 1024 * 1024
 SYSTEM_SIZE = 48 * MB
-OPENPILOT = {"version": "1.0", "release_notes": "Better", "git_commit": "0" * 40, "git_origin": COMMA, "git_commit_date": "1 1", "build_style": "release"}
+OPENPILOT = {"version": "1.0", "release_notes": "Better", "git_commit": "0" * 40, "git_branch": "master", "git_origin": COMMA, "git_commit_date": "1 1",
+             "build_style": "release"}
 
 ABCTL = """#!/bin/sh
 cd "$(dirname "$(readlink -f "$0")")"
@@ -39,7 +40,9 @@ esac
 # has the same arguments as the real one
 BUILD = """#!/bin/sh
 set -e
-[ "$1" = slot ]
+[ "$1" != can_build ] || exec grep -q for-this-agnos "$(dirname "$0")/os.json"
+[ "$1" = slot ] || exec touch "$(dirname "$0")/../../../.git/built_here"
+mkdir -p "$4/slot"
 mount "$2" "$4/slot"
 echo "progress: 50"
 rm -rf "$4/slot/openpilot"
@@ -86,6 +89,7 @@ class TestUpdated(unittest.TestCase):
     for d in ("cache", "slots", "store", "remote"):
       (self.tmp / d).mkdir()
     for name, value in {"CACHE": self.tmp / "cache", "SLOTS": self.tmp / "slots", "ABCTL": str(self.tmp / "slots/abctl"), "LOCK": str(self.tmp / "lock"),
+                        "CHECKOUT": self.tmp / "openpilot",
                         "get_device_type": lambda: "mici"}.items():
       self.enterContext(mock.patch.object(updated, name, value))
     self.enterContext(mock.patch("time.sleep"))
@@ -101,7 +105,8 @@ class TestUpdated(unittest.TestCase):
     self.url = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: Store(*args, directory=self.tmp / "store")))
     self.enterContext(mock.patch.object(update_api, "MAX_AGE", -1))
     api = serve(update_api.make_server(f"{self.url}/manifests"))
-    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{api}/v1/updates/{{branch}}?dongle_id={{dongle_id}}", f"{self.url}/mirror/{{branch}}")))
+    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{api}/v1/updates/{{channel}}?device={{device}}&dongle_id={{dongle_id}}",
+                                                               f"{self.url}/mirror/{{channel}}/{{device}}.json")))
 
     # a new device: nothing in the slots
     (self.tmp / "slots/abctl").write_text(ABCTL)
@@ -150,10 +155,11 @@ class TestUpdated(unittest.TestCase):
     manifest = self.publish(parents)
     return self.release(manifest), manifest
 
-  def release(self, manifest: dict, branch: str = "release-mici", endpoints: tuple[str, ...] = ("manifests", "mirror")) -> Target:
+  def release(self, manifest: dict, branch: str = "release", endpoints: tuple[str, ...] = ("manifests", "mirror")) -> Target:
     for endpoint in endpoints:
-      (self.tmp / "store" / endpoint).mkdir(exist_ok=True)
-      (self.tmp / "store" / endpoint / branch).write_text(json.dumps(manifest))
+      path = self.tmp / "store" / endpoint / branch / "mici.json"
+      path.parent.mkdir(parents=True, exist_ok=True)
+      path.write_text(json.dumps(manifest))
     return Target(COMMA, branch)
 
   def push_source(self, code: str) -> Target:
@@ -307,6 +313,60 @@ class TestUpdated(unittest.TestCase):
     install(release, lambda *_: None)
     self.assert_installed("b", release)
 
+  def test_checkout(self):
+    """Someone's own version runs instead of what's installed, and isn't touched by updates."""
+    master = self.push_source("x")
+    install(master, lambda *_: None)
+    self.reboot()
+    slot = self.tmp / "slot"
+    (slot / "openpilot").mkdir(parents=True)
+    (slot / "build.json").write_bytes(self.read("b", "openpilot/build.json"))
+    self.enterContext(mock.patch.object(updated, "BASEDIR", str(slot)))
+    params = Params()
+    params.put("UpdaterTargetBranch", str(master), block=True)
+
+    # it's a normal checkout, and nothing's waiting to replace the slot under it
+    updated.start_checkout(lambda *_: None)
+    tree = updated.CHECKOUT
+    self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
+    self.assertEqual(Target.of(tree), master)
+    self.assertIsNone(staged())
+    with self.assertRaisesRegex(RuntimeError, "already exists"):
+      updated.start_checkout(lambda *_: None)
+
+    # updates are paused, and the UI has what's running
+    self.push_source("y")
+    with mock.patch.object(updated, "BASEDIR", str(tree)):
+      daemon = Updater()
+    daemon.update(True, False)
+    daemon.write_params()
+    self.assertFalse(params.get_bool("UpdaterFetchAvailable") or params.get_bool("UpdateAvailable"))
+    self.assertEqual(params.get("UpdaterCurrentDescription").split(" / ")[:2], ["2.0", "master"])
+
+    # if it's for the AGNOS we have, it gets built in place
+    (tree / "code").write_text("changed")
+    os_json = tree / "openpilot/system/updated/os.json"
+    manifest = os_json.read_text()
+    os_json.write_text(manifest[:-1] + ', "for-this-agnos": 1}')
+    self.assertFalse(updated.finish(tree, lambda *_: None))
+    self.assertTrue((tree / ".git/built_here").exists())
+    self.assertIsNone(staged())
+
+    # for another one, the other slot gets that AGNOS with a copy of it
+    os_json.write_text(manifest)
+    self.assertTrue(updated.finish(tree, lambda *_: None))
+    self.assertEqual(self.read("a", "openpilot/code"), b"changed")
+    self.assertEqual(self.reboot(), "a")
+
+    # and when they're done, everything they had is still there
+    updated.leave_checkout()
+    self.assertFalse(tree.exists())
+    self.assertEqual([p.read_text() for p in self.tmp.glob("openpilot-*/code")], ["changed"])
+    (slot / "build.json").write_bytes(self.read("a", "openpilot/build.json"))
+    daemon = Updater()
+    daemon.update(False, True)
+    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+
   def test_endpoints(self):
     """There's always somewhere to get updates from."""
     manifest = self.publish()
@@ -324,11 +384,11 @@ class TestUpdated(unittest.TestCase):
 
     # it's down, or there's a login page in the way
     for page in ("", "<html>", "[]", "{}"):
-      (self.tmp / "store/manifests/release-mici").write_text(page)
+      (self.tmp / "store/manifests/release/mici.json").write_text(page)
       self.assertEqual(release.latest().manifest, new)
 
     # nothing works
-    (self.tmp / "store/mirror/release-mici").unlink()
+    (self.tmp / "store/mirror/release/mici.json").unlink()
     with self.assertRaises(ConnectionError):
       release.latest()
 
@@ -402,15 +462,14 @@ class TestUpdated(unittest.TestCase):
 
   def test_names(self):
     for text, url, branch in [
-      ("nightly", COMMA, "nightly-mici"),
-      ("nightly-tizi", COMMA, "nightly-tizi"),  # another device's is like any other branch
+      ("nightly", COMMA, "nightly"),
       ("master", COMMA, "master"),
       ("commaai/master", COMMA, "master"),
       ("someone/nightly", "https://github.com/someone/openpilot.git", "nightly"),
       ("someone/feature/x", "https://github.com/someone/openpilot.git", "feature/x"),
       ("https://github.com/someone/repo/tree/feature/x", "https://github.com/someone/repo.git", "feature/x"),
       ("https://installer.comma.ai/someone/branch", "https://github.com/someone/openpilot.git", "branch"),
-      ("openpilot.comma.ai", COMMA, "release-mici"),
+      ("openpilot.comma.ai", COMMA, "release"),
       ("https://gitlab.com/a/b.git#main", "https://gitlab.com/a/b.git", "main"),
       ("git.example.com/a#v1.0", "https://git.example.com/a", "v1.0"),
     ]:

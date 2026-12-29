@@ -12,6 +12,7 @@ import threading
 from functools import partial
 from pathlib import Path
 
+from openpilot.common.channels import get_device_type
 from openpilot.system.updated import updated
 from openpilot.system.updated.test_updated import Store
 from openpilot.system.updated.updated import PARTITIONS, Target
@@ -37,12 +38,13 @@ def main() -> None:
   manifest = publish(store, url, info, images, [], level=1)
 
   target = Target.parse("nightly")
-  (store / "manifests").mkdir(exist_ok=True)
-  (store / "manifests" / target.branch).write_text(json.dumps(manifest))
+  path = store / f"manifests/{target.branch}/{get_device_type()}.json"
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(json.dumps(manifest))
   api = make_server(f"{url}/manifests")
   for s in (server, api):
     threading.Thread(target=s.serve_forever, daemon=True).start()
-  updated.ENDPOINTS = (f"http://127.0.0.1:{api.server_port}/v1/updates/{{branch}}",)
+  updated.ENDPOINTS = (f"http://127.0.0.1:{api.server_port}/v1/updates/{{channel}}?device={{device}}",)
   installed = updated.install(target, show)
   print(f"\n{installed['openpilot']['version']} ({installed['openpilot']['git_commit']}) is ready, reboot to start it")
 

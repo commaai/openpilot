@@ -63,7 +63,7 @@ function op_get_openpilot_dir() {
 
   # Fallback to hardcoded directories if not found
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
-  for dir in "$(readlink -f "$SCRIPT_DIR/..")" "$HOME/openpilot" "/openpilot"; do
+  for dir in "/data/openpilot" "$(readlink -f "$SCRIPT_DIR/..")" "$HOME/openpilot"; do
     if [[ -f "$dir/launch_openpilot.sh" ]]; then
       OPENPILOT_ROOT="$dir"
       return 0
@@ -179,20 +179,20 @@ function op_before_cmd() {
   fi
 }
 
-# running from the read-only slot
+# in the read-only slot
 function op_is_installed() {
-  [[ -f "/AGNOS" && "$OPENPILOT_ROOT" == "/openpilot" ]] && ! mountpoint -q /openpilot
+  [[ -f "/AGNOS" && "$OPENPILOT_ROOT" == "/openpilot" ]]
 }
 
 function op_setup() {
   if [[ -f "/AGNOS" ]]; then
     case "$1" in
-      dev)  /openpilot/tools/dev.sh setup ;;
-      undo) /openpilot/tools/dev.sh undo ;;
+      dev)  op_run_command /openpilot/openpilot/system/updated/updated.py checkout ;;
+      undo) op_run_command /openpilot/openpilot/system/updated/updated.py leave ;;
       *)
         echo -e "${BOLD}${UNDERLINE}Usage:${NC}"
-        echo "  op setup dev    make /openpilot writable, with git. pauses updates"
-        echo "  op setup undo   go back to the installed build"
+        echo "  op setup dev    check out what's installed to /data/openpilot, to work on it. pauses updates"
+        echo "  op setup undo   go back to what's installed, and move /data/openpilot away"
         return 1 ;;
     esac
     return
@@ -387,7 +387,7 @@ function op_switch() {
   op_get_openpilot_dir
   cd "$OPENPILOT_ROOT"
 
-  # on a device, install it in the other slot. with local changes set up, it's a checkout like on PC
+  # on a device, install it in the other slot. /data/openpilot is a checkout like on PC
   if op_is_installed; then
     op_run_command openpilot/system/updated/updated.py install "$BRANCH"
     return

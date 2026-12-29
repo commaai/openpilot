@@ -4,6 +4,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
@@ -13,7 +14,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.system.updated.updated import Target
+from openpilot.system.updated.updated import CHECKOUT, Target, leave_checkout
 
 UPDATER_TIMEOUT = 10.0  # seconds to wait for updater to respond
 
@@ -64,6 +65,7 @@ class CheckUpdateButton(BigButton):
     self._hide_value_t: float | None = None
     self._state: UpdaterState = UpdaterState.IDLE
 
+    self.set_visible(lambda: not CHECKOUT.exists())
     ui_state.add_offroad_transition_callback(self.offroad_transition)
 
   def offroad_transition(self):
@@ -171,7 +173,7 @@ class CheckUpdateButton(BigButton):
 class InstallUpdateButton(BigButton):
   def __init__(self):
     super().__init__("install now", "", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70))
-    self.set_visible(lambda: ui_state.is_offroad() and ui_state.params.get_bool("UpdateAvailable"))
+    self.set_visible(lambda: ui_state.is_offroad() and ui_state.params.get_bool("UpdateAvailable") and not CHECKOUT.exists())
 
   def _update_state(self):
     super()._update_state()
@@ -226,7 +228,8 @@ class TargetBranchButton(BigButton):
                      description="Select the software branch to download on the next update check.")
     self._check_update_btn = check_update_btn
     self.set_click_callback(self._on_click)
-    self.set_visible(not ui_state.params.get_bool("IsTestedBranch"))
+    is_tested = ui_state.params.get_bool("IsTestedBranch")
+    self.set_visible(lambda: not is_tested and not CHECKOUT.exists())
     self.set_enabled(lambda: ui_state.is_offroad())
 
   def _update_state(self):
@@ -261,11 +264,23 @@ class SoftwareLayoutMici(NavScroller):
                                                         description="Remove openpilot from this device.",
                                                         description_icon=gui_app.texture("icons_mici/setup/factory_reset.png", 64, 64))
 
+    def leave_checkout_callback():
+      leave_checkout()
+      HARDWARE.reboot()
+
+    leave_checkout_btn = EngagedConfirmationButton("updates paused", "go back", gui_app.texture("icons_mici/settings/device/update.png", 64, 75),
+                                                   leave_checkout_callback, exit_on_confirm=False,
+                                                   description=f"openpilot is running from {CHECKOUT}. Go back to use the installed version " +
+                                                               "and get updates again. Your files are kept in a different folder.")
+    leave_checkout_btn.set_value(str(CHECKOUT))
+    leave_checkout_btn.set_visible(lambda: ui_state.is_offroad() and CHECKOUT.exists())
+
     check_update_btn = CheckUpdateButton()
     self._scroller.add_widgets([
       SoftwareInfoLayoutMici(),
       check_update_btn,
       InstallUpdateButton(),
+      leave_checkout_btn,
       TargetBranchButton(check_update_btn),
       uninstall_openpilot_btn,
     ])

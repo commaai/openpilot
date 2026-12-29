@@ -17,7 +17,7 @@ from openpilot.system.ui.widgets.button import Button, ButtonStyle, ButtonRadio
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.label import Label
 from openpilot.system.ui.widgets.network import WifiManagerUI, WifiManager
-from openpilot.system.updated.updated import DEFAULT_BRANCH, SETUP_DONE, Target, finish, install
+from openpilot.system.updated.updated import CHECKOUT, DEFAULT_BRANCH, SETUP_DONE, Target, finish, install, leave_checkout
 
 NetworkType = log.DeviceState.NetworkType
 
@@ -83,10 +83,12 @@ class Setup(Widget):
     self._software_selection_title_label = Label("Choose Software to Use", TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT,
                                                  text_padding=20)
 
-    self._download_failed_reboot_button = Button("Reboot device", HARDWARE.reboot)
-    self._download_failed_startover_button = Button("Start over", self._download_failed_startover_button_callback, button_style=ButtonStyle.PRIMARY)
-    self._download_failed_title_label = Label("Download Failed" if tree is None else "Update Failed", TITLE_FONT_SIZE, FontWeight.BOLD,
-                                              TextAlignment.LEFT, text_padding=20)
+    self._download_failed_reboot_button = Button("Use installed version", self._leave_checkout) if tree == CHECKOUT else \
+                                          Button("Reboot device", HARDWARE.reboot)
+    self._download_failed_startover_button = Button("Start over" if tree is None else "Try again", self._download_failed_startover_button_callback,
+                                                    button_style=ButtonStyle.PRIMARY)
+    self._download_failed_title_label = Label("Download Failed" if tree is None else "Build Failed" if tree == CHECKOUT else "Update Failed",
+                                              TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT, text_padding=20)
     self._download_failed_url_label = Label("", 52, FontWeight.NORMAL, TextAlignment.LEFT, text_padding=20)
     self._download_failed_body_label = Label("", BODY_FONT_SIZE, text_alignment=TextAlignment.LEFT, text_padding=20)
 
@@ -175,6 +177,10 @@ class Setup(Widget):
       self.start_network_check()
     else:
       self.state = SetupState.CUSTOM_SOFTWARE_WARNING
+
+  def _leave_checkout(self):
+    leave_checkout()
+    gui_app.request_close()
 
   def _download_failed_startover_button_callback(self):
     self.state = SetupState.GETTING_STARTED

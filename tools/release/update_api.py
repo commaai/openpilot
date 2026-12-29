@@ -3,7 +3,7 @@
 The API that devices get their manifest from. It only needs python.
 
   PYTHONPATH=. tools/release/update_api.py https://.../manifests          # where build_release.sh uploads them
-  curl localhost:8080/v1/updates/release-mici
+  curl "localhost:8080/v1/updates/release?device=mici"
 
 This doesn't have to be up for updates to work, see ENDPOINTS in updated.py.
 """
@@ -12,12 +12,12 @@ import http.server
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from openpilot.common.channels import CHANNELS, DEVICES
 
 PREFIX = "/v1/updates/"
-BRANCHES = {c.branch(d) for c in CHANNELS for d in DEVICES}
+CHANNEL_NAMES = {c.name for c in CHANNELS}
 MAX_AGE = 60  # seconds
 
 
@@ -28,16 +28,16 @@ class Manifests:
     self.url = url.rstrip("/")
     self.cache: dict[str, tuple[float, bytes]] = {}
 
-  def get(self, branch: str) -> bytes:
-    checked, manifest = self.cache.get(branch, (0., None))
+  def get(self, name: str) -> bytes:
+    checked, manifest = self.cache.get(name, (0., None))
     if manifest is None or time.monotonic() - checked > MAX_AGE:
       try:
-        with urllib.request.urlopen(f"{self.url}/{branch}", timeout=5) as r:
+        with urllib.request.urlopen(f"{self.url}/{name}", timeout=5) as r:
           manifest = r.read()
       except OSError:
         if manifest is None:
           raise
-      self.cache[branch] = time.monotonic(), manifest
+      self.cache[name] = time.monotonic(), manifest
     return manifest
 
 
@@ -46,13 +46,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
   timeout = 10
 
   def do_GET(self) -> None:
-    # the query has the dongle_id. for a rollout, this is where some devices would get the previous manifest
-    path = urlsplit(self.path).path
-    branch = path.removeprefix(PREFIX)
-    if not path.startswith(PREFIX) or branch not in BRANCHES:
+    # this also gets the dongle_id. for a rollout, this is where some devices would get the previous manifest
+    url = urlsplit(self.path)
+    channel, device = url.path.removeprefix(PREFIX), parse_qs(url.query).get("device", [""])[0]
+    if not url.path.startswith(PREFIX) or channel not in CHANNEL_NAMES or device not in DEVICES:
       return self.send_error(404)
     try:
-      manifest = self.manifests.get(branch)
+      manifest = self.manifests.get(f"{channel}/{device}.json")
     except OSError as e:
       return self.send_error(404 if isinstance(e, urllib.error.HTTPError) and e.code == 404 else 502)
     self.send_response(200)

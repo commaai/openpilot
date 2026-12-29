@@ -1,6 +1,7 @@
 import subprocess
 import time
 import datetime
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
@@ -11,7 +12,7 @@ from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.list_view import button_item, text_item, ListItem
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
-from openpilot.system.updated.updated import Target
+from openpilot.system.updated.updated import CHECKOUT, Target, leave_checkout
 
 # TODO: remove this. updater fails to respond on startup if time is not correct
 UPDATED_TIMEOUT = 10  # seconds to wait for updated to respond
@@ -58,6 +59,12 @@ class SoftwareLayout(Widget):
     self._waiting_for_updater = False
     self._waiting_start_ts: float = 0.0
 
+    # Someone's working on openpilot
+    self._checkout_btn = button_item(lambda: tr("Updates Paused"), lambda: tr("GO BACK"), callback=self._on_leave_checkout,
+                                     description=lambda: tr("openpilot is running from {}. Go back to use the installed version " +
+                                                            "and get updates again.").format(CHECKOUT))
+    self._checkout_btn.action_item.set_value(str(CHECKOUT))
+
     # Branch switcher
     self._branch_btn = button_item(lambda: tr("Target Branch"), lambda: tr("SELECT"), callback=self._on_select_branch)
     self._branch_btn.set_visible(not ui_state.params.get_bool("IsTestedBranch"))
@@ -70,6 +77,7 @@ class SoftwareLayout(Widget):
       self._version_item,
       self._download_btn,
       self._install_btn,
+      self._checkout_btn,
       self._branch_btn,
       button_item(lambda: tr("Uninstall"), lambda: tr("UNINSTALL"), callback=self._on_uninstall),
     ], line_separator=True, spacing=0)
@@ -92,7 +100,10 @@ class SoftwareLayout(Widget):
     self._version_item.set_description(current_release_notes)
 
     # Update download button visibility and state
-    self._download_btn.set_visible(ui_state.is_offroad())
+    paused = CHECKOUT.exists()
+    self._checkout_btn.set_visible(ui_state.is_offroad() and paused)
+    self._branch_btn.set_visible(not paused and not ui_state.params.get_bool("IsTestedBranch"))
+    self._download_btn.set_visible(ui_state.is_offroad() and not paused)
 
     updater_state = ui_state.params.get("UpdaterState") or "idle"
     failed_count = ui_state.params.get("UpdateFailedCount") or 0
@@ -132,7 +143,7 @@ class SoftwareLayout(Widget):
     self._branch_btn.action_item.set_value(current_branch)
 
     # Update install button
-    self._install_btn.set_visible(ui_state.is_offroad() and update_available)
+    self._install_btn.set_visible(ui_state.is_offroad() and update_available and not paused)
     if update_available:
       new_desc = ui_state.params.get("UpdaterNewDescription") or ""
       new_release_notes = (ui_state.params.get("UpdaterNewReleaseNotes") or b"").decode("utf-8", "replace")
@@ -164,6 +175,16 @@ class SoftwareLayout(Widget):
         ui_state.params.put_bool("DoUninstall", True, block=True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)
+    gui_app.push_widget(dialog)
+
+  def _on_leave_checkout(self):
+    def handle_confirmation(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        leave_checkout()
+        HARDWARE.reboot()
+
+    dialog = ConfirmDialog(tr("Go back to the installed version? Your files in {} are kept in a different folder.").format(CHECKOUT),
+                           tr("Reboot"), callback=handle_confirmation)
     gui_app.push_widget(dialog)
 
   def _on_install_update(self):
