@@ -169,10 +169,6 @@ override-dependencies = [
   "opendbc",  # panda pins opendbc from git for standalone use; always use our submodule
 ]
 
-constraint-dependencies = [
-  "libusb1 ==3.1.0", # recent versions segfault
-]
-
 [tool.uv.sources]
 # SCons owns the native build; an editable install would shadow it with a stale .so
 msgq-ipc = { path = "msgq_repo", package = false }
