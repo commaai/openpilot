@@ -15,7 +15,6 @@ import argparse
 import functools
 import json
 import os
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -96,8 +95,7 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     partitions.append({"name": name, "size": path.stat().st_size, "image": sha256(data)})
     print(f"{name}: {offset / 1e6:.1f} MB of new blocks, {len(data) / 1e6:.1f} MB to list them all, " +
           f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install", flush=True)
-  released = int(time.time())  # noqa: TID251
-  return {"format": 1, "released": released, "store": url, "build": info, "partitions": partitions}
+  return {"format": 1, "store": url, "build": info, "partitions": partitions}
 
 
 if __name__ == "__main__":

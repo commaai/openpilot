@@ -396,7 +396,7 @@ def channel_manifest(branch: str) -> dict:
     url = endpoint.format(branch=branch, dongle_id=dongle_id)
     try:
       manifest = json.loads(fetch(url, attempts=3))
-      if manifest["released"] and manifest["build"]["openpilot"]:
+      if manifest["build"]["openpilot"]:
         return manifest
     except (OSError, ValueError, KeyError, TypeError) as e:  # it could be any page
       errors.append(f"{urlparse(url).netloc}: {e!r}")
@@ -407,11 +407,6 @@ def channel_manifest(branch: str) -> dict:
 class Latest:
   installed_from: dict  # what's in the build.json of a build that's up to date
   manifest: dict | None = None  # for a channel
-
-  def is_update_for(self, installed: dict | None) -> bool:
-    if installed is not None and installed["branch"] == self.installed_from["branch"] and "released" in installed and "released" in self.installed_from:
-      return self.installed_from["released"] > installed["released"]  # a mirror can be behind. going back is releasing the old image again
-    return self.installed_from != installed
 
 
 @dataclass(frozen=True)
@@ -472,7 +467,7 @@ class Target:
     if self.url == COMMA and any(self.branch == c.branch(d) for c in CHANNELS for d in DEVICES):
       manifest = channel_manifest(self.branch)
       return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
-                     "released": manifest["released"]}, manifest)
+                     "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest)
     try:
       out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
     except subprocess.CalledProcessError as e:
@@ -571,7 +566,7 @@ class Updater:
     if (new := staged()) is not None and Target(new["installed_from"]["url"], new["installed_from"]["branch"]) != target:
       unstage()  # they switched to another branch after it was installed
     latest = target.latest()
-    available = latest.is_update_for((staged() or self.current).get("installed_from"))
+    available = latest.installed_from != (staged() or self.current).get("installed_from")
     self.put(UpdaterFetchAvailable=available)
 
     last = self.params.get("UpdaterLastFetchTime")

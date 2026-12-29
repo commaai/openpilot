@@ -4,7 +4,6 @@ Follows a device through its updates. The partitions, git remotes, downloads and
 What's not is the bootloader, and that the source branches here don't take long to build.
 """
 import http.server
-import itertools
 import json
 import os
 import re
@@ -103,7 +102,6 @@ class TestUpdated(unittest.TestCase):
     self.enterContext(mock.patch.object(update_api, "MAX_AGE", -1))
     api = serve(update_api.make_server(f"{self.url}/manifests"))
     self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{api}/v1/updates/{{branch}}?dongle_id={{dongle_id}}", f"{self.url}/mirror/{{branch}}")))
-    self.enterContext(mock.patch("tools.release.release_image.time.time", itertools.count(1).__next__))  # every release is newer
 
     # a new device: nothing in the slots
     (self.tmp / "slots/abctl").write_text(ABCTL)
@@ -311,37 +309,23 @@ class TestUpdated(unittest.TestCase):
 
   def test_endpoints(self):
     """There's always somewhere to get updates from."""
-    new, old, version = self.publish(), self.publish(), lambda: (release.latest().manifest or {}).get("build")
-    for released, (name, manifest) in enumerate((("old", old), ("new", new)), 1):
-      manifest |= {"released": released, "build": {"openpilot": OPENPILOT | {"version": name}}}
+    manifest = self.publish()
+    old, new = (manifest | {"build": {"openpilot": OPENPILOT | {"version": v}}} for v in ("old", "new"))
+    release = self.release(old)
+    self.assertEqual(release.latest().manifest, old)
 
     # the API doesn't need the store to be up
-    release = self.release(old)
-    self.assertEqual(version(), old["build"])
     with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503)):
-      self.assertEqual(version(), old["build"])
+      self.assertEqual(release.latest().manifest, old)
 
     # it decides, also when others already have a newer one
-    release = self.release(old)
-    installed = release.latest().installed_from
     self.release(new, endpoints=("mirror",))
-    self.assertEqual(version(), old["build"])
-    self.assertFalse(release.latest().is_update_for(installed))
+    self.assertEqual(release.latest().manifest, old)
 
     # it's down, or there's a login page in the way
-    api = self.tmp / "store/manifests/release-mici"
     for page in ("", "<html>", "[]", "{}"):
-      api.write_text(page)
-      self.assertEqual(version(), new["build"])
-      self.assertTrue(release.latest().is_update_for(installed))
-
-    # a mirror that's behind isn't an update, but releasing the old one again is
-    installed = release.latest().installed_from
-    self.release(old, endpoints=("mirror",))
-    self.assertFalse(release.latest().is_update_for(installed))
-    self.release(old | {"released": 3}, endpoints=("mirror",))
-    self.assertTrue(release.latest().is_update_for(installed))
-    self.assertTrue(updated.Latest(installed).is_update_for(installed | {"branch": "nightly-mici"}))
+      (self.tmp / "store/manifests/release-mici").write_text(page)
+      self.assertEqual(release.latest().manifest, new)
 
     # nothing works
     (self.tmp / "store/mirror/release-mici").unlink()
@@ -350,7 +334,8 @@ class TestUpdated(unittest.TestCase):
 
   def test_daemon(self):
     """What the UI sees."""
-    release, _ = self.push_release()
+    release, old = self.push_release()
+    old_code = self.files["openpilot/code"]
     master = self.push_source("x")
     params = Params()
     params.put("UpdaterTargetBranch", str(release), block=True)
@@ -379,6 +364,14 @@ class TestUpdated(unittest.TestCase):
     daemon.current = json.loads(self.read("b", "openpilot/build.json"))
     self.assertEqual(update(), "checking")
     self.assertFalse(params.get_bool("UpdateAvailable"))
+
+    # an older one is an update too, if that's what we're given
+    self.files["openpilot/code"] = b"new"
+    self.push_release()
+    self.assertTrue("downloading" in update())
+    self.release(old)
+    self.assertTrue("downloading" in update())
+    self.assertEqual(self.read("a", "openpilot/code"), old_code)
 
     # doesn't use a metered connection that much, unless they ask for it
     params.put_bool("NetworkMetered", True, block=True)

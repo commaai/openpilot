@@ -117,5 +117,5 @@ A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, un
 
 `update_api.py` is the API, and all it does is send that file. For a rollout, it can send the previous one to some of the devices.
 
-- A device never installs a manifest that's older than the one it has. To roll back, release the old one again with a new `released` time.
-- The mirrors get every release right away, so a device can get it early while the API is down. They're the same file for everyone.
+- A device always installs what it's given, also if that's older. To roll back, upload the old manifest again.
+- The mirrors have to be kept the same as the API: a device that uses one while the API is down installs what's there. During a rollout, or after rolling back, that's a different one.
