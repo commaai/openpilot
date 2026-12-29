@@ -61,7 +61,7 @@ cabana "5beb9b58bd12b691/0000010a--a51155e496" --cabin --wide-road
 [SSH into your device](https://github.com/commaai/openpilot/wiki/SSH) and start webrtcd with the following command:
 
 ```shell
-cd /data/openpilot
+cd /openpilot
 ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0 &
 ```
 

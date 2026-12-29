@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 import os
-import re
 import threading
 import time
 import urllib.request
-import urllib.error
-from urllib.parse import urlparse
 from enum import IntEnum
+from pathlib import Path
 
 import raylib_nb as rl
 
@@ -19,6 +17,7 @@ from openpilot.system.ui.widgets.button import Button, ButtonStyle, ButtonRadio
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.label import Label
 from openpilot.system.ui.widgets.network import WifiManagerUI, WifiManager
+from openpilot.system.updated.updated import DEFAULT_BRANCH, SETUP_DONE, Target, finish, install
 
 NetworkType = log.DeviceState.NetworkType
 
@@ -31,10 +30,6 @@ BUTTON_HEIGHT = 160
 BUTTON_SPACING = 50
 
 OPENPILOT_URL = "https://openpilot.comma.ai"
-USER_AGENT = f"AGNOSSetup-{HARDWARE.get_os_version()}"
-
-INSTALLER_DESTINATION_PATH = "/tmp/installer"
-INSTALLER_URL_PATH = "/tmp/installer_url"
 
 
 class SetupState(IntEnum):
@@ -49,8 +44,9 @@ class SetupState(IntEnum):
 
 
 class Setup(Widget):
-  def __init__(self):
+  def __init__(self, tree: Path | None = None):
     super().__init__()
+    self.tree = tree  # an openpilot that has to be finished
     self.state = SetupState.GETTING_STARTED
     self.network_check_thread = None
     self.network_connected = threading.Event()
@@ -58,9 +54,6 @@ class Setup(Widget):
     self.stop_network_check_thread = threading.Event()
     self.failed_url = ""
     self.failed_reason = ""
-    self.download_url = ""
-    self.download_progress = 0
-    self.download_thread = None
     self.wifi_ui = WifiManagerUI(WifiManager())
     self.keyboard = Keyboard()
     self.selected_radio = None
@@ -75,8 +68,10 @@ class Setup(Widget):
     self._low_voltage_poweroff_button = Button("Power Off", HARDWARE.shutdown)
 
     self._getting_started_button = Button("", self._getting_started_button_callback, button_style=ButtonStyle.PRIMARY, border_radius=0)
-    self._getting_started_title_label = Label("Getting Started", TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT, text_padding=20)
-    self._getting_started_body_label = Label("Before we get on the road, let's finish installation and cover some details.",
+    self._getting_started_title_label = Label("Getting Started" if tree is None else "Finish Update", TITLE_FONT_SIZE, FontWeight.BOLD,
+                                              TextAlignment.LEFT, text_padding=20)
+    self._getting_started_body_label = Label("Before we get on the road, let's finish installation and cover some details." if tree is None else
+                                             "openpilot needs to be updated before it can start.",
                                              BODY_FONT_SIZE, text_alignment=TextAlignment.LEFT, text_padding=20)
 
     self._software_selection_openpilot_button = ButtonRadio("openpilot", self.checkmark, font_size=BODY_FONT_SIZE, text_padding=80)
@@ -90,7 +85,8 @@ class Setup(Widget):
 
     self._download_failed_reboot_button = Button("Reboot device", HARDWARE.reboot)
     self._download_failed_startover_button = Button("Start over", self._download_failed_startover_button_callback, button_style=ButtonStyle.PRIMARY)
-    self._download_failed_title_label = Label("Download Failed", TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT, text_padding=20)
+    self._download_failed_title_label = Label("Download Failed" if tree is None else "Update Failed", TITLE_FONT_SIZE, FontWeight.BOLD,
+                                              TextAlignment.LEFT, text_padding=20)
     self._download_failed_url_label = Label("", 52, FontWeight.NORMAL, TextAlignment.LEFT, text_padding=20)
     self._download_failed_body_label = Label("", BODY_FONT_SIZE, text_alignment=TextAlignment.LEFT, text_padding=20)
 
@@ -131,6 +127,8 @@ class Setup(Widget):
         self.state = SetupState.LOW_VOLTAGE
     except (FileNotFoundError, ValueError):
       self.state = SetupState.LOW_VOLTAGE
+    if tree is not None:
+      self.install(None)  # try it first, it might not need internet
 
   def _render(self, rect: rl.Rectangle):
     if self.state == SetupState.LOW_VOLTAGE:
@@ -162,7 +160,10 @@ class Setup(Widget):
     self.start_network_check()
 
   def _getting_started_button_callback(self):
-    self.state = SetupState.SOFTWARE_SELECTION
+    if self.tree is None:
+      self.state = SetupState.SOFTWARE_SELECTION
+    else:
+      self._custom_software_warning_continue_button_callback()
 
   def _software_selection_back_button_callback(self):
     self.state = SetupState.GETTING_STARTED
@@ -179,12 +180,14 @@ class Setup(Widget):
     self.state = SetupState.GETTING_STARTED
 
   def _network_setup_back_button_callback(self):
-    self.state = SetupState.SOFTWARE_SELECTION
+    self.state = SetupState.SOFTWARE_SELECTION if self.tree is None else SetupState.GETTING_STARTED
 
   def _network_setup_continue_button_callback(self):
     self.stop_network_check_thread.set()
-    if self._software_selection_openpilot_button.selected:
-      self.download(OPENPILOT_URL)
+    if self.tree is not None:
+      self.install(None)
+    elif self._software_selection_openpilot_button.selected:
+      self.install(DEFAULT_BRANCH)
     else:
       self.state = SetupState.CUSTOM_SOFTWARE
 
@@ -328,90 +331,44 @@ class Setup(Widget):
     def handle_keyboard_result(result):
       # Enter pressed
       if result == DialogResult.CONFIRM:
-        url = self.keyboard.text
+        branch = self.keyboard.text
         self.keyboard.clear()
-        if url:
-          self.download(url)
+        if branch:
+          self.install(branch)
 
       # Cancel pressed
       elif result == DialogResult.CANCEL:
         self.state = SetupState.SOFTWARE_SELECTION
 
     self.keyboard.reset(min_text_size=1)
-    self.keyboard.set_title("Enter URL", "for Custom Software")
+    self.keyboard.set_title("Enter user/branch", "for Custom Software")
     self.keyboard.set_callback(handle_keyboard_result)
     gui_app.push_widget(self.keyboard)
 
-  def download(self, url: str):
-    # autocomplete incomplete URLs
-    if re.match("^([^/.]+)/([^/]+)$", url):
-      url = f"https://installer.comma.ai/{url}"
-
-    parsed = urlparse(url, scheme='https')
-    self.download_url = (urlparse(f"https://{url}") if not parsed.netloc else parsed).geturl()
-
+  def install(self, branch: str | None):
     self.state = SetupState.DOWNLOADING
+    self._downloading_body_label.set_text("Starting...")
+    threading.Thread(target=self._install_thread, args=(branch,), daemon=True).start()
 
-    self.download_thread = threading.Thread(target=self._download_thread, daemon=True)
-    self.download_thread.start()
+  def _install_thread(self, branch: str | None):
+    # threads start with the UI's core and priority
+    os.sched_setaffinity(0, range(os.cpu_count() or 1))
+    os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
 
-  def _download_thread(self):
+    def on_progress(step: str, done: int, total: int):
+      self._downloading_body_label.set_text(f"{step.capitalize()}... {done * 100 // total}%" if total else f"{step.capitalize()}...")
+
     try:
-      import tempfile
-
-      fd, tmpfile = tempfile.mkstemp(prefix="installer_")
-
-      headers = {"User-Agent": USER_AGENT,
-                 "X-openpilot-serial": HARDWARE.get_serial(),
-                 "X-openpilot-device-type": HARDWARE.get_device_type()}
-      req = urllib.request.Request(self.download_url, headers=headers)
-
-      with open(tmpfile, 'wb') as f, urllib.request.urlopen(req, timeout=30) as response:
-        total_size = int(response.headers.get('content-length', 0))
-        downloaded = 0
-        block_size = 8192
-
-        while True:
-          buffer = response.read(block_size)
-          if not buffer:
-            break
-
-          downloaded += len(buffer)
-          f.write(buffer)
-
-          if total_size:
-            self.download_progress = int(downloaded * 100 / total_size)
-
-      is_elf = False
-      with open(tmpfile, 'rb') as f:
-        header = f.read(4)
-        is_elf = header == b'\x7fELF'
-
-      if not is_elf:
-        self.download_failed(self.download_url, "No custom software found at this URL.")
+      if branch is not None:
+        install(Target.parse(branch), on_progress)
+        SETUP_DONE.touch()
+      elif self.tree is not None and not finish(self.tree, on_progress):
+        gui_app.request_close()
         return
-
-      # AGNOS might try to execute the installer before this process exits.
-      # Therefore, important to close the fd before renaming the installer.
-      os.close(fd)
-      os.rename(tmpfile, INSTALLER_DESTINATION_PATH)
-
-      with open(INSTALLER_URL_PATH, "w") as f:
-        f.write(self.download_url)
-
-      # give time for installer UI to take over
-      time.sleep(0.1)
-      gui_app.request_close()
-
-    except urllib.error.HTTPError as e:
-      if e.code == 409:
-        error_msg = e.read().decode("utf-8")
-        self.download_failed(self.download_url, error_msg)
-      else:
-        self.download_failed(self.download_url, f"Server error ({e.code}).")
-    except Exception:
-      error_msg = "Ensure the entered URL is valid, and the device's internet connection is good."
-      self.download_failed(self.download_url, error_msg)
+      os.sync()
+      HARDWARE.reboot()
+    except Exception as e:
+      self.download_failed(branch or "", str(e).split("\n")[0] or "Something went wrong")
 
   def download_failed(self, url: str, reason: str):
     self.failed_url = url
@@ -419,10 +376,10 @@ class Setup(Widget):
     self.state = SetupState.DOWNLOAD_FAILED
 
 
-def main():
+def main(tree: Path | None = None):
   try:
     gui_app.init_window("Setup", 20)
-    setup = Setup()
+    setup = Setup(tree)
     gui_app.push_widget(setup)
     for _ in gui_app.render():
       pass

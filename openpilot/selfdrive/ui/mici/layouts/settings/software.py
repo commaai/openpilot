@@ -8,11 +8,12 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.system.updated.updated import Target
 
 UPDATER_TIMEOUT = 10.0  # seconds to wait for updater to respond
 
@@ -196,16 +197,11 @@ class BranchSelectPage(NavScroller):
     super().__init__()
 
     params = ui_state.params
-    current_git_branch = params.get("GitBranch") or ""
-    branches_str = params.get("UpdaterAvailableBranches") or ""
-    branches = [b for b in branches_str.split(",") if b]
-
-    for b in [current_git_branch, "devel-staging", "devel", "nightly", "nightly-dev", "master"]:
-      if b in branches:
-        branches.remove(b)
-        branches.insert(0, b)
-
     current_target = params.get("UpdaterTargetBranch") or ""
+    branches = (params.get("UpdaterAvailableBranches") or "").split(",")
+    if current_target not in branches:
+      branches.insert(0, current_target)
+
     check_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
 
     buttons = []
@@ -213,6 +209,14 @@ class BranchSelectPage(NavScroller):
       btn = BigButton(branch, "", check_icon if branch == current_target else None, scroll=True)
       btn.set_click_callback(lambda b=branch: self.dismiss(lambda: on_select(b)))
       buttons.append(btn)
+
+    def type_branch():
+      gui_app.push_widget(BigInputDialog("user/branch...", confirm_callback=lambda text: self.dismiss(lambda: on_select(text.strip())),
+                                         text_validator=Target.is_valid, auto_return_to_letters="./"))
+
+    other = BigButton("other branch", "")
+    other.set_click_callback(type_branch)
+    buttons.append(other)
     self._scroller.add_widgets(buttons)
 
 

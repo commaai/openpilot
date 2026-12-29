@@ -1,515 +1,624 @@
 #!/usr/bin/env python3
-import sys
+"""
+The updater. The device has two slots, and each has a full copy of AGNOS and openpilot. We run from one, and
+updates are written to the other one, which starts on the next boot.
+
+A branch is one of
+ - an image: all it has is a manifest.json, which says where to download AGNOS and openpilot. releases are this
+ - source: a normal checkout. os.json is the manifest for the AGNOS it runs on, and build.sh builds it on that
+
+It's fine to get killed or lose power at any point. The other slot can't boot until it's complete, and the next
+attempt continues from what's already in it.
+
+  updated.py install nightly
+  updated.py install someone/their-branch
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import functools
+import hashlib
+import http.client
+import json
 import os
 import re
-import datetime
-import subprocess
 import shutil
 import signal
-import fcntl
-import time
+import struct
+import subprocess
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections import defaultdict
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
+import zstandard
+
+# NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.params import Params
-from openpilot.common.time_helpers import system_time_valid
-from openpilot.common.markdown import parse_markdown
-from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-from openpilot.common.hardware import AGNOS, HARDWARE
+from openpilot.common.channels import CHANNELS, find_channel, get_device_type, shown_name
 
-LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
-STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
+COMMA = "https://github.com/commaai/openpilot.git"
+DEFAULT_BRANCH = "release"
 
-OVERLAY_UPPER = os.path.join(STAGING_ROOT, "upper")
-OVERLAY_METADATA = os.path.join(STAGING_ROOT, "metadata")
-OVERLAY_MERGED = os.path.join(STAGING_ROOT, "merged")
-FINALIZED = os.path.join(STAGING_ROOT, "finalized")
+SLOTS = Path("/dev/disk/by-partlabel")
+PARTITIONS = ("xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system")
+ABCTL = "abctl"
 
-OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
+CACHE = Path("/data/updater")
+SETUP_DONE = Path("/data/setup_done")  # AGNOS runs setup without this
+LOCK = "/tmp/updater.lock"
+UPDATED = "openpilot/system/updated"
 
-# do not allow to engage after this many hours onroad and this many routes
-HOURS_NO_CONNECTIVITY_MAX = 27
-ROUTES_NO_CONNECTIVITY_MAX = 84
-# send an offroad prompt after this many hours onroad and this many routes
-HOURS_NO_CONNECTIVITY_PROMPT = 23
-ROUTES_NO_CONNECTIVITY_PROMPT = 80
+Progress = Callable[[str, int, int], None]  # step, done, total
 
 
-class UserRequest:
-  NONE = 0
-  CHECK = 1
-  FETCH = 2
+# *** slots ***
 
-class WaitTimeHelper:
-  def __init__(self):
-    self.ready_event = threading.Event()
-    self.user_request = UserRequest.NONE
-    signal.signal(signal.SIGHUP, self.update_now)
-    signal.signal(signal.SIGUSR1, self.check_now)
-
-  def update_now(self, signum: int, frame) -> None:
-    cloudlog.info("caught SIGHUP, attempting to downloading update")
-    self.user_request = UserRequest.FETCH
-    self.ready_event.set()
-
-  def check_now(self, signum: int, frame) -> None:
-    cloudlog.info("caught SIGUSR1, checking for updates")
-    self.user_request = UserRequest.CHECK
-    self.ready_event.set()
-
-  def sleep(self, t: float) -> None:
-    self.ready_event.wait(timeout=t)
-
-def write_time_to_param(params, param) -> None:
-  t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-  params.put(param, t, block=True)
-
-def run(cmd: list[str], cwd: str | None = None) -> str:
-  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8')
+def abctl(*args: str) -> str:
+  return subprocess.check_output(["sudo", ABCTL, *args], encoding="utf8", stderr=subprocess.STDOUT)
 
 
-def set_consistent_flag(consistent: bool) -> None:
-  os.sync()
-  consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
-  if consistent:
-    consistent_file.touch()
-  elif not consistent:
-    consistent_file.unlink(missing_ok=True)
-  os.sync()
+def current_slot() -> str:
+  return abctl("--boot_slot").strip()[-1]
 
-def parse_release_notes(basedir: str) -> bytes:
+
+def other_slot() -> str:
+  return "b" if current_slot() == "a" else "a"
+
+
+def partition(name: str, slot: str) -> Path:
+  if name not in PARTITIONS:
+    raise ValueError(f"{name} can't be updated")
+  return SLOTS / f"{name}_{slot}"
+
+
+def boot_from(slot: str) -> None:
+  """If it doesn't boot, the bootloader goes back to the other one."""
+  if "as boot lun" not in (out := abctl("--set_active", str("ab".index(slot)))):  # it exits with 0 on failure
+    raise RuntimeError(f"failed to switch to slot {slot}: {out}")
+
+
+def unstage() -> None:
+  """Stay in this slot, and never boot what's in the other one."""
+  (CACHE / "staged.json").unlink(missing_ok=True)
+  boot_from(current_slot())
+  abctl("--set_success")
+  abctl("--set_unbootable", str("ab".index(other_slot())))
+
+
+def staged() -> dict | None:
+  """The build that starts on the next boot, if it's not this one."""
+  s = read_json(CACHE / "staged.json")
+  return s["build"] if s is not None and s["slot"] != current_slot() else None
+
+
+def read_json(path: Path) -> Any:
   try:
-    with open(os.path.join(basedir, "RELEASES.md"), "rb") as f:
-      r = f.read().split(b'\n\n', 1)[0]  # Slice latest release notes
+    return json.loads(path.read_text())
+  except (OSError, ValueError):
+    return None
+
+
+# *** images ***
+#
+# A manifest has a list of partitions, and each is an image that's cut into 4K blocks. A block is stored once
+# and shared by all the images that have it, so an update is only the new ones.
+#
+#   <store>/packs/<sha256>   zstd frames, each with some blocks
+#   <store>/images/<sha256>  the hash of every block, and what frame it's in
+#
+# Block hashes are short since they're most of a small update. They're only for finding blocks: what gets
+# installed is checked with the sha256 of every extent. Those are in the image's file, and the manifest has its sha256.
+
+BLOCK = 4096
+EXTENT = 256 * BLOCK
+ENTRY = struct.Struct("<8sIB")  # hash, frame, index in the frame
+
+
+def sha256(data: bytes) -> str:
+  return hashlib.sha256(data).hexdigest()
+
+
+def block_hashes(data: bytes) -> list[bytes]:
+  return [hashlib.blake2b(data[i:i + BLOCK], digest_size=8).digest() for i in range(0, len(data), BLOCK)]
+
+
+ZERO_BLOCK, = block_hashes(bytes(BLOCK))
+
+
+class Image:
+  def __init__(self, data: bytes):
+    header, self.entries = zstandard.ZstdDecompressor().decompress(data).split(b"\n", 1)
+    self.size, self.extents, self.frames = (json.loads(header)[k] for k in ("size", "extents", "frames"))  # frames are pack, offset, size
+
+  def blocks(self, extent: int) -> Iterator[tuple[int, bytes, int, int]]:
+    """offset in the image, hash, frame, index in the frame"""
+    n = EXTENT // BLOCK * ENTRY.size
+    for i, entry in enumerate(ENTRY.iter_unpack(self.entries[extent * n:(extent + 1) * n])):
+      yield extent * EXTENT + i * BLOCK, *entry
+
+
+def fetch(url: str, start: int = 0, size: int | None = None) -> bytes:
+  headers = {"User-Agent": "openpilot-updater"} | ({"Range": f"bytes={start}-{start + size - 1}"} if size is not None else {})
+  for attempt in range(10):
     try:
-      return bytes(parse_markdown(r.decode("utf-8")), encoding="utf-8")
-    except Exception:
-      return r + b"\n"
-  except FileNotFoundError:
-    pass
-  except Exception:
-    cloudlog.exception("failed to parse release notes")
-  return b""
-
-def setup_git_options(cwd: str) -> None:
-  # We sync FS object atimes (which NEOS doesn't use) and mtimes, but ctimes
-  # are outside user control. Make sure Git is set up to ignore system ctimes,
-  # because they change when we make hard links during finalize. Otherwise,
-  # there is a lot of unnecessary churn. This appears to be a common need on
-  # OSX as well: https://www.git-tower.com/blog/make-git-rebase-safe-on-osx/
-
-  # We are using copytree to copy the directory, which also changes
-  # inode numbers. Ignore those changes too.
-
-  # Set protocol to the new version (default after git 2.26) to reduce data
-  # usage on git fetch --dry-run from about 400KB to 18KB.
-  git_cfg = [
-    ("core.trustctime", "false"),
-    ("core.checkStat", "minimal"),
-    ("protocol.version", "2"),
-    ("gc.auto", "0"),
-    ("gc.autoDetach", "false"),
-  ]
-  for option, value in git_cfg:
-    run(["git", "config", option, value], cwd)
+      with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+        data = r.read()
+      if size is None or len(data) == size:
+        return data
+    except urllib.error.HTTPError as e:
+      if e.code in (403, 404, 416):
+        raise
+    except (OSError, http.client.HTTPException):
+      pass
+    time.sleep(min(2 ** attempt / 10, 30))
+  raise ConnectionError(f"failed to download {url}")
 
 
-def dismount_overlay() -> None:
-  if os.path.ismount(OVERLAY_MERGED):
-    cloudlog.info("unmounting existing overlay")
-    run(["sudo", "umount", "-l", OVERLAY_MERGED])
+@dataclass
+class Partition:
+  image: Image
+  source: Path  # in the slot we're running from
+  target: Path
+  changed: list[int] = field(default_factory=list)                 # extents that aren't in the target yet
+  copies: list[tuple[int, int, int]] = field(default_factory=list)  # offset in the source, offset in the target, size
+  zeros: list[int] = field(default_factory=list)
+  downloads: dict[int, list[tuple[int, int]]] = field(default_factory=lambda: defaultdict(list))  # frame: [(index in the frame, offset)]
 
 
-def init_overlay() -> None:
+class Installer:
+  """Writes a manifest's images, from what's already on the device and a download of the rest."""
 
-  # Re-create the overlay if BASEDIR/.git has changed since we created the overlay
-  if OVERLAY_INIT.is_file() and os.path.ismount(OVERLAY_MERGED):
-    git_dir_path = os.path.join(BASEDIR, ".git")
-    new_files = run(["find", git_dir_path, "-newer", str(OVERLAY_INIT)])
-    if not len(new_files.splitlines()):
-      # A valid overlay already exists
+  def __init__(self, manifest: dict, source: Callable[[str], Path], target: Callable[[str], Path], progress: Progress):
+    """Works out what to copy and what to download, without writing anything."""
+    if manifest["format"] != 1:
+      raise ValueError("this needs a newer updater")
+    self.store, self.progress = manifest["store"], progress
+    self.partitions: list[Partition] = []
+    self.requests: list[tuple[Partition, str, int, int, list[int]]] = []  # partition, pack, offset, size, frames in it
+    for p in manifest["partitions"]:
+      if sha256(data := fetch(f"{self.store}/images/{p['image']}")) != p["image"]:
+        raise ValueError("corrupt download")
+      part = Partition(Image(data), source(p["name"]), target(p["name"]))
+      self._plan(part)
+      self.partitions.append(part)
+    self.download_size = sum(size for _, _, _, size, _ in self.requests)
+
+  def _hash(self, path: Path, size: int, extents: list[int], f: Callable[[bytes], Any], report: Callable[[int, int], None]) -> dict[int, Any]:
+    with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
+      size = min(size, file.seek(0, os.SEEK_END))
+      extents = [i for i in extents if i * EXTENT < size]
+      out = {}
+      for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), i * EXTENT)), extents), strict=True):
+        out[i] = h
+        report(len(out), len(extents))
+      return out
+
+  def _plan(self, p: Partition) -> None:
+    def report(step: int) -> Callable[[int, int], None]:
+      return lambda done, total: self.progress("checking", step * 100 + done * 100 // total, 300)
+
+    image, extents = p.image, list(range(len(p.image.extents)))
+    with open(p.target, "rb") as f:
+      if f.seek(0, os.SEEK_END) < image.size:
+        raise ValueError("this doesn't fit in the slot")
+    target = self._hash(p.target, image.size, extents, sha256, report(0))
+    p.changed = [i for i in extents if target[i] != image.extents[i]]
+    if not p.changed:
       return
+
+    # most of it is the same, in the same place. looking for what moved is slow, so only do it for the rest
+    source = self._hash(p.source, image.size, extents, sha256, report(1))
+    moved: dict[bytes, int] = {}
+    for i, hashes in self._hash(p.source, image.size, [i for i, h in source.items() if h != image.extents[i]], block_hashes, report(2)).items():
+      moved.update((h, i * EXTENT + n * BLOCK) for n, h in enumerate(hashes))
+    for i in p.changed:
+      if source.get(i) == image.extents[i]:
+        p.copies.append((i * EXTENT, i * EXTENT, EXTENT))
+        continue
+      for offset, h, frame, index in image.blocks(i):
+        if h == ZERO_BLOCK:
+          p.zeros.append(offset)
+        elif h in moved:
+          p.copies.append((moved[h], offset, BLOCK))
+        else:
+          p.downloads[frame].append((index, offset))
+
+    # get frames that are close to each other in one request
+    last = None
+    for frame in sorted(p.downloads, key=lambda i: image.frames[i]):
+      pack, offset, size = image.frames[frame]
+      if last is not None and last[1] == pack and offset - (last[2] + last[3]) < 32 * 1024 and offset + size - last[2] < 4 * EXTENT:
+        last = (p, pack, last[2], offset + size - last[2], [*last[4], frame])
+        self.requests[-1] = last
+      else:
+        last = (p, pack, offset, size, [frame])
+        self.requests.append(last)
+
+  def install(self) -> None:
+    fds: dict[Path, int] = {}
+    try:
+      for p in self.partitions:
+        fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
+      self._copy(fds)
+      self._download(fds)
+      for p in self.partitions:
+        # check what's really there, and not what's still in memory
+        os.fsync(fds[p.target])
+        os.posix_fadvise(fds[p.target], 0, 0, os.POSIX_FADV_DONTNEED)
+        written = self._hash(p.target, p.image.size, p.changed, sha256, functools.partial(self.progress, "verifying"))
+        if any(written[i] != p.image.extents[i] for i in p.changed):
+          raise ValueError(f"{p.target.name} is wrong after writing it")
+    finally:
+      for fd in fds.values():
+        os.close(fd)
+
+  def _copy(self, fds: dict[Path, int]) -> None:
+    for p in self.partitions:
+      with open(p.source, "rb") as source:
+        for n, (src, dst, size) in enumerate(p.copies):
+          os.pwrite(fds[p.target], os.pread(source.fileno(), min(size, p.image.size - dst), src), dst)
+          self.progress("copying", n + 1, len(p.copies))
+      for offset in p.zeros:
+        os.pwrite(fds[p.target], bytes(min(BLOCK, p.image.size - offset)), offset)
+
+  def _download(self, fds: dict[Path, int]) -> None:
+    def run(p: Partition, pack: str, start: int, size: int, frames: list[int]) -> int:
+      data = fetch(f"{self.store}/packs/{pack}", start, size)
+      for frame in frames:
+        _, offset, length = p.image.frames[frame]
+        blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + length])
+        for index, dst in p.downloads[frame]:
+          os.pwrite(fds[p.target], blocks[index * BLOCK:(index + 1) * BLOCK], dst)
+      return size
+
+    done = 0
+    with ThreadPoolExecutor(4) as pool:
+      try:
+        for future in as_completed([pool.submit(run, *r) for r in self.requests]):
+          done += future.result()
+          self.progress("downloading", done, self.download_size)
+      finally:
+        pool.shutdown(cancel_futures=True)
+
+
+# *** source ***
+
+# no prompts, nothing from the user's config, and old commits don't pile up
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LFS_SKIP_SMUDGE": "1"}
+GIT = ("git", "-c", "safe.directory=*", "-c", "core.logAllRefUpdates=false", "-c", "gc.autoPackLimit=5", "-c", "gc.autoDetach=false",
+       "-c", "gc.pruneExpire=now", "-c", "pack.threads=2", "-c", "pack.windowMemory=100m")
+
+
+def git(*args: str, cwd: Path | str = "/") -> str:
+  return subprocess.check_output([*GIT, *args], cwd=cwd, env=os.environ | GIT_ENV, stderr=subprocess.PIPE, encoding="utf8").strip()
+
+
+def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") -> None:
+  """For what takes long. Its output has the progress."""
+  progress(step, 0, 0)
+  output: list[str] = []
+  # build.sh stops when stdin closes, also if that's because we got killed
+  with subprocess.Popen(cmd, cwd=cwd, env=os.environ | GIT_ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        encoding="utf8", errors="replace") as p:
+    assert p.stdout is not None
+    for line in p.stdout:  # this also splits on \r
+      if m := re.match(r"step: (.*)", line):
+        step = m[1]
+        progress(step, 0, 0)
+      elif m := re.match(r"(?:progress|Receiving objects): +(\d+)", line):
+        progress(step, int(m[1]), 100)
+      elif line.strip() and "%" not in line:
+        print(line, end="", flush=True)
+        output = [*output[-20:], line]
+  if p.returncode != 0:
+    error = next((line.strip() for line in output if "error" in line.lower()), output[-1].strip() if output else "")
+    raise RuntimeError(f"failed while {step}. {error}\n{''.join(output)}")
+
+
+def checkout(url: str, branch: str, commit: str, progress: Progress) -> Path:
+  """
+  A normal checkout. This one stays in the cache, so that updating it is quick.
+  For an image, it's the few files that are in its branch.
+  """
+  tree, attempts = CACHE / "source", CACHE / "source_attempts"
+  attempt = (read_json(attempts) or 0) + 1
+  if attempt > 3:  # what's there could be broken
+    shutil.rmtree(tree, ignore_errors=True)
+  attempts.write_text(str(attempt))
+  git("init", "-q", str(tree))
+  run([*GIT, "fetch", "--progress", "--depth=1", "--no-tags", url, commit], "downloading", progress, tree)
+  git("checkout", "-q", "--force", "-B", branch, commit, cwd=tree)
+  git("clean", "-ffdxq", cwd=tree)
+  for key, value in {"remote.origin.url": url, "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
+                     f"branch.{branch}.remote": "origin", f"branch.{branch}.merge": f"refs/heads/{branch}"}.items():
+    git("config", key, value, cwd=tree)
+  git("update-ref", f"refs/remotes/origin/{branch}", commit, cwd=tree)
+  git("submodule", "sync", "-q", cwd=tree)
+  run([*GIT, "submodule", "update", "--progress", "--init", "--force", "--depth=1"], "downloading submodules", progress, tree)
+  if (tree / "lfs.py").exists():
+    # a release doesn't have the big model, unless it's for chestnut
+    exclude = ["--exclude", "openpilot/selfdrive/modeld/models/big_*"] if os.getenv("RELEASE") and not os.getenv("INCLUDE_BIG_MODEL") else []
+    run(["env", f"OPENPILOT_LFS_STORE={CACHE / 'lfs'}", "./lfs.py", "pull", *exclude], "downloading files", progress, tree)
+  attempts.unlink()
+  return tree
+
+
+def source_info(tree: Path, url: str) -> dict:
+  return {"openpilot": {
+    "version": (tree / "openpilot/common/version.h").read_text().split('"')[1],
+    "release_notes": (tree / "RELEASES.md").read_text().split("\n\n", 1)[0],
+    "git_commit": git("rev-parse", "HEAD", cwd=tree),
+    "git_origin": url,
+    "git_commit_date": git("show", "--no-patch", "--format=%ct %ci", cwd=tree),
+    "build_style": "release" if os.getenv("RELEASE") else "branch",
+  }}
+
+
+def build(system: Path, tree: Path, progress: Progress) -> None:
+  """Adds openpilot to a system that only has AGNOS. This runs the new version's script."""
+  options = [f"{k}={os.environ[k]}" for k in ("RELEASE", "JOBS", "CERT", "PANDA_DEBUG_BUILD") if k in os.environ]
+  # its mounts are gone when it exits, no matter how. with its own session, it can kill everything it started
+  run(["sudo", "unshare", "--mount", "setsid", "--wait", "nice", "-n19", "env", *options,
+       str(tree / UPDATED / "build.sh"), "slot", str(system), str(os.getuid()), str(CACHE)], "building", progress)
+
+
+def label(system: Path, info: dict) -> None:
+  """The last step. An image doesn't know what branch it's for: staging and release can be the same one."""
+  (CACHE / "slot").mkdir(exist_ok=True)
+  script = 'set -e; mount -o noatime "$0" "$1"; cat > "$1/openpilot/build.json"; umount "$1"'
+  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(system), str(CACHE / "slot")],
+                 input=json.dumps(info, indent=2) + "\n", encoding="utf8", check=True)
+
+
+# *** updates ***
+
+@dataclass(frozen=True)
+class Target:
+  url: str
+  branch: str
+
+  @staticmethod
+  def parse(text: str) -> "Target":
+    """nightly, user/branch, a GitHub or installer.comma.ai link to a branch, or https://any.host/repo.git#branch"""
+    text = text.strip()
+    if m := re.fullmatch(r"([^#]+)#([\w./-]+)", text):
+      return Target(m[1] if "://" in m[1] else f"https://{m[1]}", m[2])
+    parsed = urlparse(text if "://" in text else f"//{text}")
+    path = parsed.path.strip("/")
+    if parsed.netloc in ("github.com", "www.github.com"):
+      if m := re.fullmatch(r"([\w-]+)/([\w.-]+?)(?:\.git)?/tree/([\w./-]+)", path):
+        return Target(f"https://github.com/{m[1]}/{m[2]}.git", m[3])
+    elif parsed.netloc == "openpilot.comma.ai" and not path:
+      return Target.parse(DEFAULT_BRANCH)
     else:
-      cloudlog.info(".git directory changed, recreating overlay")
+      name = path if parsed.netloc == "installer.comma.ai" else text
+      if m := re.fullmatch(r"([\w-]+)/([\w./-]+)", name):
+        return Target(f"https://github.com/{m[1]}/openpilot.git", m[2])
+      if (channel := find_channel(name)) is not None:
+        return Target(COMMA, channel.branch(get_device_type()))
+      if re.fullmatch(r"[\w-]+", name):
+        return Target(COMMA, name)
+    raise ValueError(f"not a branch: {text}")
 
-  cloudlog.info("preparing new safe staging area")
+  @staticmethod
+  def is_valid(text: str) -> bool:
+    with contextlib.suppress(ValueError):
+      return bool(Target.parse(text))
+    return False
 
-  params = Params()
-  params.put_bool("UpdateAvailable", False, block=True)
-  set_consistent_flag(False)
-  dismount_overlay()
-  run(["sudo", "rm", "-rf", STAGING_ROOT])
-  if os.path.isdir(STAGING_ROOT):
-    shutil.rmtree(STAGING_ROOT)
+  @staticmethod
+  def of(tree: Path) -> "Target":
+    """Where this openpilot came from."""
+    if (info := read_json(tree / "build.json")) is not None:
+      return Target(info["installed_from"]["url"], info["installed_from"]["branch"])
+    return Target(git("remote", "get-url", "origin", cwd=tree), git("branch", "--show-current", cwd=tree))
 
-  for dirname in [STAGING_ROOT, OVERLAY_UPPER, OVERLAY_METADATA, OVERLAY_MERGED]:
-    os.mkdir(dirname, 0o755)
+  @property
+  def channel(self) -> str:
+    """The channel's name, or the branch if it's not one."""
+    return next((c.name for c in CHANNELS if self == Target(COMMA, c.branch(get_device_type()))), self.branch)
 
-  if os.lstat(BASEDIR).st_dev != os.lstat(OVERLAY_MERGED).st_dev:
-    raise RuntimeError("base and overlay merge directories are on different filesystems; not valid for overlay FS!")
+  def __str__(self) -> str:
+    """What people see, and can type to get here again."""
+    if self.url == COMMA:
+      return shown_name(self.channel)
+    if m := re.fullmatch(r"https://github\.com/([\w-]+)/openpilot\.git", self.url):
+      return f"{m[1]}/{self.branch}"
+    return f"{self.url}#{self.branch}"
 
-  # Leave a timestamped canary in BASEDIR to check at startup. The device clock
-  # should be correct by the time we get here. If the init file disappears, or
-  # critical mtimes in BASEDIR are newer than .overlay_init, continue.sh can
-  # assume that BASEDIR has used for local development or otherwise modified,
-  # and skips the update activation attempt.
-  consistent_file = Path(os.path.join(BASEDIR, ".overlay_consistent"))
-  if consistent_file.is_file():
-    consistent_file.unlink()
-  OVERLAY_INIT.touch()
-
-  os.sync()
-  overlay_opts = f"lowerdir={BASEDIR},upperdir={OVERLAY_UPPER},workdir={OVERLAY_METADATA}"
-
-  mount_cmd = ["mount", "-t", "overlay", "-o", overlay_opts, "none", OVERLAY_MERGED]
-  run(["sudo"] + mount_cmd)
-  run(["sudo", "chmod", "755", os.path.join(OVERLAY_METADATA, "work")])
-
-  git_diff = run(["git", "diff", "--submodule=diff"], OVERLAY_MERGED)
-  params.put("GitDiff", git_diff, block=True)
-  cloudlog.info(f"git diff output:\n{git_diff}")
-
-
-def finalize_update() -> None:
-  """Take the current OverlayFS merged view and finalize a copy outside of
-  OverlayFS, ready to be swapped-in at BASEDIR. Copy using shutil.copytree"""
-
-  # Remove the update ready flag and any old updates
-  cloudlog.info("creating finalized version of the overlay")
-  set_consistent_flag(False)
-
-  # Copy the merged overlay view and set the update ready flag
-  if os.path.exists(FINALIZED):
-    shutil.rmtree(FINALIZED)
-  shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True)
-
-  run(["git", "reset", "--hard"], FINALIZED)
-  run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
-
-  cloudlog.info("Starting git cleanup in finalized update")
-  t = time.monotonic()
-  try:
-    run(["git", "gc"], FINALIZED)
-    lfs = os.path.join(FINALIZED, "tools/lfs.sh")
-    run([lfs, "prune"] if os.path.isfile(lfs) else ["git", "lfs", "prune"], FINALIZED)
-    cloudlog.event("Done git cleanup", duration=time.monotonic() - t)
-  except subprocess.CalledProcessError:
-    cloudlog.exception(f"Failed git cleanup, took {time.monotonic() - t:.3f} s")
-
-  set_consistent_flag(True)
-  cloudlog.info("done finalizing overlay")
+  def latest(self) -> dict:
+    """What a build of this has as installed_from, if it's up to date."""
+    try:
+      out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
+    except subprocess.CalledProcessError as e:
+      raise ConnectionError(f"can't reach {self.url}") from e
+    if not out:
+      raise ValueError(f"no branch named {self}")
+    return {"url": self.url, "branch": self.branch, "commit": out.split()[0]}
 
 
-def handle_agnos_update() -> None:
-  from openpilot.common.hardware.comma.agnos import flash_agnos_update, get_target_slot_number
+def install(target: Target, progress: Progress) -> dict:
+  """The whole update. Returns the build, which starts on the next boot."""
+  with open(LOCK, "a") as lock:
+    try:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+      raise RuntimeError("another update is running") from e
 
-  cur_version = HARDWARE.get_os_version()
-  updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
-                          echo -n $AGNOS_VERSION"], OVERLAY_MERGED).strip()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    latest = target.latest()
+    tree = checkout(**latest, progress=progress)
+    manifest = read_json(tree / "manifest.json")
+    is_source = manifest is None
+    if is_source:
+      manifest = read_json(tree / UPDATED / "os.json")
+      if manifest is None or not (tree / UPDATED / "build.sh").exists():
+        raise ValueError(f"{target} is too old to install")
+    info = source_info(tree, target.url) if is_source else manifest["build"]
+    info |= {"channel": target.channel, "installed_from": latest}
 
-  cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}")
-  if cur_version == updated_version:
-    return
+    current, other = current_slot(), other_slot()
+    installer = Installer(manifest, lambda name: partition(name, current), lambda name: partition(name, other), progress)
+    unstage()
+    installer.install()
+    system = partition("system", other)
+    if is_source:
+      build(system, tree, progress)
+    label(system, info)
+    os.sync()
+    boot_from(other)
+    (CACHE / "staged.json").write_text(json.dumps({"slot": other, "build": info}))
+    return info
 
-  # prevent an openpilot getting swapped in with a mismatched or partially downloaded agnos
-  set_consistent_flag(False)
 
-  cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
+def finish(tree: Path, progress: Progress) -> bool:
+  """
+  For when launch_openpilot.sh finds that openpilot isn't ready to run. A checkout that changed gets built in place.
+  Anything else gets installed again. Returns whether that needs a reboot.
+  """
+  if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
+    run([str(tree / UPDATED / "build.sh")], "building", progress)
+    return False
+  install(Target.of(tree), progress)
+  return True
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/comma/agnos.json")
-  if not os.path.isfile(manifest_path):  # releases before the openpilot/ move
-    manifest_path = os.path.join(OVERLAY_MERGED, "system/hardware/tici/agnos.json")
-  target_slot_number = get_target_slot_number()
-  flash_agnos_update(manifest_path, target_slot_number, cloudlog)
+
+# *** the process that manager runs while offroad ***
+
+# don't allow engaging after this many hours and routes without a connection, and warn before that
+HOURS_MAX, ROUTES_MAX = 27, 84
+HOURS_PROMPT, ROUTES_PROMPT = 23, 80
+METERED_INTERVAL = datetime.timedelta(days=3)
 
 
 class Updater:
-  def __init__(self):
+  def __init__(self) -> None:
+    from openpilot.common.params import Params
     self.params = Params()
-    self.branches = defaultdict(str)
-    self._has_internet: bool = False
+    self.failed_count = 0
+    self.last_progress = 0.
+    self.current = read_json(Path(BASEDIR) / "build.json") or {}
 
-  @property
-  def has_internet(self) -> bool:
-    return self._has_internet
+  def put(self, **params: Any) -> None:
+    for k, v in params.items():
+      self.params.put(k, v, block=True)
 
-  @property
-  def target_branch(self) -> str:
-    b: str | None = self.params.get("UpdaterTargetBranch")
-    if b is None:
-      b = self.get_branch(BASEDIR)
-    b = {
-      ("tizi", "release3"): "release-tizi",
-      ("tizi", "release3-staging"): "release-tizi-staging",
-      ("mici", "release3"): "release-mici",
-      ("mici", "release3-staging"): "release-mici-staging",
-    }.get((HARDWARE.get_device_type(), b), b)
-    return b
+  def progress(self, step: str, done: int, total: int) -> None:
+    if (t := time.monotonic()) - self.last_progress > 0.5 or done == total:
+      self.last_progress = t
+      self.put(UpdaterState=f"{step} {done * 100 // total}%" if total else f"{step}...")
 
-  @property
-  def update_ready(self) -> bool:
-    consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
-    if consistent_file.is_file():
-      hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
-      on_target_branch = self.get_branch(FINALIZED) == self.target_branch
-      return ((hash_mismatch or branch_mismatch) and on_target_branch)
-    return False
+  def write_params(self) -> None:
+    from openpilot.common.markdown import parse_markdown
+    for name, info in {"Current": self.current, "New": staged()}.items():
+      if info:
+        op = info["openpilot"]
+        date = datetime.datetime.fromtimestamp(int(op["git_commit_date"].split()[0])).strftime("%b %d")
+        self.put(**{f"Updater{name}Description": f"{op['version']} / {shown_name(info['channel'])} / {op['git_commit'][:7]} / {date}",  # split by the UI
+                    f"Updater{name}ReleaseNotes": parse_markdown(op["release_notes"]).encode()})
+    self.put(UpdateAvailable=staged() is not None, UpdaterAvailableBranches=",".join(c.shown for c in CHANNELS), UpdateFailedCount=self.failed_count)
 
-  @property
-  def update_available(self) -> bool:
-    if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
-      return hash_mismatch or branch_mismatch
-    return False
+  def update(self, fetch_requested: bool, check_requested: bool) -> None:
+    """One check for an update. Installs it if there is one."""
+    self.put(UpdaterState="checking...")
+    target = Target.parse(self.params.get("UpdaterTargetBranch"))
+    if (new := staged()) is not None and Target(new["installed_from"]["url"], new["installed_from"]["branch"]) != target:
+      unstage()  # they switched to another branch after it was installed
+    available = target.latest() != (staged() or self.current).get("installed_from")
+    self.put(UpdaterFetchAvailable=available)
 
-  def get_branch(self, path: str) -> str:
-    return run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path).rstrip()
+    last = self.params.get("UpdaterLastFetchTime")
+    wait_for_wifi = self.params.get_bool("NetworkMetered") and last is not None and self.now() - last < METERED_INTERVAL
+    if available and (fetch_requested or not (check_requested or wait_for_wifi)):
+      install(target, self.progress)
+      self.put(UpdaterFetchAvailable=False, UpdaterLastFetchTime=self.now())
 
-  def get_commit_hash(self, path: str = OVERLAY_MERGED) -> str:
-    return run(["git", "rev-parse", "HEAD"], path).rstrip()
-
-  def set_params(self, update_success: bool, failed_count: int, exception: str | None) -> None:
-    self.params.put("UpdateFailedCount", failed_count, block=True)
-    self.params.put("UpdaterTargetBranch", self.target_branch, block=True)
-
-    self.params.put_bool("UpdaterFetchAvailable", self.update_available, block=True)
-    if len(self.branches):
-      self.params.put("UpdaterAvailableBranches", ','.join(self.branches.keys()), block=True)
-
-    last_uptime_onroad = self.params.get("UptimeOnroad", return_default=True)
-    last_route_count = self.params.get("RouteCount", return_default=True)
-    if update_success:
-      self.params.put("LastUpdateTime", datetime.datetime.now(datetime.UTC).replace(tzinfo=None), block=True)
-      self.params.put("LastUpdateUptimeOnroad", last_uptime_onroad, block=True)
-      self.params.put("LastUpdateRouteCount", last_route_count, block=True)
-    else:
-      last_uptime_onroad = self.params.get("LastUpdateUptimeOnroad", return_default=True)
-      last_route_count = self.params.get("LastUpdateRouteCount", return_default=True)
-
-    if exception is None:
+  def update_alerts(self, error: Exception | None) -> None:
+    from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+    if error is None:
       self.params.remove("LastUpdateException")
+      self.put(LastUpdateTime=self.now(), LastUpdateUptimeOnroad=self.params.get("UptimeOnroad", return_default=True),
+               LastUpdateRouteCount=self.params.get("RouteCount", return_default=True))
     else:
-      self.params.put("LastUpdateException", exception, block=True)
+      self.put(LastUpdateException=str(error) or repr(error))
 
-    # Write out current and new version info
-    def get_description(basedir: str) -> str:
-      if not os.path.exists(basedir):
-        return ""
+    hours = (self.params.get("UptimeOnroad", return_default=True) - self.params.get("LastUpdateUptimeOnroad", return_default=True)) / 3600
+    routes = self.params.get("RouteCount", return_default=True) - self.params.get("LastUpdateRouteCount", return_default=True)
+    failed = self.failed_count > 15 and not isinstance(error, OSError)
+    needed = not failed and hours > HOURS_MAX and routes > ROUTES_MAX
+    prompt = not failed and not needed and hours > HOURS_PROMPT and routes > ROUTES_PROMPT
+    remaining = max(round(HOURS_MAX - hours), 1)
+    set_offroad_alert("Offroad_UpdateFailed", failed)
+    set_offroad_alert("Offroad_ConnectivityNeeded", needed)
+    set_offroad_alert("Offroad_ConnectivityNeededPrompt", prompt, extra_text=f"{remaining} hour{'' if remaining == 1 else 's'}")
 
-      version = ""
-      branch = ""
-      commit = ""
-      commit_date = ""
-      try:
-        branch = self.get_branch(basedir)
-        commit = self.get_commit_hash(basedir)[:7]
-        with open(os.path.join(basedir, "openpilot", "common", "version.h")) as f:
-          version = f.read().split('"')[1]
+  @staticmethod
+  def now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
 
-        commit_unix_ts = run(["git", "show", "-s", "--format=%ct", "HEAD"], basedir).rstrip()
-        dt = datetime.datetime.fromtimestamp(int(commit_unix_ts))
-        commit_date = dt.strftime("%b %d")
-      except Exception:
-        cloudlog.exception("updater.get_description")
-      return f"{version} / {branch} / {commit} / {commit_date}"
-    self.params.put("UpdaterCurrentDescription", get_description(BASEDIR), block=True)
-    self.params.put("UpdaterCurrentReleaseNotes", parse_release_notes(BASEDIR), block=True)
-    self.params.put("UpdaterNewDescription", get_description(FINALIZED), block=True)
-    self.params.put("UpdaterNewReleaseNotes", parse_release_notes(FINALIZED), block=True)
-    self.params.put_bool("UpdateAvailable", self.update_ready, block=True)
+  def run(self) -> None:
+    from openpilot.common.swaglog import cloudlog
+    from openpilot.common.time_helpers import system_time_valid
 
-    # Handle user prompt
-    for alert in ("Offroad_UpdateFailed", "Offroad_ConnectivityNeeded", "Offroad_ConnectivityNeededPrompt"):
-      set_offroad_alert(alert, False)
+    # the UI sends these
+    wake, fetch_requested, check_requested = threading.Event(), threading.Event(), threading.Event()
+    signal.signal(signal.SIGHUP, lambda *_: (fetch_requested.set(), wake.set()))
+    signal.signal(signal.SIGUSR1, lambda *_: (check_requested.set(), wake.set()))
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # stopping halfway is fine
 
-    dt_uptime_onroad = (self.params.get("UptimeOnroad", return_default=True) - last_uptime_onroad) / (60*60)
-    dt_route_count = self.params.get("RouteCount", return_default=True) - last_route_count
-    if failed_count > 15 and exception is not None and self.has_internet:
-      set_offroad_alert("Offroad_UpdateFailed", True)
-    elif failed_count > 0:
-      if dt_uptime_onroad > HOURS_NO_CONNECTIVITY_MAX and dt_route_count > ROUTES_NO_CONNECTIVITY_MAX:
-        set_offroad_alert("Offroad_ConnectivityNeeded", True)
-      elif dt_uptime_onroad > HOURS_NO_CONNECTIVITY_PROMPT and dt_route_count > ROUTES_NO_CONNECTIVITY_PROMPT:
-        remaining = max(round(HOURS_NO_CONNECTIVITY_MAX - dt_uptime_onroad), 1)
-        set_offroad_alert("Offroad_ConnectivityNeededPrompt", True, extra_text=f"{remaining} hour{'' if remaining == 1 else 's'}")
+    if not self.params.get("InstallDate"):
+      self.put(InstallDate=self.now())
+    if not self.params.get("UpdaterTargetBranch"):
+      self.put(UpdaterTargetBranch=str(Target.of(Path(BASEDIR))))
+    self.put(UpdaterState="idle")
+    self.write_params()
+    wake.wait(60)  # let the device settle
 
-  def check_for_update(self) -> None:
-    cloudlog.info("checking for updates")
-
-    excluded_branches = ('release2', 'release2-staging')
-
-    try:
-      run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
-      self._has_internet = True
-    except subprocess.CalledProcessError:
-      self._has_internet = False
-
-    setup_git_options(OVERLAY_MERGED)
-    output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
-
-    self.branches.clear()
-    for line in output.split('\n'):
-      ls_remotes_re = r'(?P<commit_sha>\b[0-9a-f]{5,40}\b)(\s+)(refs\/heads\/)(?P<branch_name>.*$)'
-      x = re.fullmatch(ls_remotes_re, line.strip())
-      if x is not None and x.group('branch_name') not in excluded_branches:
-        self.branches[x.group('branch_name')] = x.group('commit_sha')
-
-    cur_branch = self.get_branch(OVERLAY_MERGED)
-    cur_commit = self.get_commit_hash(OVERLAY_MERGED)
-    new_branch = self.target_branch
-    new_commit = self.branches[new_branch]
-    if (cur_branch, cur_commit) != (new_branch, new_commit):
-      cloudlog.info(f"update available, {cur_branch} ({str(cur_commit)[:7]}) -> {new_branch} ({str(new_commit)[:7]})")
-    else:
-      cloudlog.info(f"up to date on {cur_branch} ({str(cur_commit)[:7]})")
-
-  def fetch_update(self) -> None:
-    cloudlog.info("attempting git fetch inside staging overlay")
-
-    self.params.put("UpdaterState", "downloading...", block=True)
-
-    # TODO: cleanly interrupt this and invalidate old update
-    set_consistent_flag(False)
-    self.params.put_bool("UpdateAvailable", False, block=True)
-
-    setup_git_options(OVERLAY_MERGED)
-
-    run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
-
-    branch = self.target_branch
-    git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
-    cloudlog.info("git fetch success: %s", git_fetch_output)
-
-    cloudlog.info("git reset in progress")
-    # Check out without running the installed LFS client, the new checkout installs its own below
-    nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
-    cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
-      ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", *nolfs, "reset", "--hard"],
-      ["git", "clean", "-xdff"],
-      ["git", "submodule", "sync"],
-      ["git", "submodule", "update", "--init", "--recursive"],
-      ["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"],
-    ]
-    r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
-    cloudlog.info("git reset success: %s", '\n'.join(r))
-
-    # Only checkouts with LFS files need a client, so release updates don't depend on git-lfs
-    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
-      lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
-      run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
-
-    # TODO: show agnos download progress
-    if AGNOS:
-      handle_agnos_update()
-
-    # Create the finalized, ready-to-swap update
-    self.params.put("UpdaterState", "finalizing update...", block=True)
-    finalize_update()
-    cloudlog.info("finalize success!")
+    while True:
+      wake.clear()
+      if system_time_valid():
+        error = None
+        requested = fetch_requested.is_set(), check_requested.is_set()
+        fetch_requested.clear()
+        check_requested.clear()
+        try:
+          self.update(*requested)
+          self.failed_count = 0
+        except Exception as e:
+          cloudlog.exception("update failed")
+          self.failed_count += 1
+          error = e
+        self.put(UpdaterState="idle")
+        self.write_params()
+        self.update_alerts(error)
+      wake.wait(5 * 60 if self.failed_count else 90 * 60)
 
 
 def main() -> None:
-  # own process group, so manager also stops git gc's children
-  os.setpgrp()
-  params = Params()
-
-  if params.get_bool("DisableUpdates"):
-    cloudlog.warning("updates are disabled by the DisableUpdates param")
-    sys.exit(0)
-
-  with open(LOCK_FILE, 'w') as ov_lock_fd:
-    try:
-      fcntl.flock(ov_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as e:
-      raise RuntimeError("couldn't get overlay lock; is another instance running?") from e
-
-    # Check if we just performed an update
-    if Path(os.path.join(STAGING_ROOT, "old_openpilot")).is_dir():
-      cloudlog.event("update installed")
-
-    if not params.get("InstallDate"):
-      t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-      params.put("InstallDate", t, block=True)
-
-    updater = Updater()
-    update_failed_count = 0 # TODO: Load from param?
-    wait_helper = WaitTimeHelper()
-
-    # invalidate old finalized update
-    set_consistent_flag(False)
-
-    # set initial state
-    params.put("UpdaterState", "idle", block=True)
-
-    # Run the update loop
-    first_run = True
-    while True:
-      wait_helper.ready_event.clear()
-
-      # Attempt an update
-      exception = None
-      try:
-        # TODO: reuse overlay from previous updated instance if it looks clean
-        init_overlay()
-
-        # ensure we have some params written soon after startup
-        updater.set_params(False, update_failed_count, exception)
-
-        if not system_time_valid() or first_run:
-          first_run = False
-          wait_helper.sleep(60)
-          continue
-
-        update_failed_count += 1
-
-        # check for update
-        params.put("UpdaterState", "checking...", block=True)
-        updater.check_for_update()
-
-        # download update
-        last_fetch = params.get("UpdaterLastFetchTime")
-        timed_out = last_fetch is None or (datetime.datetime.now(datetime.UTC).replace(tzinfo=None) - last_fetch > datetime.timedelta(days=3))
-        user_requested_fetch = wait_helper.user_request == UserRequest.FETCH
-        if params.get_bool("NetworkMetered") and not timed_out and not user_requested_fetch:
-          cloudlog.info("skipping fetch, connection metered")
-        elif wait_helper.user_request == UserRequest.CHECK:
-          cloudlog.info("skipping fetch, only checking")
-        else:
-          updater.fetch_update()
-          write_time_to_param(params, "UpdaterLastFetchTime")
-        update_failed_count = 0
-      except subprocess.CalledProcessError as e:
-        cloudlog.event(
-          "update process failed",
-          cmd=e.cmd,
-          output=e.output,
-          returncode=e.returncode
-        )
-        exception = f"command failed: {e.cmd}\n{e.output}"
-        OVERLAY_INIT.unlink(missing_ok=True)
-      except Exception as e:
-        cloudlog.exception("uncaught updated exception, shouldn't happen")
-        exception = str(e)
-        OVERLAY_INIT.unlink(missing_ok=True)
-
-      try:
-        params.put("UpdaterState", "idle", block=True)
-        update_successful = (update_failed_count == 0)
-        updater.set_params(update_successful, update_failed_count, exception)
-      except Exception:
-        cloudlog.exception("uncaught updated exception while setting params, shouldn't happen")
-
-      # infrequent attempts if we successfully updated recently
-      wait_helper.user_request = UserRequest.NONE
-      wait_helper.sleep(5*60 if update_failed_count > 0 else 1.5*60*60)
+  updater = Updater()
+  # "op setup dev" mounts something there, and an update would leave the local changes behind
+  if not updater.params.get_bool("DisableUpdates") and not os.path.ismount(BASEDIR):
+    updater.run()
 
 
 if __name__ == "__main__":
-  main()
+  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument("cmd", choices=["install"])
+  parser.add_argument("branch")
+
+  def show(step: str, done: int, total: int) -> None:
+    size = f" of {total / 1e6:.1f} MB" if step == "downloading" and total > 100 else ""
+    print(f"\r\033[K{step} {done * 100 // total}%{size}" if total else f"\r\033[K{step}...", end="", flush=True)
+
+  signal.signal(signal.SIGINT, signal.SIG_DFL)
+  new = install(Target.parse(parser.parse_args().branch), show)
+  print(f"\r\033[K{new['openpilot']['version']} ({shown_name(new['channel'])}) is ready, reboot to start it")

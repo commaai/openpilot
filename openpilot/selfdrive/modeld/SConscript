@@ -1,6 +1,8 @@
 import ctypes.util
 import glob
+import json
 import os
+import struct
 from SCons.Script import Action, Value
 from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
 from openpilot.common.transformations.model import MEDMODEL_INPUT_SIZE, DM_INPUT_SIZE
@@ -41,6 +43,18 @@ compiler = Dir('#tinygrad_repo/examples/openpilot').abspath
 # build on all cores
 taskset = 'taskset -c 0-7 ' if arch == 'comma_arm64' else ''
 
+def align(target, source, env):
+  """Pads the header so that the tensors start on a block. Its length changes with every build, and the
+  updater would have to download all the tensors again if they moved by a few bytes."""
+  path = target[0].abspath
+  with open(path, "rb") as f:
+    size, = struct.unpack("<Q", f.read(8))
+    header, tensors = f.read(size), f.read()
+  json.loads(header)
+  header += b" " * (-(8 + size) % 4096)
+  with open(path, "wb") as f:
+    f.write(struct.pack("<Q", len(header)) + header + tensors)
+
 def compile_model(onnx_path, output_path):
   onnx_path, output_path = File(onnx_path).abspath, File(output_path).abspath
   cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_onnx.py" '
@@ -48,7 +62,7 @@ def compile_model(onnx_path, output_path):
   lenv.Command(
     output_path,
     tinygrad_files + [onnx_path, Value(cmd)],
-    Action(cmd, "  [ONNX] $TARGET"),
+    [Action(cmd, "  [ONNX] $TARGET"), Action(align, None)],
   )
 
 compile_model('models/dmonitoring_model.onnx', 'models/dmonitoring_model_tinygrad.safetensors')
@@ -62,7 +76,7 @@ for cam_w, cam_h in camera_configs:
          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
          f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 '
          f'--output {warp_path}')
-  lenv.Command(warp_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  lenv.Command(warp_path, tinygrad_files + warp_deps + [Value(cmd)], [cmd, Action(align, None)])
 
 dm_w, dm_h = DM_INPUT_SIZE
 for cam_w, cam_h in camera_configs:
@@ -71,4 +85,4 @@ for cam_w, cam_h in camera_configs:
   cmd = (f'{tg_flags} {mac_brew_string} python3 "{compiler}/compile_warp.py" '
          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size} --warp-to {dm_w}x{dm_h} '
          f'--layout luma --border-fill 16 --transform-device NPY --output {dm_path}')
-  lenv.Command(dm_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  lenv.Command(dm_path, tinygrad_files + warp_deps + [Value(cmd)], [cmd, Action(align, None)])

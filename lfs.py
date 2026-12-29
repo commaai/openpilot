@@ -35,7 +35,7 @@ def git(*args, stdin=None, check=True):
 
 
 ROOT, GIT_DIR = map(Path, git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").decode().splitlines())
-STORE = GIT_DIR / "lfs" / "objects"
+STORE = Path(os.environ.get("OPENPILOT_LFS_STORE", GIT_DIR / "lfs" / "objects"))
 
 
 # TODO: Remove this helper and its call once migration from stock Git LFS is no longer supported.

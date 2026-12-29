@@ -12,7 +12,7 @@ from openpilot.system.ui.widgets.icon_widget import IconWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment, TextAlignmentVertical
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
-from openpilot.common.version import RELEASE_BRANCHES
+from openpilot.common.version import RELEASE_CHANNELS
 
 HEAD_BUTTON_FONT_SIZE = 40
 HOME_PADDING = 8
@@ -228,7 +228,7 @@ class MiciHomeLayout(Widget):
 
     if self._version_text is not None:
       # release branch
-      release_branch = self._version_text[1] in RELEASE_BRANCHES
+      release_branch = self._version_text[1] in RELEASE_CHANNELS
       version_progress = self._wake_progress(*WAKE_VERSION[:2])
       version_y = text_pos.y + self._openpilot_label.font_size + 16 + WAKE_VERSION[2] * (1.0 - version_progress) ** 3
       version_pos = rl.Rectangle(text_pos.x, version_y, 100, 44)

@@ -9,12 +9,11 @@ from typing import Literal
 from collections.abc import Callable
 from openpilot.cereal.messaging import PubMaster
 from openpilot.common.api import Api
-from openpilot.common.basedir import BASEDIR
+from openpilot.common.markdown import parse_markdown
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.ui.tests.diff.diff import DIFF_OUT_DIR
-from openpilot.system.updated.updated import parse_release_notes
-from openpilot.common.version import terms_version, training_version
+from openpilot.common.version import get_release_notes, terms_version, training_version
 
 LayoutVariant = Literal["mici", "tizi"]
 
@@ -29,7 +28,7 @@ def setup_state():
   params.put("DongleId", "test123456789", block=True)
   # Combined description for layouts that still use it (BIG home, settings/software)
   params.put("UpdaterCurrentDescription", "0.10.1 / test-branch / abc1234 / Nov 30", block=True)
-  params.put("UpdaterCurrentReleaseNotes", parse_release_notes(BASEDIR), block=True)
+  params.put("UpdaterCurrentReleaseNotes", parse_markdown(get_release_notes()).encode(), block=True)
   # Params for mici home
   params.put("Version", "0.10.1", block=True)
   params.put("GitBranch", "test-branch", block=True)

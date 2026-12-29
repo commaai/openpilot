@@ -3,24 +3,21 @@ cache = ["/data/scons_cache"]
 
 [env]
 PYTHONPATH = "/data/ci/tree/openpilot"  # the tree
+PATH = "/data/ci/tree/openpilot/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 TERM = "xterm-256color"
 PYTHONWARNINGS = "error"
 PYTHONFAULTHANDLER = "1"
 COMMA_CACHE = "/data/tmp/comma_download_cache"
-# as launch_env.sh sets for openpilot on a device
+# as launch_openpilot.sh sets for openpilot on a device
 OMP_NUM_THREADS = "1"
 MKL_NUM_THREADS = "1"
 NUMEXPR_NUM_THREADS = "1"
 OPENBLAS_NUM_THREADS = "1"
 VECLIB_MAXIMUM_THREADS = "1"
 
-# with the submodule package symlinks launch_chffrplus.sh makes
 [steps.build]
 name = "Build openpilot"
-run = """
-for p in msgq_repo/msgq opendbc_repo/opendbc rednose_repo/rednose teleoprtc_repo/teleoprtc tinygrad_repo/tinygrad; do ln -sfn "$p" "${p#*/}"; done
-tools/op.sh build
-"""
+run = "tools/op.sh build"
 
 [steps.flash-chestnut]
 name = "Flash Chestnut"
@@ -68,23 +65,65 @@ run = "./openpilot/system/manager/test/test_manager.py"
 name = "Power draw"
 run = "./openpilot/selfdrive/test/test_power_draw.py"
 
+# installs this branch in the other slot, which checks it out and builds it
 [jobs.install]
 runs-on = "up-mici"
 timeout-minutes = 45
 
 [[jobs.install.steps]]
-name = "Install this branch on a fresh mici"
-run = 'scripts/test_mici_install.sh "https://installer.comma.ai/${GIT_REPO%/*}/$GIT_BRANCH" "$GIT_COMMIT"'
-timeout-minutes = 20
+uses = "build"
+
+# GitHub's runners can't mount images, so it's skipped there
+[[jobs.install.steps]]
+name = "Updater tests"
+run = "./openpilot/system/updated/test_updated.py"
+timeout-minutes = 3
 
 [[jobs.install.steps]]
-name = "Install the release on a fresh mici"
-run = "scripts/test_mici_install.sh https://openpilot.comma.ai origin/release-mici"
-timeout-minutes = 20
+name = "Install this branch"
+run = 'openpilot/system/updated/updated.py install "https://github.com/$GIT_REPO.git#$GIT_BRANCH"'
 
-[[jobs.install.steps]]
-name = "Build installers"
-run = "scons --installers openpilot/selfdrive/ui/installer/installers"
+# builds a release, installs it with the updater, and tests what's on the device after rebooting into it
+[jobs.release]
+runs-on = "up-can"
+timeout-minutes = 60
+env = { PANDA_DEBUG_BUILD = "1" }
+
+[[jobs.release.steps]]
+uses = "build"
+
+[[jobs.release.steps]]
+name = "Build and install the release"
+run = 'tools/release/install_release.py "https://github.com/$GIT_REPO.git" "$GIT_BRANCH" "$GIT_COMMIT"'
+
+[[jobs.release.steps]]
+name = "Reboot"
+run = """
+touch /data/setup_done
+# the next step connects again. it can't while this is still shutting down, so sshd goes first
+setsid sh -c 'sleep 0.3; sudo systemctl stop ssh.socket ssh; sudo pkill -KILL sshd; sudo reboot' >/dev/null 2>&1 < /dev/null &
+"""
+timeout-minutes = 1
+
+[[jobs.release.steps]]
+name = "openpilot starts"
+run = """
+cd /openpilot
+[ "$(python3 -c 'import json; print(json.load(open("build.json"))["openpilot"]["git_commit"])')" = "$GIT_COMMIT" ]
+until pgrep -f '[s]elfdrive.ui.ui'; do sleep 1; done
+"""
+timeout-minutes = 2
+
+[[jobs.release.steps]]
+name = "Onroad tests"
+run = """
+sudo systemctl stop comma
+cd /openpilot
+source .venv/bin/activate
+export PYTHONPATH="$PWD:$PYTHONPATH" RELEASE=1
+openpilot/tools/replay/can_replay.py && openpilot/selfdrive/test/test_onroad.py TestOnroad
+"""
+timeout-minutes = 3
 
 [jobs.replay]
 runs-on = "up-mici"
@@ -175,34 +214,34 @@ tools/release/build_release.sh $RELEASE_TESTS
 [jobs.nightly]
 runs-on = "up-can"
 timeout-minutes = 90
-push = ["nightly"]
-env = { RELEASE_TESTS = "TestOnroad" }
+push = ["__nightly"]
+env = { RELEASE_CHANNEL = "nightly", RELEASE_TESTS = "TestOnroad" }
 steps = [{ uses = "build" }, { uses = "release" }]
 
 [jobs.nightly-dev]
 runs-on = "up-can"
 timeout-minutes = 90
-push = ["nightly-dev"]
-env = { RELEASE_TESTS = "TestOnroad", PANDA_DEBUG_BUILD = "1" }
+push = ["__nightly"]
+env = { RELEASE_CHANNEL = "nightly-dev", RELEASE_TESTS = "TestOnroad", PANDA_DEBUG_BUILD = "1" }
 steps = [{ uses = "build" }, { uses = "release" }]
 
 [jobs.release-staging]
 runs-on = "up-can"
 timeout-minutes = 90
-push = ["release-tizi-staging", "release-mici-staging"]
-env = { RELEASE_TESTS = "TestOnroad" }
+push = ["devel-staging"]
+env = { RELEASE_CHANNEL = "staging", RELEASE_TESTS = "TestOnroad" }
 steps = [{ uses = "build" }, { uses = "release" }]
 
 [jobs.nightly-chestnut]
 runs-on = "chestnut"
 timeout-minutes = 150
-push = ["nightly-chestnut"]
-env = { RELEASE_TESTS = "TestChestnutOnroad TestChestnutDrive", INCLUDE_BIG_MODEL = "1", SCONSFLAGS = "-j4" }
+push = ["__nightly-chestnut"]
+env = { RELEASE_CHANNEL = "nightly-chestnut", RELEASE_TESTS = "TestChestnutOnroad TestChestnutDrive", INCLUDE_BIG_MODEL = "1", SCONSFLAGS = "-j4" }
 steps = [{ uses = "build" }, { uses = "flash-chestnut" }, { uses = "release" }]
 
 [jobs.nightly-chestnut-dev]
 runs-on = "chestnut"
 timeout-minutes = 90
-push = ["nightly-chestnut-dev"]
-env = { RELEASE_TESTS = "TestChestnutOnroad", INCLUDE_BIG_MODEL = "1", SCONSFLAGS = "-j4", PANDA_DEBUG_BUILD = "1" }
+push = ["__nightly-chestnut"]
+env = { RELEASE_CHANNEL = "nightly-chestnut-dev", RELEASE_TESTS = "TestChestnutOnroad", INCLUDE_BIG_MODEL = "1", SCONSFLAGS = "-j4", PANDA_DEBUG_BUILD = "1" }
 steps = [{ uses = "build" }, { uses = "flash-chestnut" }, { uses = "release" }]

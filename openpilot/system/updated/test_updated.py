@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""
+Follows a device through its updates. The partitions, git remotes, downloads and mounts are all real.
+What's not is the bootloader, and that the source branches here don't take long to build.
+"""
+import http.server
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.system.updated import updated
+from openpilot.system.updated.updated import COMMA, Target, Updater, git, install, partition, staged
+from tools.release.release_image import publish
+
+MB = 1024 * 1024
+SYSTEM_SIZE = 48 * MB
+OPENPILOT = {"version": "1.0", "release_notes": "Better", "git_commit": "0" * 40, "git_origin": COMMA, "git_commit_date": "1 1", "build_style": "release"}
+
+ABCTL = """#!/bin/sh
+cd "$(dirname "$(readlink -f "$0")")"
+case "$1" in
+  --boot_slot) echo "_$(cat booted)" ;;
+  --set_active) echo "$2" | tr 01 ab > active; rm -f unbootable; echo "slot $2 as boot lun" ;;
+  --set_unbootable) echo "$2" | tr 01 ab > unbootable ;;
+esac
+"""
+
+# has the same arguments as the real one
+BUILD = """#!/bin/sh
+set -e
+[ "$1" = slot ]
+mount "$2" "$4/slot"
+echo "progress: 50"
+rm -rf "$4/slot/openpilot"
+cp -a "$(git -c safe.directory='*' -C "$(dirname "$0")" rev-parse --show-toplevel)" "$4/slot/openpilot"
+echo built > "$4/slot/openpilot/output"
+umount "$4/slot"
+"""
+
+
+class Store(http.server.SimpleHTTPRequestHandler):
+  """Like the real one, with range requests. It can have some problems."""
+  sent = 0
+  drop_every = 0
+  corrupt = False
+  requests = 0
+
+  def log_message(self, format, *args):  # noqa: A002
+    pass
+
+  def do_GET(self):
+    Store.requests += 1
+    path = Path(self.translate_path(self.path))
+    if not path.is_file():
+      return self.send_error(404)
+    data = path.read_bytes()
+    if m := re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", "")):
+      data = data[int(m[1]):int(m[2]) + 1]
+    if Store.corrupt:
+      data = bytes(b ^ 1 for b in data)
+    self.send_response(206 if m else 200)
+    self.send_header("Content-Length", str(len(data)))
+    self.end_headers()
+    if Store.drop_every and Store.requests % Store.drop_every == 0:
+      data = data[:len(data) // 2]
+    self.wfile.write(data)
+    Store.sent += len(data) if "packs" in self.path else 0
+
+
+@unittest.skipIf(subprocess.run(["sudo", "-n", "losetup", "-f"], capture_output=True, check=False).returncode != 0, "needs to mount images")
+class TestUpdated(unittest.TestCase):
+  def setUp(self):
+    self.tmp = Path(tempfile.mkdtemp())
+    self.addCleanup(shutil.rmtree, self.tmp)
+    for d in ("cache", "slots", "store", "remote"):
+      (self.tmp / d).mkdir()
+    for name, value in {"CACHE": self.tmp / "cache", "SLOTS": self.tmp / "slots", "ABCTL": str(self.tmp / "slots/abctl"), "LOCK": str(self.tmp / "lock"),
+                        "get_device_type": lambda: "mici"}.items():
+      self.enterContext(mock.patch.object(updated, name, value))
+    self.enterContext(mock.patch("time.sleep"))
+    self.enterContext(OpenpilotPrefix())
+
+    Store.sent = Store.requests = Store.drop_every = 0
+    Store.corrupt = False
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: Store(*args, directory=self.tmp / "store"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    self.addCleanup(server.server_close)
+    self.addCleanup(server.shutdown)
+    self.url = f"http://127.0.0.1:{server.server_port}"
+
+    # a new device: nothing in the slots
+    (self.tmp / "slots/abctl").write_text(ABCTL)
+    (self.tmp / "slots/abctl").chmod(0o755)
+    (self.tmp / "slots/booted").write_text("a")
+    (self.tmp / "slots/active").write_text("a")
+    for slot in "ab":
+      for name, size in (("boot", 2 * MB), ("system", SYSTEM_SIZE)):
+        with open(partition(name, slot), "wb") as f:
+          f.truncate(size)
+
+    self.files = {"agnos": os.urandom(8 * MB), "openpilot/model": os.urandom(4 * MB), "openpilot/code": os.urandom(10000)}
+    self.kernel = os.urandom(MB + 1234)  # not a multiple of the block size, like xbl
+    git("init", "-q", str(self.tmp / "remote"))
+    git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.tmp / "remote")
+
+  # *** what comma does ***
+
+  def push(self, branch: str, files: dict[str, str]) -> Target:
+    remote = self.tmp / "remote"
+    git("checkout", "-q", "--orphan", "tmp", cwd=remote)
+    git("rm", "-rfq", "--ignore-unmatch", ".", cwd=remote)
+    for name, data in files.items():
+      (remote / name).parent.mkdir(parents=True, exist_ok=True)
+      (remote / name).write_text(data)
+      (remote / name).chmod(0o755)
+    git("add", "-A", cwd=remote)
+    git("-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", "t", cwd=remote)
+    git("branch", "-M", branch, cwd=remote)
+    return Target(f"file://{remote}", branch)
+
+  def publish(self, parents: tuple[dict, ...] = ()) -> dict:
+    """Makes an image with self.files."""
+    root = self.tmp / "root"
+    shutil.rmtree(root, ignore_errors=True)
+    for name, data in self.files.items():
+      (root / name).parent.mkdir(parents=True, exist_ok=True)
+      (root / name).write_bytes(data)
+    self.image, kernel = self.tmp / "system.img", self.tmp / "boot.img"
+    self.image.unlink(missing_ok=True)
+    subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-d", root, self.image, f"{SYSTEM_SIZE // 1024}k"], check=True)
+    kernel.write_bytes(self.kernel)
+    return publish(self.tmp / "store", self.url, {"openpilot": OPENPILOT}, {"boot": kernel, "system": self.image}, list(parents), level=1)
+
+  def push_release(self, *parents: dict) -> tuple[Target, dict]:
+    manifest = self.publish(parents)
+    return self.push("release", {"manifest.json": json.dumps(manifest)}), manifest
+
+  def push_source(self, code: str) -> Target:
+    return self.push("master", {"openpilot/system/updated/os.json": json.dumps(self.publish()), "openpilot/system/updated/build.sh": BUILD,
+                                "openpilot/common/version.h": '#define V "2.0"', "RELEASES.md": "New\n\nOld", "code": code})
+
+  # *** what the device does ***
+
+  def reboot(self) -> str:
+    shutil.copy(self.tmp / "slots/active", self.tmp / "slots/booted")
+    return updated.current_slot()
+
+  def read(self, slot: str, name: str) -> bytes:
+    return subprocess.check_output(["debugfs", "-R", f"cat {name}", partition("system", slot)], stderr=subprocess.DEVNULL)
+
+  def assert_untouched(self) -> None:
+    """The next boot is this slot, and the bootloader never tries the other one."""
+    self.assertEqual((self.tmp / "slots/active").read_text().strip(), "a")
+    self.assertEqual((self.tmp / "slots/unbootable").read_text().strip(), "b")
+    self.assertIsNone(staged())
+
+  def assert_installed(self, slot: str, target: Target) -> None:
+    self.assertEqual((self.tmp / "slots/active").read_text().strip(), slot)
+    self.assertFalse((self.tmp / "slots/unbootable").exists())
+    for name, data in self.files.items():
+      if target.branch == "release" or name == "agnos":
+        self.assertEqual(self.read(slot, name), data)
+    self.assertEqual(partition("boot", slot).read_bytes()[:len(self.kernel)], self.kernel)
+    info = json.loads(self.read(slot, "openpilot/build.json"))
+    self.assertEqual(info["installed_from"], target.latest())
+    self.assertEqual(staged(), info)
+    subprocess.run(["e2fsck", "-fn", partition("system", slot)], check=True, capture_output=True)
+
+  def test_updates(self):
+    # out of the box
+    sizes: dict[str, int] = {}
+    def progress(step: str, done: int, total: int) -> None:
+      sizes[step] = total
+    release, first = self.push_release()
+    install(release, progress)
+    self.assert_installed("b", release)
+    self.assertGreater(Store.sent, 12 * MB)
+    self.assertEqual(self.reboot(), "b")
+    self.assertIsNone(staged())
+
+    # a small update is a small download, and we know the size of it. files move when another one grows
+    Store.sent = 0
+    self.files["openpilot/code"] = os.urandom(300000)
+    release, second = self.push_release(first)
+    install(release, progress)
+    self.assert_installed("a", release)
+    self.assertLess(Store.sent, MB)
+    self.assertEqual(Store.sent, sizes["downloading"])
+    self.reboot()
+
+    # and the kernel can change
+    self.kernel = os.urandom(MB)
+    release, _ = self.push_release(second)
+    install(release, progress)
+    self.assert_installed("b", release)
+    self.reboot()
+
+    # someone's branch, twice since the second one is from the cache
+    for slot, code in ("a", "one"), ("b", "two"):
+      master = self.push_source(code)
+      info = install(master, progress)
+      self.assert_installed(slot, master)
+      self.assertEqual((info["channel"], info["openpilot"]["version"], info["openpilot"]["release_notes"]), ("master", "2.0", "New"))
+      self.assertEqual(self.read(slot, "openpilot/code").decode(), code)
+      self.assertEqual(self.read(slot, "openpilot/output").decode(), "built\n")
+      self.reboot()
+
+    # a normal checkout, to work in
+    tree = self.tmp / "cache/source"
+    self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
+    self.assertEqual(Target.of(tree), master)
+
+    # most of a release is in there too
+    Store.sent = 0
+    release, _ = self.push_release(first)
+    install(release, progress)
+    self.assert_installed("a", release)
+    self.assertLess(Store.sent, MB)
+
+  def test_power_loss(self):
+    """At any point, we stay on what we have. The next attempt finishes it, without downloading everything again."""
+    for target, steps in ((self.push_release()[0], ("checking", "copying", "downloading", "verifying")), (self.push_source("x"), ("building",))):
+      for step in steps:
+        with self.subTest(step=step):
+          def cut(s: str, done: int, total: int, step: str = step) -> None:
+            if s == step and done >= total // 2:
+              os.kill(os.getpid(), signal.SIGKILL)
+          # something to copy
+          with open(partition("system", "a"), "r+b") as f, open(self.image, "rb") as image:
+            f.write(image.read(2 * MB))
+          with open(partition("system", "b"), "r+b") as f:
+            f.write(bytes(4 * MB))
+          if (pid := os.fork()) == 0:
+            try:
+              install(target, cut)
+            finally:
+              os._exit(0)
+          self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+          if step != "checking":
+            self.assert_untouched()
+      Store.sent = 0
+      install(target, lambda *_: None)
+      self.assert_installed("b", target)
+      self.assertLess(Store.sent, 5 * MB)
+
+  def test_problems(self):
+    release, manifest = self.push_release()
+    install(release, lambda *_: None)  # so that there's something staged
+
+    def assert_fails(message: str, target: Target = release) -> None:
+      with self.assertRaisesRegex(Exception, message):
+        install(target, lambda *_: None)
+
+    # these don't get to the point of touching what's staged
+    self.files["agnos"] = os.urandom(8 * MB)
+    release, manifest = self.push_release()
+    for message, change in (("newer updater", {"format": 2}),
+                            ("can't be updated", {"partitions": [manifest["partitions"][0] | {"name": "userdata"}]}),
+                            ("doesn't fit", {"partitions": [manifest["partitions"][1] | {"name": "boot"}]}),
+                            ("404", {"partitions": [manifest["partitions"][0] | {"image": "0" * 64}]})):
+      assert_fails(message, self.push("bad", {"manifest.json": json.dumps(manifest | change)}))
+    assert_fails("no branch named", Target(release.url, "nope"))
+    assert_fails("can't reach", Target("file:///nope", "nope"))
+    assert_fails("too old", self.push("old", {"launch_env.sh": ""}))
+    with open(updated.LOCK, "a") as lock:
+      updated.fcntl.flock(lock, updated.fcntl.LOCK_EX)
+      assert_fails("another update")
+    self.assertIsNotNone(staged())
+
+    # these do
+    with mock.patch.object(updated, "label", side_effect=RuntimeError("no label")):
+      assert_fails("no label")
+    self.assert_untouched()
+    with mock.patch.object(updated.Image, "blocks", lambda self, extent: iter(())):  # nothing gets written
+      partition("system", "b").write_bytes(bytes(SYSTEM_SIZE))
+      assert_fails("wrong after writing")
+    self.assert_untouched()
+    Store.corrupt = True
+    assert_fails("corrupt")
+    self.assert_untouched()
+
+    # a bad connection only makes it slower
+    Store.corrupt, Store.drop_every = False, 3
+    release, _ = self.push_release()
+    install(release, lambda *_: None)
+    self.assert_installed("b", release)
+
+  def test_daemon(self):
+    """What the UI sees."""
+    release, _ = self.push_release()
+    master = self.push_source("x")
+    params = Params()
+    params.put("UpdaterTargetBranch", str(release), block=True)
+    daemon = Updater()
+
+    def update(fetch: bool = False, check: bool = False) -> str:
+      states = []
+      put = daemon.put
+      with mock.patch.object(daemon, "put", side_effect=lambda **kw: (states.append(kw.get("UpdaterState")), put(**kw))):
+        daemon.update(fetch, check)
+      daemon.write_params()
+      return " ".join({s.split()[0].strip(".") for s in states if s})
+
+    # only checks if that's what was asked
+    self.assertEqual(update(check=True), "checking")
+    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+    self.assertFalse(params.get_bool("UpdateAvailable"))
+
+    # installs it, once
+    self.assertTrue("downloading" in update())
+    self.assertFalse(params.get_bool("UpdaterFetchAvailable"))
+    self.assertTrue(params.get_bool("UpdateAvailable"))
+    self.assertEqual(params.get("UpdaterNewDescription").split(" / ")[:3], ["1.0", "release", "0000000"])
+    self.assertEqual(update(), "checking")
+    self.reboot()
+    daemon.current = json.loads(self.read("b", "openpilot/build.json"))
+    self.assertEqual(update(), "checking")
+    self.assertFalse(params.get_bool("UpdateAvailable"))
+
+    # doesn't use a metered connection that much, unless they ask for it
+    params.put_bool("NetworkMetered", True, block=True)
+    params.put("UpdaterTargetBranch", str(master), block=True)
+    self.assertEqual(update(), "checking")
+    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+    self.assertTrue("building" in update(fetch=True))
+    self.assertTrue(params.get_bool("UpdateAvailable"))
+
+    # and they can change their mind
+    params.put("UpdaterTargetBranch", str(release), block=True)
+    self.assertEqual(update(), "checking")
+    self.assertFalse(params.get_bool("UpdateAvailable"))
+    self.assertEqual(self.reboot(), "b")
+
+  def test_alerts(self):
+    params, daemon = Params(), Updater()
+    for failed, hours, routes, error, alert in [(0, 0, 0, None, None), (1, 24, 81, ConnectionError(), "ConnectivityNeededPrompt"),
+                                                (1, 24, 5, ConnectionError(), None), (20, 28, 85, ConnectionError(), "ConnectivityNeeded"),
+                                                (20, 28, 85, ValueError(), "UpdateFailed"), (0, 28, 85, None, None)]:
+      with self.subTest(failed=failed, hours=hours, error=error):
+        daemon.failed_count = failed
+        params.put("UptimeOnroad", hours * 3600., block=True)
+        params.put("RouteCount", routes, block=True)
+        daemon.update_alerts(error)
+        shown = {a for a in ("UpdateFailed", "ConnectivityNeeded", "ConnectivityNeededPrompt") if params.get(f"Offroad_{a}")}
+        self.assertEqual(shown, {alert} - {None})
+
+  def test_names(self):
+    for text, url, branch in [
+      ("nightly", COMMA, "nightly-mici"),
+      ("nightly-tizi", COMMA, "nightly-tizi"),  # another device's is like any other branch
+      ("master", COMMA, "master"),
+      ("commaai/master", COMMA, "master"),
+      ("someone/nightly", "https://github.com/someone/openpilot.git", "nightly"),
+      ("someone/feature/x", "https://github.com/someone/openpilot.git", "feature/x"),
+      ("https://github.com/someone/repo/tree/feature/x", "https://github.com/someone/repo.git", "feature/x"),
+      ("https://installer.comma.ai/someone/branch", "https://github.com/someone/openpilot.git", "branch"),
+      ("openpilot.comma.ai", COMMA, "release-mici"),
+      ("https://gitlab.com/a/b.git#main", "https://gitlab.com/a/b.git", "main"),
+      ("git.example.com/a#v1.0", "https://git.example.com/a", "v1.0"),
+    ]:
+      with self.subTest(text=text):
+        self.assertEqual(Target.parse(text), Target(url, branch))
+        self.assertEqual(Target.parse(str(Target.parse(text))), Target(url, branch))
+    for text in ("", " ", "example.com", "https://example.com/installer", "a b", "#x", "x#", "https://github.com/someone"):
+      self.assertFalse(Target.is_valid(text), text)
+
+
+if __name__ == "__main__":
+  unittest.main()

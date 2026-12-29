@@ -8,11 +8,11 @@
 - [ ] create release master branch
   - [ ] create a branch from upstream master named `zerotentwo` for release `v0.10.2`
   - [ ] revert risky commits (double check with autonomy team)
-  - [ ] update `RELEASES.md` and rebuild `updater` with `tools/release/pack.sh` if needed
+  - [ ] update `RELEASES.md` 
   - [ ] push the new branch and confirm CI passes
 - [ ] push to staging:
   - [ ] make sure you are on the newly created release master branch (`zerotentwo`)
-  - [ ] run `BRANCH=devel-staging tools/release/build_stripped.sh`. alfred will then automatically build staging on device, run `test_onroad` and update the staging branch
+  - [ ] push it to `devel-staging`. alfred will then build the image on a device with `build_release.sh`, run `test_onroad`, publish it, and update the `staging` channel, which is a branch for each device: `staging-mici` and `staging-tizi`
 - [ ] bump version on master: `openpilot/common/version.h` and `RELEASES.md`
 - [ ] post on Discord, tag `@release crew`
 
@@ -20,16 +20,17 @@
 Test on both comma 3X and comma four.
 
 - [ ] updates
-  - [ ] previous and 2+ releases back -> new release (AGNOS update and `initData.dirty == False`)
+  - [ ] previous and 2+ releases back -> new release (`initData.dirty == False`)
   - [ ] update keeps params, Wi-Fi, SSH keys, calibration, and pairing (no re-onboarding)
   - [ ] new release -> recent releases
   - [ ] `master` / `nightly-dev` -> new release (dev params cleared, panda reflashed)
   - [ ] interrupted download / flaky network recovery (offline, stalled, power cut during install)
   - [ ] Target Branch change with update staged (no stale install, correct UI state)
 - [ ] install
-  - [ ] fresh install with `openpilot-test.comma.ai` and `installer.comma.ai` (current and previous AGNOS, updater UI and keyboard)
+  - [ ] fresh install from setup (the default, and typing a branch)
   - [ ] flash with `flash.comma.ai` (`qdl.js`) and `ultimate_provisioning`
   - [ ] drive on fresh install
+  - [ ] install a source branch from a fork, `op setup dev`, `op setup undo`
   - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
 - [ ] UI
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden
@@ -49,9 +50,8 @@ Test on both comma 3X and comma four.
   - [ ] sounds (not cut off) and microphone (no clipping)
   - [ ] UI changes match design (tested on a drive)
 - [ ] build
-  - [ ] `release-mici-staging` and `release-tizi-staging` match with models for both devices
+  - [ ] `staging` has models for both devices
   - [ ] release panda firmware (not `DEBUG`) flashes and matches signature
-  - [ ] no submodules and no LFS files
   - [ ] `version.h`, `RELEASES.md`, and `initData.gitSrcCommit` match the release
   - [ ] log compatibility: new routes open in `LogReader` / comma connect, old routes still parse
   - [ ] all services logged at expected frequency (no gaps at segment boundaries, no keys or tokens in logs)
@@ -97,7 +97,7 @@ Test on both comma 3X and comma four.
 
 ### Go to release
 - [ ] publish the blog post
-- [ ] push staging to `release-mici` and `release-tizi`
+- [ ] push `staging-mici` to `release-mici`, and `staging-tizi` to `release-tizi`. it's the same image, so nothing gets rebuilt
 - [ ] tag the release on the release master branch commit (`git_src_commit`): `git tag v0.X.X <commit-hash> && git push origin v0.X.X`
 - [ ] create GitHub release
 - [ ] final test install on `openpilot.comma.ai`

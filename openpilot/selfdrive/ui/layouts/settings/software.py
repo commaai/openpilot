@@ -7,20 +7,14 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.list_view import button_item, text_item, ListItem
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
+from openpilot.system.updated.updated import Target
 
 # TODO: remove this. updater fails to respond on startup if time is not correct
 UPDATED_TIMEOUT = 10  # seconds to wait for updated to respond
-
-# Mapping updater internal states to translated display strings
-STATE_TO_DISPLAY_TEXT = {
-  "checking...": tr("checking..."),
-  "downloading...": tr("downloading..."),
-  "finalizing update...": tr("finalizing update..."),
-}
-
 
 def time_ago(date: datetime.datetime | None) -> str:
   if not date:
@@ -69,6 +63,7 @@ class SoftwareLayout(Widget):
     self._branch_btn.set_visible(not ui_state.params.get_bool("IsTestedBranch"))
     self._branch_btn.action_item.set_value(ui_state.params.get("UpdaterTargetBranch") or "")
     self._branch_dialog: MultiOptionDialog | None = None
+    self._keyboard = Keyboard()
 
     self._scroller = Scroller([
       self._onroad_label,
@@ -108,9 +103,7 @@ class SoftwareLayout(Widget):
       # Updater responded
       self._waiting_for_updater = False
       self._download_btn.action_item.set_enabled(False)
-      # Use the mapping, with a fallback to the original state string
-      display_text = STATE_TO_DISPLAY_TEXT.get(updater_state, updater_state)
-      self._download_btn.action_item.set_value(display_text)
+      self._download_btn.action_item.set_value(updater_state)
     else:
       if failed_count > 0:
         self._download_btn.action_item.set_value(tr("failed to check for update"))
@@ -179,28 +172,35 @@ class SoftwareLayout(Widget):
     ui_state.params.put_bool("DoReboot", True, block=True)
 
   def _on_select_branch(self):
-    # Get available branches and order
-    current_git_branch = ui_state.params.get("GitBranch") or ""
-    branches_str = ui_state.params.get("UpdaterAvailableBranches") or ""
-    branches = [b for b in branches_str.split(",") if b]
-
-    for b in [current_git_branch, "devel-staging", "devel", "nightly", "nightly-dev", "master"]:
-      if b in branches:
-        branches.remove(b)
-        branches.insert(0, b)
-
     current_target = ui_state.params.get("UpdaterTargetBranch") or ""
+    branches = str(ui_state.params.get("UpdaterAvailableBranches") or "").split(",")
+    if current_target not in branches:
+      branches.insert(0, current_target)
+    other = tr("Other branch...")
+    branches.append(other)
+
+    def select(branch: str):
+      ui_state.params.put("UpdaterTargetBranch", branch, block=True)
+      self._branch_btn.action_item.set_value(branch)
+      self._download_btn.action_item.set_enabled(False)
+      self._waiting_for_updater = True
+      self._waiting_start_ts = time.monotonic()
+      subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
+
+    def handle_typed(result: DialogResult):
+      text = self._keyboard.text.strip()
+      if result == DialogResult.CONFIRM and Target.is_valid(text):
+        select(text)
 
     def handle_selection(result: DialogResult):
-      # Confirmed selection
       if result == DialogResult.CONFIRM and self._branch_dialog is not None and self._branch_dialog.selection:
-        selection = self._branch_dialog.selection
-        ui_state.params.put("UpdaterTargetBranch", selection, block=True)
-        self._branch_btn.action_item.set_value(selection)
-        self._download_btn.action_item.set_enabled(False)
-        self._waiting_for_updater = True
-        self._waiting_start_ts = time.monotonic()
-        subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
+        if self._branch_dialog.selection == other:
+          self._keyboard.reset(min_text_size=1)
+          self._keyboard.set_title(tr("Enter user/branch"))
+          self._keyboard.set_callback(handle_typed)
+          gui_app.push_widget(self._keyboard)
+        else:
+          select(self._branch_dialog.selection)
       self._branch_dialog = None
 
     self._branch_dialog = MultiOptionDialog(tr("Select a branch"), branches, current_target, callback=handle_selection)

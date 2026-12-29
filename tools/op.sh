@@ -63,7 +63,7 @@ function op_get_openpilot_dir() {
 
   # Fallback to hardcoded directories if not found
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
-  for dir in "$(readlink -f "$SCRIPT_DIR/..")" "$HOME/openpilot" "/data/openpilot"; do
+  for dir in "$(readlink -f "$SCRIPT_DIR/..")" "$HOME/openpilot" "/openpilot"; do
     if [[ -f "$dir/launch_openpilot.sh" ]]; then
       OPENPILOT_ROOT="$dir"
       return 0
@@ -179,7 +179,25 @@ function op_before_cmd() {
   fi
 }
 
+# running from the read-only slot
+function op_is_installed() {
+  [[ -f "/AGNOS" && "$OPENPILOT_ROOT" == "/openpilot" ]] && ! mountpoint -q /openpilot
+}
+
 function op_setup() {
+  if [[ -f "/AGNOS" ]]; then
+    case "$1" in
+      dev)  /openpilot/tools/dev.sh setup ;;
+      undo) /openpilot/tools/dev.sh undo ;;
+      *)
+        echo -e "${BOLD}${UNDERLINE}Usage:${NC}"
+        echo "  op setup dev    make /openpilot writable, with git. pauses updates"
+        echo "  op setup undo   go back to the installed build"
+        return 1 ;;
+    esac
+    return
+  fi
+
   echo "Installing op system-wide..."
   OP_SH="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )/op.sh"
   CMD=$(cat <<EOF
@@ -304,11 +322,10 @@ function op_esim() {
 function op_build() {
   CDIR=$(pwd)
   op_before_cmd
-  cd "$CDIR"
   if [[ -f "/AGNOS" ]]; then
-    # needed on AGNOS to not run out of memory
-    op_run_command openpilot/system/manager/build.py
+    op_run_command openpilot/system/updated/build.sh
   else
+    cd "$CDIR"
     op_run_command scons -u "$@"
   fi
 }
@@ -354,30 +371,6 @@ function op_docs() {
   op_run_command python docs/serve.py "$@"
 }
 
-function op_check_agnos_update() {
-  if [[ ! -f "/AGNOS" ]]; then
-    return 0
-  fi
-
-  local choice current_version target_version
-  current_version="$(< /VERSION)"
-  target_version="$(unset AGNOS_VERSION; source "$OPENPILOT_ROOT/launch_env.sh"; echo "$AGNOS_VERSION")"
-
-  if [[ "$current_version" == "$target_version" ]]; then
-    return 0
-  fi
-
-  echo -e "${BOLD}AGNOS update available:${NC} $current_version → $target_version"
-  op_run_command "$OPENPILOT_ROOT/openpilot/common/hardware/comma/agnos.py" --swap \
-    "$OPENPILOT_ROOT/openpilot/common/hardware/comma/agnos.json"
-
-  if read -r -p "Reboot now to apply the update? [y/N] " choice && [[ "$choice" =~ ^[Yy]$ ]]; then
-    op_run_command sudo reboot
-  else
-    echo "Reboot before starting openpilot to apply the AGNOS update."
-  fi
-}
-
 function op_switch() {
   REMOTE="origin"
   if [ "$#" -gt 1 ]; then
@@ -393,6 +386,12 @@ function op_switch() {
 
   op_get_openpilot_dir
   cd "$OPENPILOT_ROOT"
+
+  # on a device, install it in the other slot. with local changes set up, it's a checkout like on PC
+  if op_is_installed; then
+    op_run_command openpilot/system/updated/updated.py install "$BRANCH"
+    return
+  fi
 
   # check out without running the installed LFS client, the new checkout installs its own below
   local git_nolfs=(git -c filter.lfs.process= -c filter.lfs.required=false -c core.hooksPath=/dev/null)
@@ -417,16 +416,11 @@ function op_switch() {
     git lfs pull || true
   fi
 
-  # remove openpilot update flag if present
-  rm -f .overlay_init
-
-  op_check_agnos_update
 }
 
 function op_start() {
   if [[ -f "/AGNOS" ]]; then
     op_before_cmd
-    op_check_agnos_update
     op_run_command sudo sv restart comma "$@"
   fi
 }
@@ -453,7 +447,7 @@ function op_default() {
   echo -e "  ${BOLD}check${NC}        Check the development environment (git, os) to start using openpilot"
   echo -e "  ${BOLD}esim${NC}         Manage eSIM profiles on your comma device"
   echo -e "  ${BOLD}venv${NC}         Activate the python virtual environment"
-  echo -e "  ${BOLD}setup${NC}        Install the 'op' tool and openpilot dependencies"
+  echo -e "  ${BOLD}setup${NC}        Install the 'op' tool and openpilot dependencies. On a device: op setup dev, to work on it"
   echo -e "  ${BOLD}build${NC}        Run the openpilot build system in the current working directory"
   echo -e "  ${BOLD}switch${NC}       Switch to a different git branch with a clean slate (nukes any changes)"
   echo -e "  ${BOLD}start${NC}        Starts (or restarts) openpilot"
