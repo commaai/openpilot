@@ -22,6 +22,8 @@ from openpilot.tools.lib.file_sources import comma_api_source, internal_source, 
 from openpilot.tools.lib.route import SegmentRange, FileName
 from openpilot.tools.lib.log_time_series import msgs_to_time_series
 
+tqdm.tqdm.monitor_interval = 0  # no monitor thread, processes get forked after using tqdm
+
 LogMessage = type[capnp._DynamicStructReader]
 LogIterable = Iterable[LogMessage]
 RawLogIterable = Iterable[bytes]
