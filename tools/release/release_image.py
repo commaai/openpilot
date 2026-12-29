@@ -45,6 +45,7 @@ def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
   agnos, = (p for p in manifest["partitions"] if p["name"] == "system")
   system = app.with_name("system.img")
   for path, size in ((system, agnos["size"]), (app, APP_SIZE)):
+    path.unlink(missing_ok=True)  # the build made the last one as root
     with open(path, "wb") as f:
       f.truncate(size)
   Installer(manifest | {"partitions": [agnos]}, lambda _: Path("/dev/null"), lambda _: system, show).install()
