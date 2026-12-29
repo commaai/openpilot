@@ -126,10 +126,10 @@ class TestLoggerd(OpenpilotTestCase):
     vipc_server = VisionIpcServer("camerad")
     for stream_type, frame_spec, _ in streams:
       vipc_server.create_buffers_with_sizes(stream_type, 40, *(frame_spec))
-    vipc_server.start_listener()
 
     managed_processes["loggerd"].start()
     managed_processes["encoderd"].start()
+    vipc_server.start_listener()  # starts a thread, only do that once we're done forking
     assert pm.wait_for_readers_to_update("narrowRoadCameraState", timeout=5, dt=0.001)
 
     fps = 20

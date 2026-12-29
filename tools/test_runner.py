@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import as_completed, ProcessPoolExecutor
+import multiprocessing
 import os
 from pathlib import Path
 import sys
@@ -214,7 +215,9 @@ def run_batch(test_ids, capture_output):
 
 
 def run_parallel(batches, workers, warning_action, capture_output):
-  with ProcessPoolExecutor(max_workers=workers, initializer=warnings.simplefilter, initargs=(warning_action,)) as pool:
+  # fork so the workers inherit the already imported tests
+  ctx = multiprocessing.get_context("fork")
+  with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=warnings.simplefilter, initargs=(warning_action,)) as pool:
     futures = {pool.submit(run_batch, batch, capture_output): batch for batch in batches}
     for future in as_completed(futures):
       try:

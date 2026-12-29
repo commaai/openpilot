@@ -1,6 +1,5 @@
 from functools import wraps
 import json
-import multiprocessing
 import os
 import requests
 import shutil
@@ -125,7 +124,7 @@ class TestAthenadMethods(OpenpilotTestCase):
     with self.assertRaises(TimeoutError) as _:
       dispatcher["getMessage"]("controlsState", timeout=100)
 
-    end_event = multiprocessing.Event()
+    end_event = threading.Event()
 
     pub_sock = messaging.pub_sock("deviceState")
 
@@ -135,15 +134,15 @@ class TestAthenadMethods(OpenpilotTestCase):
         pub_sock.send(msg.to_bytes())
         time.sleep(0.01)
 
-    p = multiprocessing.Process(target=send_deviceState)
-    p.start()
+    t = threading.Thread(target=send_deviceState)
+    t.start()
     time.sleep(0.1)
     try:
       deviceState = dispatcher["getMessage"]("deviceState")
       assert deviceState['deviceState']
     finally:
       end_event.set()
-      p.join()
+      t.join()
 
   def test_list_data_directory(self):
     route = '2021-03-29--13-32-47'

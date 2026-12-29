@@ -161,8 +161,8 @@ class TestMessaging(OpenpilotTestCase):
     pub_sock = messaging.pub_sock(sock)
     sub_sock = messaging.sub_sock(sock, timeout=round(sock_timeout*1000))
 
-    # wait 5 socket timeouts and make sure it's still retrying
-    p = multiprocessing.Process(target=messaging.recv_one_retry, args=(sub_sock,))
+    # wait 5 socket timeouts and make sure it's still retrying. fork since the socket can't be pickled
+    p = multiprocessing.get_context("fork").Process(target=messaging.recv_one_retry, args=(sub_sock,))
     p.start()
     time.sleep(sock_timeout*5)
     assert p.is_alive()
