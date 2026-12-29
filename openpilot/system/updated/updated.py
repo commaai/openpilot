@@ -56,12 +56,14 @@ from openpilot.common.channels import CHANNELS, find_channel, get_device_type, s
 COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
 
-# Where a channel's manifest comes from. The first one that works is used, so these shouldn't have a domain or host in
-# common. Whoever has one of these can put anything on a device, so take one out before giving up its domain.
+# Where a channel's manifest comes from: our API. The others are for when it's gone for good, like if we lose the
+# domain, so they shouldn't have one or a host in common. Whoever has one of these can put anything on a device, so take one out before giving up its domain.
 ENDPOINTS: tuple[str, ...] = (
   "https://api.comma.ai/v1/updates/{channel}?device={device}&dongle_id={dongle_id}",
   "https://raw.githubusercontent.com/commaai/openpilot/manifests/{channel}/{device}.json",
 )
+
+API_GONE = 7 * 24 * 3600  # seconds without it. it can have another version than the others, so an outage shouldn't switch to them
 
 SLOTS = Path("/dev/disk/by-partlabel")
 PARTITIONS = ("xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system")
@@ -425,16 +427,26 @@ def label(system: Path, info: dict) -> None:
 
 # *** updates ***
 
-def channel_manifest(channel: str) -> dict:
-  """The API can give every device a different one, like for a rollout, and the others are only used when it's down."""
+def api_is_gone() -> bool:
+  try:
+    return datetime.datetime.now().timestamp() - (CACHE / "api_worked").stat().st_mtime > API_GONE
+  except OSError:
+    return True  # it never worked here
+
+
+def channel_manifest(channel: str, backup: bool = True) -> dict:
+  """The API can give every device a different one, like for a rollout."""
   dongle_id, errors = "", []
   with contextlib.suppress(OSError):
     dongle_id = Path("/data/params/d/DongleId").read_text()
-  for endpoint in ENDPOINTS:
+  for i, endpoint in enumerate(ENDPOINTS if backup else ENDPOINTS[:1]):
     url = endpoint.format(channel=channel, device=get_device_type(), dongle_id=dongle_id)
     try:
       manifest = json.loads(fetch(url, attempts=3))
       if manifest["build"]["openpilot"]:
+        if i == 0:
+          CACHE.mkdir(parents=True, exist_ok=True)
+          (CACHE / "api_worked").touch()
         return manifest
     except (OSError, ValueError, KeyError, TypeError) as e:  # it could be any page
       errors.append(f"{urlparse(url).netloc}: {e!r}")
@@ -497,9 +509,9 @@ class Target:
       return f"{m[1]}/{self.branch}"
     return f"{self.url}#{self.branch}"
 
-  def latest(self) -> Latest:
+  def latest(self, backup: bool = True) -> Latest:
     if self.url == COMMA and find_channel(self.branch) is not None:
-      manifest = channel_manifest(self.branch)
+      manifest = channel_manifest(self.branch, backup)
       return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
                      "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest)
     try:
@@ -651,7 +663,7 @@ class Updater:
     target = Target.parse(self.params.get("UpdaterTargetBranch"))
     if (new := staged()) is not None and Target(new["installed_from"]["url"], new["installed_from"]["branch"]) != target:
       unstage()  # they switched to another branch after it was installed
-    latest = target.latest()
+    latest = target.latest(backup=api_is_gone())
     available = latest.installed_from != (staged() or self.current).get("installed_from")
     self.put(UpdaterFetchAvailable=available)
 

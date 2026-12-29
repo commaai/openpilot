@@ -465,6 +465,15 @@ class TestUpdated(unittest.TestCase):
       (self.tmp / "store/manifests/release/mici.json").write_text(page)
       self.assertEqual(release.latest().manifest, new)
 
+    # after setup, that has to be for a while
+    params, daemon = Params(), Updater()
+    params.put("UpdaterTargetBranch", "release", block=True)
+    with self.assertRaises(ConnectionError):
+      daemon.update(False, True)
+    os.utime(updated.CACHE / "api_worked", (0, 0))
+    daemon.update(False, True)
+    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+
     # nothing works
     (self.tmp / "store/mirror/release/mici.json").unlink()
     with self.assertRaises(ConnectionError):
