@@ -13,7 +13,7 @@ if [ -f /AGNOS ]; then
   # this slot boots. the bootloader goes back to the other one if we never get here
   sudo abctl --set_success
 
-  # AGNOS starts what's in the slot. someone's own checkout runs instead of that
+  # AGNOS starts /app/launch.sh, a link to this. someone's own checkout runs instead of that
   if [ "$DIR" == "/app" ]; then
     TREE="$DIR"
     if [ -e /data/openpilot ]; then TREE=/data/openpilot; fi
