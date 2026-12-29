@@ -1,5 +1,6 @@
 import capnp
 import contextlib
+import copy
 import io
 import shutil
 import tempfile
@@ -210,6 +211,11 @@ class TestLogReader(OpenpilotTestCase):
     lr = LogReader(self.qlog_path)
     assert lr.first("carParams").carFingerprint == "SUBARU OUTBACK 6TH GEN"
     assert 0 < len(list(lr.filter("carParams"))) < len(list(lr))
+
+  def test_copy_event(self):
+    msg = next(iter(LogReader(self.qlog_path)))
+    assert copy.deepcopy(msg).to_dict() == msg.to_dict()
+    assert not hasattr(msg, "__array__")
 
   def test_run_across_segments(self):
     lr = LogReader([self.qlog_path] * 4)
