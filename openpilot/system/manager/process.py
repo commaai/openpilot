@@ -1,11 +1,12 @@
 import importlib
+import multiprocessing
 import os
 import signal
 import time
 import subprocess
 from collections.abc import Callable, ValuesView
 from abc import ABC, abstractmethod
-from multiprocessing import Process
+from multiprocessing.process import BaseProcess
 
 from setproctitle import setproctitle
 
@@ -14,6 +15,10 @@ from opendbc.car.structs import car
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+
+# processes inherit the environment and logging context set up by manager.
+# the default since Python 3.14, forkserver, keeps the environment from when the first process was started
+fork_ctx = multiprocessing.get_context("fork")
 
 
 def launcher(proc: str, name: str) -> None:
@@ -46,7 +51,7 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
   os.execvp(pargs[0], pargs)
 
 
-def join_process(process: Process, timeout: float) -> None:
+def join_process(process: BaseProcess, timeout: float) -> None:
   # Process().join(timeout) will hang due to a python 3 bug: https://bugs.python.org/issue28382
   # We have to poll the exitcode instead
   t = time.monotonic()
@@ -57,7 +62,7 @@ def join_process(process: Process, timeout: float) -> None:
 class ManagerProcess(ABC):
   daemon = False
   should_run: Callable[[bool, Params, car.CarParams], bool]
-  proc: Process | None = None
+  proc: BaseProcess | None = None
   enabled = True
   name = ""
   shutting_down = False
@@ -148,8 +153,9 @@ class NativeProcess(ManagerProcess):
 
     cwd = os.path.join(BASEDIR, self.cwd)
     cloudlog.info(f"starting process {self.name}")
-    self.proc = Process(name=self.name, target=self.launcher, args=(self.cmdline, cwd, self.name))
-    self.proc.start()
+    proc = fork_ctx.Process(name=self.name, target=self.launcher, args=(self.cmdline, cwd, self.name))
+    proc.start()
+    self.proc = proc
     self.shutting_down = False
 
 
@@ -172,8 +178,9 @@ class PythonProcess(ManagerProcess):
       return
 
     cloudlog.info(f"starting python {self.module}")
-    self.proc = Process(name=self.name, target=self.launcher, args=(self.module, self.name))
-    self.proc.start()
+    proc = fork_ctx.Process(name=self.name, target=self.launcher, args=(self.module, self.name))
+    proc.start()
+    self.proc = proc
     self.shutting_down = False
 
 

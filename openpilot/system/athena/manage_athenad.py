@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 
 import time
-from multiprocessing import Process
 
 from openpilot.common.params import Params
-from openpilot.system.manager.process import launcher
+from openpilot.system.manager.process import fork_ctx, launcher
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.version import get_build_metadata
@@ -28,7 +27,7 @@ def main():
   try:
     while 1:
       cloudlog.info("starting athena daemon")
-      proc = Process(name='athenad', target=launcher, args=('openpilot.system.athena.athenad', 'athenad'))
+      proc = fork_ctx.Process(name='athenad', target=launcher, args=('openpilot.system.athena.athenad', 'athenad'))
       proc.start()
       proc.join()
       cloudlog.event("athenad exited", exitcode=proc.exitcode)
