@@ -30,7 +30,8 @@ source "$DIR/identity.sh"
 MANIFESTS="$OUT/api/manifests"
 function get_manifests() {
   rm -rf "$MANIFESTS"
-  git clone --depth=1 --branch manifests "$URL" "$MANIFESTS" || git init -b manifests "$MANIFESTS"
+  EXISTS="$(git ls-remote "$URL" refs/heads/manifests)"  # not being able to reach it isn't the same as not having one
+  if [ -n "$EXISTS" ]; then git clone --depth=1 --branch manifests "$URL" "$MANIFESTS"; else git init -b manifests "$MANIFESTS"; fi
   mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
 }
 
@@ -45,7 +46,7 @@ echo "[-] building T=$SECONDS"
 if [ -z "$PANDA_DEBUG_BUILD" ]; then
   export CERT=/data/pandaextra/certs/release
 fi
-tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT" "${PARENT[@]}"
+tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git symbolic-ref --short -q HEAD || echo "$RELEASE_CHANNEL")}" "$COMMIT" "${PARENT[@]}"
 
 echo "[-] testing T=$SECONDS"
 sudo mkdir -p /tmp/release
@@ -56,6 +57,7 @@ sudo umount /tmp/release
 trap - EXIT
 
 echo "[-] publishing T=$SECONDS"
+rm -rf "$OUT/store"
 tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL"
 
 # the store goes first, so that what's in a manifest can always be downloaded

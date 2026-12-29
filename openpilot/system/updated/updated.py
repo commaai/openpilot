@@ -50,7 +50,7 @@ import zstandard
 
 # NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.channels import find_channel, get_device_type, shown_name
+from openpilot.common.channels import CHANNEL_NAMES, get_device_type
 
 COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
@@ -202,7 +202,7 @@ def fetch(url: str, start: int = 0, end: int | None = None, attempts: int = 10) 
         while data := r.read(CHUNK):
           start, attempt = start + len(data), 0
           yield data
-        if end is None and not r.length:
+        if start == end or (end is None and not r.length):
           return
     except urllib.error.HTTPError as e:
       if e.code in (403, 404, 416):
@@ -253,9 +253,9 @@ def write_images(images: list[Image], progress: Progress) -> None:
   for image, report in each(wrong):
     try:
       patch(image, report)
-    except ConnectionError:
-      raise  # it'll work another time, and that's a lot less to download
     except Exception as e:
+      if isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError):
+        raise  # the connection or the storage. a much larger download doesn't help with that
       print(f"can't use the delta for {image.target.name}: {e!r}")
   wrong = check(wrong, "verifying")
   for image, report in each(wrong):
@@ -378,6 +378,8 @@ def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") ->
   progress(step, 0, 0)
   output: list[str] = []
   # build.sh stops when stdin closes, also if that's because we got killed
+  if cmd[0] != "sudo":  # and this is for everything else
+    cmd = ["setpriv", "--pdeathsig", "KILL", *cmd]
   with subprocess.Popen(cmd, cwd=cwd, env=os.environ | GIT_ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         encoding="utf8", errors="replace") as p:
     assert p.stdout is not None
@@ -398,7 +400,7 @@ def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") ->
 def needs_big_model() -> bool:
   """It's most of what a branch downloads, and only a chestnut can run it. A build with it stays like that, the chestnut could be unplugged now."""
   from openpilot.common.hardware.usb import get_usb_state, is_chestnut_usb_id
-  installed_from = (read_json(Path(BASEDIR) / "build.json") or {}).get("installed_from", {})
+  installed_from = (staged() or read_json(Path(BASEDIR) / "build.json") or {}).get("installed_from", {})
   return "big_model" in installed_from or \
     any(is_chestnut_usb_id(d["vendorId"], d["productId"], include_bootloader=True) for d in get_usb_state())
 
@@ -519,8 +521,7 @@ class Target:
     if m := re.fullmatch(r"([\w-]+)/([\w./-]+)", text):
       return Target(f"https://github.com/{m[1]}/openpilot.git", m[2])
     if re.fullmatch(r"[\w-]+", text):
-      channel = find_channel(text)
-      return Target(COMMA, channel.name if channel is not None else text)
+      return Target(COMMA, text)
     raise ValueError(f"not a branch: {text}")
 
   @staticmethod
@@ -532,22 +533,22 @@ class Target:
   @staticmethod
   def of(info: dict) -> "Target":
     """Where a build came from."""
-    return Target(info["installed_from"]["url"], info["installed_from"]["branch"])
+    return Target(info["installed_from"]["url"], info["installed_from"]["branch"] or DEFAULT_BRANCH)  # /data/openpilot doesn't have to be on one
 
   def __str__(self) -> str:
     """What people see, and can type to get here again."""
     if self.url == COMMA and re.fullmatch(r"[\w-]+", self.branch):  # with a / it would be someone's fork
-      return shown_name(self.branch)
+      return self.branch
     if m := re.fullmatch(r"https://github\.com/([\w-]+)/openpilot\.git", self.url):
       return f"{m[1]}/{self.branch}"
     return f"{self.url}#{self.branch}"
 
   def latest(self) -> tuple[dict, dict | None]:
     """What's in the build.json of a build that's up to date, and the manifest if it's a channel."""
-    if self.url == COMMA and find_channel(self.branch) is not None:
+    if self.url == COMMA and self.branch in CHANNEL_NAMES:
       manifest = channel_manifest(self.branch)
       return {"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
-              "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest
+              "images": sha256("".join(p["sha256"] for p in manifest["partitions"]).encode())}, manifest
     try:
       out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
     except subprocess.CalledProcessError as e:
@@ -701,19 +702,19 @@ class Updater:
 
   def write_params(self) -> None:
     from openpilot.common.markdown import parse_markdown
+    self.put(UpdateAvailable=staged() is not None)
     for name, info in {"Current": self.current, "New": staged()}.items():
       if info:
         op = info["openpilot"]
         date = datetime.datetime.fromtimestamp(int(op.get("git_commit_date", "0").split()[0])).strftime("%b %d")
-        self.put(**{f"Updater{name}Description": f"{op.get('version')} / {shown_name(info['channel'])} / {op['git_commit'][:7]} / {date}",  # split by the UI
+        self.put(**{f"Updater{name}Description": f"{op.get('version')} / {info['channel']} / {op['git_commit'][:7]} / {date}",  # split by the UI
                     f"Updater{name}ReleaseNotes": parse_markdown(op.get("release_notes", "")).encode()})
-    self.put(UpdateAvailable=staged() is not None)
     if not self.params.get("UpdaterTargetBranch"):
       self.put(UpdaterTargetBranch=str(Target.of(staged() or self.current)))
 
   def update(self, requested: int | None = None) -> None:
     """One check for an update. Installs it if there is one, except if the UI only asked for a check."""
-    if CHECKOUT.exists():  # paused
+    if CHECKOUT.exists() or Path(BASEDIR) == CHECKOUT:  # paused, also after leaving it until the restart
       self.put(UpdaterFetchAvailable=False)
       return
     self.put(UpdaterState="checking...")
@@ -762,7 +763,6 @@ class Updater:
     from openpilot.common.swaglog import cloudlog
     from openpilot.common.time_helpers import system_time_valid
 
-    signal.pthread_sigmask(signal.SIG_BLOCK, (FETCH, CHECK))  # they wait until we ask for them
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # stopping halfway is fine
 
     if not self.params.get("InstallDate"):
@@ -777,7 +777,10 @@ class Updater:
         continue
       error, minutes = None, 90
       try:
-        self.update(requested)
+        try:
+          self.update(requested)
+        finally:
+          self.write_params()
         self.failed_count = 0
       except Exception as e:
         cloudlog.exception("update failed")
@@ -785,12 +788,12 @@ class Updater:
         # trying a build again is a lot of work, and will probably fail again. being offline isn't a reason to wait longer
         self.failed_count = 1 if isinstance(e, ConnectionError) else self.failed_count + 1
         minutes = min(5 * 2 ** (self.failed_count - 1), 90)
-      self.write_params()
       self.update_alerts(error)
       self.put(UpdaterState="idle")  # the UI looks at the rest once it's this
 
 
 def main() -> None:
+  signal.pthread_sigmask(signal.SIG_BLOCK, (FETCH, CHECK))  # they wait until we ask for them
   updater = Updater()
   if not updater.params.get_bool("DisableUpdates"):
     updater.run()
@@ -817,6 +820,6 @@ if __name__ == "__main__":
     new = install(target, show)
     from openpilot.common.params import Params
     Params().put("UpdaterTargetBranch", str(target), block=True)  # or the updater goes back to the one in the settings
-    print(f"\r\033[K{new['openpilot']['version']} ({shown_name(new['channel'])}) is ready, reboot to start it")
+    print(f"\r\033[K{new['openpilot']['version']} ({new['channel']}) is ready, reboot to start it")
     if CHECKOUT.exists():
       print(f"{CHECKOUT} still runs instead of it, until you do: op setup undo")

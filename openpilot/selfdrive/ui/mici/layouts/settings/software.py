@@ -4,7 +4,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
-from openpilot.common.channels import CHANNELS
+from openpilot.common.channels import CHANNEL_NAMES
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
@@ -208,7 +208,7 @@ class BranchSelectPage(NavScroller):
 
     params = ui_state.params
     current_target = params.get("UpdaterTargetBranch") or ""
-    branches = [c.shown for c in CHANNELS]
+    branches = list(CHANNEL_NAMES)
     if current_target not in branches:
       branches.insert(0, current_target)
 

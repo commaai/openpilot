@@ -1,7 +1,7 @@
 import subprocess
 import time
 import datetime
-from openpilot.common.channels import CHANNELS
+from openpilot.common.channels import CHANNEL_NAMES
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -197,7 +197,7 @@ class SoftwareLayout(Widget):
 
   def _on_select_branch(self):
     current_target = ui_state.params.get("UpdaterTargetBranch") or ""
-    branches = [c.shown for c in CHANNELS]
+    branches = list(CHANNEL_NAMES)
     if current_target not in branches:
       branches.insert(0, current_target)
     other = tr("Other branch...")

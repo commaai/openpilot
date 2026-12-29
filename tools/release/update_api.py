@@ -8,16 +8,17 @@ The API that devices get their manifest from. It only needs python.
 This doesn't have to be up for updates to work, see MIRROR in updated.py.
 """
 import argparse
+import http.client
 import http.server
+import json
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
 
-from openpilot.common.channels import CHANNELS, DEVICES
+from openpilot.common.channels import CHANNEL_NAMES, DEVICES
 
 PREFIX = "/v1/updates/"
-CHANNEL_NAMES = {c.name for c in CHANNELS}
 MAX_AGE = 60  # seconds
 
 
@@ -33,8 +34,10 @@ class Manifests:
     if manifest is None or time.monotonic() - checked > MAX_AGE:
       try:
         with urllib.request.urlopen(f"{self.url}/{name}", timeout=5) as r:
-          manifest = r.read()
-      except OSError:
+          new = r.read()
+        json.loads(new)["partitions"]  # it could be any page
+        manifest = new
+      except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
         if manifest is None:
           raise
       self.cache[name] = time.monotonic(), manifest
@@ -53,7 +56,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
       return self.send_error(404)
     try:
       manifest = self.manifests.get(f"{channel}/{device}.json")
-    except OSError as e:
+    except Exception as e:
       return self.send_error(404 if isinstance(e, urllib.error.HTTPError) and e.code == 404 else 502)
     self.send_response(200)
     self.send_header("Content-Type", "application/json")

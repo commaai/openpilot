@@ -7,19 +7,19 @@ DEVICES = ("tizi", "mici")
 
 @dataclass(frozen=True)
 class Channel:
-  name: str        # in the API, logs, and code
-  shown: str       # on the device. this can change at any time
+  name: str
   release: bool = True
 
 
 CHANNELS = [
-  Channel("release", "release"),
-  Channel("staging", "staging"),
-  Channel("nightly", "nightly"),
-  Channel("nightly-dev", "nightly-dev", release=False),
-  Channel("nightly-chestnut", "nightly-chestnut"),
-  Channel("nightly-chestnut-dev", "nightly-chestnut-dev", release=False),
+  Channel("release"),
+  Channel("staging"),
+  Channel("nightly"),
+  Channel("nightly-dev", release=False),
+  Channel("nightly-chestnut"),
+  Channel("nightly-chestnut-dev", release=False),
 ]
+CHANNEL_NAMES = [c.name for c in CHANNELS]
 
 
 def get_device_type() -> str:
@@ -28,13 +28,3 @@ def get_device_type() -> str:
     return Path("/sys/firmware/devicetree/base/model").read_text().strip("\x00").split("comma ")[-1]
   except OSError:
     return "pc"
-
-
-def find_channel(name: str) -> Channel | None:
-  """By either name."""
-  return next((c for c in CHANNELS if name in (c.name, c.shown)), None)
-
-
-def shown_name(name: str) -> str:
-  channel = find_channel(name)
-  return channel.shown if channel is not None else name

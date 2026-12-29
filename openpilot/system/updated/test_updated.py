@@ -82,9 +82,10 @@ class Store(http.server.SimpleHTTPRequestHandler):
     path = Path(self.translate_path(self.path))
     if not path.is_file():
       return self.send_error(404)
-    data = path.read_bytes()
-    if m := re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "") if Store.ranges else ""):
-      data = data[int(m[1]):int(m[2] or len(data)) + 1]
+    m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "") if Store.ranges else "")
+    with open(path, "rb") as f:  # install_release.py uses this with real images
+      start = f.seek(int(m[1])) if m else 0
+      data = f.read(int(m[2]) + 1 - start if m and m[2] else -1)
     if Store.corrupt and re.search(Store.corrupt, self.path):
       data = bytes(b ^ 1 for b in data)
     self.send_response(206 if m else 200)
@@ -472,6 +473,10 @@ class TestUpdated(unittest.TestCase):
     with mock.patch.object(updated.os, "pwrite", side_effect=OSError("disk is full")) as pwrite, self.assertRaisesRegex(OSError, "disk is full"):
       check()
     self.assertEqual(pwrite.call_count, 1)
+    setup()
+    with mock.patch.object(updated.os, "pwrite", side_effect=OSError("disk is full")), self.assertRaisesRegex(OSError, "disk is full"):
+      check()
+    self.assertEqual(Store.sent_raw, 0)
     self.assert_untouched()
 
   def test_layout(self):
@@ -695,15 +700,17 @@ class TestUpdated(unittest.TestCase):
     for page in ("", "<html>", "[]", "{}"):
       (updated.CACHE / "api_worked").touch()
       (self.tmp / "store/manifests/release/mici.json").write_text(page)
-      with self.assertRaises(ConnectionError):
+      self.assertEqual(release.latest()[1], old)  # the API doesn't pass that on
+      with mock.patch.object(updated, "API", f"{self.url}/manifests/{{channel}}/{{device}}.json"), self.assertRaises(ConnectionError):
         release.latest()
-      os.utime(updated.CACHE / "api_worked", (0, 0))
-      self.assertEqual(release.latest()[1], new)
-      (updated.CACHE / "api_worked").unlink()
-      self.assertEqual(release.latest()[1], new)
+      with mock.patch.object(updated, "API", f"{self.url}/manifests/{{channel}}/{{device}}.json"):
+        os.utime(updated.CACHE / "api_worked", (0, 0))
+        self.assertEqual(release.latest()[1], new)
+        (updated.CACHE / "api_worked").unlink()
+        self.assertEqual(release.latest()[1], new)
 
     # nothing works
-    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503)):
+    with mock.patch.object(updated, "API", f"{self.url}/nothing"), mock.patch.object(updated, "MIRROR", "http://127.0.0.1:1"):
       with self.assertRaises(ConnectionError):
         release.latest()
 
@@ -744,6 +751,9 @@ class TestUpdated(unittest.TestCase):
     daemon.current = json.loads(self.read("b", "openpilot/build.json"))
     self.assertEqual(update(), "checking")
     self.assertFalse(params.get_bool("UpdateAvailable"))
+    self.release(old | {"note": "it's the same images"})
+    self.assertEqual(update(), "checking")
+    self.assertFalse(params.get_bool("UpdaterFetchAvailable"))
 
     # an older one is an update too, if that's what we're given
     self.files["openpilot/code"] = b"new"
@@ -776,6 +786,11 @@ class TestUpdated(unittest.TestCase):
     with mock.patch("openpilot.common.hardware.usb.get_usb_state", return_value=[{"vendorId": 0xADD1, "productId": 1}]):
       self.assertTrue("building" in update(fetch=True))
       self.assertEqual(update(fetch=True), "checking")
+    self.assertEqual(update(fetch=True), "checking")  # unplugging it isn't
+
+    # they left /data/openpilot, but this still runs from there until the restart
+    with mock.patch.object(updated, "BASEDIR", str(updated.CHECKOUT)):
+      self.assertEqual(update(), "")
 
     # and they can change their mind
     params.put("UpdaterTargetBranch", str(release), block=True)
@@ -796,7 +811,7 @@ class TestUpdated(unittest.TestCase):
       def update(*_):
         if now[0]:
           raise now[0]
-      with mock.patch("signal.sigtimedwait", wait), mock.patch("signal.pthread_sigmask"), mock.patch.object(daemon, "update", update), \
+      with mock.patch("signal.sigtimedwait", wait), mock.patch.object(daemon, "update", update), \
            mock.patch("openpilot.common.time_helpers.system_time_valid", lambda: now[0] is not None), contextlib.suppress(StopIteration):
         daemon.run()
       return waits
