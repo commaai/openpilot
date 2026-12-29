@@ -97,3 +97,4 @@ build/
 .context/
 PLAN.md
 TASK.md
+openpilot/selfdrive/ui/installer/installers/

@@ -99,7 +99,6 @@ run = 'tools/release/install_release.py "https://github.com/$GIT_REPO.git" "$GIT
 [[jobs.release.steps]]
 name = "Reboot"
 run = """
-touch /data/setup_done
 rm /data/openpilot  # the link to the tree. it would run instead of the release
 # the next step connects again. it can't while this is still shutting down, so sshd goes first
 setsid sh -c 'sleep 0.3; sudo systemctl stop ssh.socket ssh; sudo pkill -KILL sshd; sudo reboot' >/dev/null 2>&1 < /dev/null &

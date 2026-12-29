@@ -1,0 +1,12 @@
+Import('env', 'arch')
+
+if GetOption('installers') and arch == "comma_arm64":
+  for name, branch in [
+    ("openpilot", "release"),
+    ("openpilot_test", "staging"),
+    ("openpilot_nightly", "nightly"),
+    ("openpilot_internal", "nightly-dev"),
+  ]:
+    obj = env.Object(f"installer/installers/installer_{name}.o", ["installer/installer.c"],
+                     CPPDEFINES={'BRANCH': f"'\"{branch}\"'", 'SETUP': "'\"/usr/comma/setup\"'"})
+    env.Program(f"installer/installers/installer_{name}", [obj], LIBS=[])

@@ -27,7 +27,8 @@ Test on both comma 3X and comma four.
   - [ ] interrupted download / flaky network recovery (offline, stalled, power cut during install)
   - [ ] Target Branch change with update staged (no stale install, correct UI state)
 - [ ] install
-  - [ ] fresh install from setup (the default, and typing a branch)
+  - [ ] fresh install from setup (the default, a URL, and user/branch)
+  - [ ] build the installers with `scons --installers` on a device, and put them on installer.comma.ai if they changed
   - [ ] flash with `flash.comma.ai` (`qdl.js`) and `ultimate_provisioning`
   - [ ] drive on fresh install
   - [ ] install a source branch from a fork, `op setup dev`, `op setup undo`

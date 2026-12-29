@@ -70,7 +70,6 @@ ABCTL = "abctl"
 
 CACHE = Path("/data/updater")
 CHECKOUT = Path("/data/openpilot")
-SETUP_DONE = Path("/data/setup_done")  # AGNOS runs setup without this
 RESET_TRIGGER = Path("/data/__system_reset__")  # AGNOS runs reset with this
 USERDATA = SLOTS / "userdata"
 LOCK = "/tmp/updater.lock"

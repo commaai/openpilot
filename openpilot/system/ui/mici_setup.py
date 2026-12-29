@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import sys
 import threading
 import urllib.request
 from collections.abc import Callable
@@ -13,13 +14,14 @@ from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
 from openpilot.common.realtime import config_realtime_process, set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.installer import INSTALLER_ERROR, download_installer, installer_url, take_installer_error
 from openpilot.system.ui.lib.wifi_manager import WifiManager, ConnectStatus
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.nav_widget import NavWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller, ITEM_SPACING
 from openpilot.system.ui.widgets.slider import LargerSlider
-from openpilot.system.updated.updated import CHECKOUT, DEFAULT_BRANCH, SETUP_DONE, Target, finish, install, leave_checkout
+from openpilot.system.updated.updated import CHECKOUT, Target, finish, install, leave_checkout
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton
@@ -378,23 +380,24 @@ class NetworkSetupPage(NetworkSetupPageBase, NavScroller):
 
 
 class Setup(Widget):
-  def __init__(self, tree: Path | None = None):
+  def __init__(self, job: Path | Target | None = None):
     super().__init__()
-    self._tree = tree  # an openpilot that has to be finished
+    self._job = job  # an openpilot that has to be finished, or what an installer installs
+    self.exit_code = 0
     self._install_step = ""
     self._install_progress: int | None = None
-    self._download_failed_reason: str | None = None
+    self._download_failed_reason: str | None = take_installer_error() if job is None else None
 
     self._network_monitor = NetworkConnectivityMonitor()
     self._network_monitor.start()
 
     def getting_started_button_callback():
-      if self._tree is None:
+      if self._job is None:
         gui_app.push_widget(self._software_selection_page)
       else:
         self._push_network_setup()
 
-    self._start_page = StartPage() if tree is None else StartPage("finish\nupdate")
+    self._start_page = StartPage() if job is None else StartPage("finish\nupdate")
     self._start_page.set_click_callback(getting_started_button_callback)
     self._start_page.set_enabled(lambda: self.enabled)  # for nav stack
 
@@ -403,9 +406,9 @@ class Setup(Widget):
     self._software_selection_page = SoftwareSelectionPage(self._push_network_setup, lambda: gui_app.push_widget(self._custom_software_warning_page))
 
     self._download_failed_page = FailedPage(self._pop_to_start,
-                                            title="download failed" if tree is None else "build failed" if tree == CHECKOUT else "update failed",
+                                            title="install failed" if job is None else "build failed" if job == CHECKOUT else "update failed",
                                             icon="icons_mici/setup/red_warning.png",
-                                            go_back_callback=self._leave_checkout if tree == CHECKOUT else None)
+                                            go_back_callback=self._leave_checkout if job == CHECKOUT else None)
 
     self._custom_software_warning_page = CustomSoftwareWarningPage(lambda: self._push_network_setup(True), self._pop_to_start)
 
@@ -415,8 +418,8 @@ class Setup(Widget):
 
   def show_event(self):
     super().show_event()
-    if self._tree is not None and not self._install_step:
-      self._install(None)  # try it first, it might not need internet
+    if self._job is not None and not self._install_step:
+      self._install()  # try it first, it might not need internet
 
   def _leave_checkout(self):
     leave_checkout()
@@ -429,7 +432,9 @@ class Setup(Widget):
       reason = self._download_failed_reason
       self._download_failed_reason = None
       self._download_failed_page.set_reason(reason)
-      gui_app.pop_widgets_to(self._software_selection_page if self._tree is None else self, lambda: gui_app.push_widget(self._download_failed_page))
+      if self._job is None and not gui_app.widget_in_stack(self._software_selection_page):
+        gui_app.push_widget(self._software_selection_page)  # the installer failed, this is where they were
+      gui_app.pop_widgets_to(self._software_selection_page if self._job is None else self, lambda: gui_app.push_widget(self._download_failed_page))
 
   def _render(self, rect: rl.Rectangle):
     self._start_page.render(rect)
@@ -438,7 +443,7 @@ class Setup(Widget):
     self._network_monitor.stop()
 
   def _pop_to_start(self):
-    if self._tree is None:
+    if self._job is None:
       # reset sliders after dismiss completes
       gui_app.pop_widgets_to(self._software_selection_page, self._software_selection_page.reset)
     else:
@@ -450,28 +455,28 @@ class Setup(Widget):
     gui_app.push_widget(self._network_setup_page)
 
   def _network_setup_continue_callback(self, custom_software: bool):
-    if self._tree is not None:
-      self._install(None)
+    if self._job is not None:
+      self._install()
     elif not custom_software:
-      self._install(DEFAULT_BRANCH)
+      self._install(OPENPILOT_URL)
     else:
       def handle_keyboard_result(text):
-        if branch := text.strip():
-          self._install(branch)
+        if text.strip():
+          self._install(installer_url(text))
 
-      keyboard = BigInputDialog("user/branch...", confirm_callback=handle_keyboard_result, auto_return_to_letters="./")
+      keyboard = BigInputDialog("custom software URL...", confirm_callback=handle_keyboard_result, auto_return_to_letters="./")
       gui_app.push_widget(keyboard)
 
-  def _install(self, branch: str | None):
+  def _install(self, url: str = ""):
     self._install_step, self._install_progress = "starting", None
 
     def start():
-      threading.Thread(target=self._install_thread, args=(branch,), daemon=True).start()
+      threading.Thread(target=self._install_thread, args=(url,), daemon=True).start()
 
     self._downloading_page.set_shown_callback(start)
     gui_app.push_widget(self._downloading_page)
 
-  def _install_thread(self, branch: str | None):
+  def _install_thread(self, url: str):
     # threads start with the UI's core and priority
     os.sched_setaffinity(0, range(os.cpu_count() or 1))
     os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
@@ -480,20 +485,27 @@ class Setup(Widget):
       self._install_step, self._install_progress = step, done * 100 // total if total else None
 
     try:
-      if branch is not None:
-        install(Target.parse(branch), on_progress)
-        SETUP_DONE.touch()
-      elif self._tree is not None and not finish(self._tree, on_progress):
-        gui_app.request_close()
+      if self._job is None:
+        download_installer(url, on_progress)
+      elif isinstance(self._job, Target):
+        install(self._job, on_progress)
+      elif finish(self._job, on_progress):
+        os.sync()
+        HARDWARE.reboot()
         return
-      os.sync()
-      HARDWARE.reboot()
+      gui_app.request_close()
     except Exception as e:
       cloudlog.exception("install failed")
-      self._download_failed_reason = str(e).split("\n")[0] or "Something went wrong"
+      reason = str(e).split("\n")[0] or "Something went wrong"
+      if isinstance(self._job, Target):  # setup shows it
+        INSTALLER_ERROR.write_text(reason)
+        self.exit_code = 1
+        gui_app.request_close()
+      else:
+        self._download_failed_reason = f"{reason}: {url.removeprefix('https://')}" if url else reason
 
 
-def main(tree: Path | None = None):
+def main(job: Path | Target | None = None):
   config_realtime_process(0, 51)
   # attempt to affine. AGNOS will start setup with all cores, should only fail when manually launching with screen off
   if COMMA_HARDWARE:
@@ -504,13 +516,15 @@ def main(tree: Path | None = None):
 
   try:
     gui_app.init_window("Setup")
-    setup = Setup(tree)
+    setup = Setup(job)
     gui_app.push_widget(setup)
     for _ in gui_app.render():
       pass
     setup.close()
+    sys.exit(setup.exit_code)
   except Exception as e:
     print(f"Setup error: {e}")
+    sys.exit(1)
   finally:
     gui_app.close()
 

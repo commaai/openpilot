@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import sys
 import threading
 import time
 import urllib.request
@@ -12,12 +13,13 @@ from openpilot.cereal import log
 from openpilot.common.hardware import HARDWARE
 from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
 from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.installer import INSTALLER_ERROR, download_installer, installer_url, take_installer_error
 from openpilot.system.ui.widgets import DialogResult, Widget
 from openpilot.system.ui.widgets.button import Button, ButtonStyle, ButtonRadio
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.label import Label
 from openpilot.system.ui.widgets.network import WifiManagerUI, WifiManager
-from openpilot.system.updated.updated import CHECKOUT, DEFAULT_BRANCH, SETUP_DONE, Target, finish, install, leave_checkout
+from openpilot.system.updated.updated import CHECKOUT, Target, finish, install, leave_checkout
 
 NetworkType = log.DeviceState.NetworkType
 
@@ -44,9 +46,10 @@ class SetupState(IntEnum):
 
 
 class Setup(Widget):
-  def __init__(self, tree: Path | None = None):
+  def __init__(self, job: Path | Target | None = None):
     super().__init__()
-    self.tree = tree  # an openpilot that has to be finished
+    self.job = job  # an openpilot that has to be finished, or what an installer installs
+    self.exit_code = 0
     self.state = SetupState.GETTING_STARTED
     self.network_check_thread = None
     self.network_connected = threading.Event()
@@ -68,9 +71,9 @@ class Setup(Widget):
     self._low_voltage_poweroff_button = Button("Power Off", HARDWARE.shutdown)
 
     self._getting_started_button = Button("", self._getting_started_button_callback, button_style=ButtonStyle.PRIMARY, border_radius=0)
-    self._getting_started_title_label = Label("Getting Started" if tree is None else "Finish Update", TITLE_FONT_SIZE, FontWeight.BOLD,
+    self._getting_started_title_label = Label("Getting Started" if job is None else "Finish Update", TITLE_FONT_SIZE, FontWeight.BOLD,
                                               TextAlignment.LEFT, text_padding=20)
-    self._getting_started_body_label = Label("Before we get on the road, let's finish installation and cover some details." if tree is None else
+    self._getting_started_body_label = Label("Before we get on the road, let's finish installation and cover some details." if job is None else
                                              "openpilot needs to be updated before it can start.",
                                              BODY_FONT_SIZE, text_alignment=TextAlignment.LEFT, text_padding=20)
 
@@ -83,11 +86,11 @@ class Setup(Widget):
     self._software_selection_title_label = Label("Choose Software to Use", TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT,
                                                  text_padding=20)
 
-    self._download_failed_reboot_button = Button("Use installed version", self._leave_checkout) if tree == CHECKOUT else \
+    self._download_failed_reboot_button = Button("Use installed version", self._leave_checkout) if job == CHECKOUT else \
                                           Button("Reboot device", HARDWARE.reboot)
-    self._download_failed_startover_button = Button("Start over" if tree is None else "Try again", self._download_failed_startover_button_callback,
+    self._download_failed_startover_button = Button("Start over" if job is None else "Try again", self._download_failed_startover_button_callback,
                                                     button_style=ButtonStyle.PRIMARY)
-    self._download_failed_title_label = Label("Download Failed" if tree is None else "Build Failed" if tree == CHECKOUT else "Update Failed",
+    self._download_failed_title_label = Label("Install Failed" if job is None else "Build Failed" if job == CHECKOUT else "Update Failed",
                                               TITLE_FONT_SIZE, FontWeight.BOLD, TextAlignment.LEFT, text_padding=20)
     self._download_failed_url_label = Label("", 52, FontWeight.NORMAL, TextAlignment.LEFT, text_padding=20)
     self._download_failed_body_label = Label("", BODY_FONT_SIZE, text_alignment=TextAlignment.LEFT, text_padding=20)
@@ -129,8 +132,10 @@ class Setup(Widget):
         self.state = SetupState.LOW_VOLTAGE
     except (FileNotFoundError, ValueError):
       self.state = SetupState.LOW_VOLTAGE
-    if tree is not None:
-      self.install(None)  # try it first, it might not need internet
+    if job is not None:
+      self.install()  # try it first, it might not need internet
+    elif error := take_installer_error():
+      self.download_failed("", error)
 
   def _render(self, rect: rl.Rectangle):
     if self.state == SetupState.LOW_VOLTAGE:
@@ -162,7 +167,7 @@ class Setup(Widget):
     self.start_network_check()
 
   def _getting_started_button_callback(self):
-    if self.tree is None:
+    if self.job is None:
       self.state = SetupState.SOFTWARE_SELECTION
     else:
       self._custom_software_warning_continue_button_callback()
@@ -186,14 +191,14 @@ class Setup(Widget):
     self.state = SetupState.GETTING_STARTED
 
   def _network_setup_back_button_callback(self):
-    self.state = SetupState.SOFTWARE_SELECTION if self.tree is None else SetupState.GETTING_STARTED
+    self.state = SetupState.SOFTWARE_SELECTION if self.job is None else SetupState.GETTING_STARTED
 
   def _network_setup_continue_button_callback(self):
     self.stop_network_check_thread.set()
-    if self.tree is not None:
-      self.install(None)
+    if self.job is not None:
+      self.install()
     elif self._software_selection_openpilot_button.selected:
-      self.install(DEFAULT_BRANCH)
+      self.install(OPENPILOT_URL)
     else:
       self.state = SetupState.CUSTOM_SOFTWARE
 
@@ -337,26 +342,26 @@ class Setup(Widget):
     def handle_keyboard_result(result):
       # Enter pressed
       if result == DialogResult.CONFIRM:
-        branch = self.keyboard.text
+        text = self.keyboard.text
         self.keyboard.clear()
-        if branch:
-          self.install(branch)
+        if text.strip():
+          self.install(installer_url(text))
 
       # Cancel pressed
       elif result == DialogResult.CANCEL:
         self.state = SetupState.SOFTWARE_SELECTION
 
     self.keyboard.reset(min_text_size=1)
-    self.keyboard.set_title("Enter user/branch", "for Custom Software")
+    self.keyboard.set_title("Enter URL", "for Custom Software")
     self.keyboard.set_callback(handle_keyboard_result)
     gui_app.push_widget(self.keyboard)
 
-  def install(self, branch: str | None):
+  def install(self, url: str = ""):
     self.state = SetupState.DOWNLOADING
     self._downloading_body_label.set_text("Starting...")
-    threading.Thread(target=self._install_thread, args=(branch,), daemon=True).start()
+    threading.Thread(target=self._install_thread, args=(url,), daemon=True).start()
 
-  def _install_thread(self, branch: str | None):
+  def _install_thread(self, url: str):
     # threads start with the UI's core and priority
     os.sched_setaffinity(0, range(os.cpu_count() or 1))
     os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
@@ -365,16 +370,23 @@ class Setup(Widget):
       self._downloading_body_label.set_text(f"{step.capitalize()}... {done * 100 // total}%" if total else f"{step.capitalize()}...")
 
     try:
-      if branch is not None:
-        install(Target.parse(branch), on_progress)
-        SETUP_DONE.touch()
-      elif self.tree is not None and not finish(self.tree, on_progress):
-        gui_app.request_close()
+      if self.job is None:
+        download_installer(url, on_progress)
+      elif isinstance(self.job, Target):
+        install(self.job, on_progress)
+      elif finish(self.job, on_progress):
+        os.sync()
+        HARDWARE.reboot()
         return
-      os.sync()
-      HARDWARE.reboot()
+      gui_app.request_close()
     except Exception as e:
-      self.download_failed(branch or "", str(e).split("\n")[0] or "Something went wrong")
+      reason = str(e).split("\n")[0] or "Something went wrong"
+      if isinstance(self.job, Target):  # setup shows it
+        INSTALLER_ERROR.write_text(reason)
+        self.exit_code = 1
+        gui_app.request_close()
+      else:
+        self.download_failed(url, reason)
 
   def download_failed(self, url: str, reason: str):
     self.failed_url = url
@@ -382,16 +394,18 @@ class Setup(Widget):
     self.state = SetupState.DOWNLOAD_FAILED
 
 
-def main(tree: Path | None = None):
+def main(job: Path | Target | None = None):
   try:
     gui_app.init_window("Setup", 20)
-    setup = Setup(tree)
+    setup = Setup(job)
     gui_app.push_widget(setup)
     for _ in gui_app.render():
       pass
     setup.close()
+    sys.exit(setup.exit_code)
   except Exception as e:
     print(f"Setup error: {e}")
+    sys.exit(1)
   finally:
     gui_app.close()
 
