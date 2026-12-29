@@ -228,6 +228,7 @@ class Installer:
   def _is_right(self, p: Partition, report: Callable[[int, int], None]) -> bool:
     with open(p.target, "rb") as f:
       os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
+      os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads the next part while this one is hashed. storage falls asleep in between otherwise
       f.seek(p.offset)
       h, done = hashlib.sha256(), 0
       while data := f.read(min(EXTENT, p.size - done)):
@@ -262,8 +263,8 @@ class Installer:
         if p.delta is None or not self._is_right(p, verify):
           self._download(p, fds[p.target], resume)
           os.fsync(fds[p.target])
+          (CACHE / "download").unlink(missing_ok=True)  # it's complete, there's nothing to continue
           if not self._is_right(p, verify):
-            (CACHE / "download").unlink(missing_ok=True)
             raise ValueError(f"{p.target.name} is wrong after writing it")
     finally:
       for fd in fds.values():
@@ -285,6 +286,7 @@ class Installer:
             done = saved = 0
           while data := r.read(min(EXTENT, p.size - done)):
             os.pwrite(fd, data, p.offset + done)
+            os.posix_fadvise(fd, p.offset + done, len(data), os.POSIX_FADV_DONTNEED)  # starts writing it, so that fsync has less to wait for
             done, attempt = done + len(data), 0
             self._count(len(data))
             if done - saved >= 32 * EXTENT:
@@ -360,6 +362,7 @@ class Delta:
     def hash_extents(path: Path, offset: int, extents: list[int], f: Callable[[bytes], Any], step: int) -> dict[int, Any]:
       with open(path, "rb") as file:
         os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
+        os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads the next part while this one is hashed. storage falls asleep in between otherwise
         size = min(image.size, file.seek(0, os.SEEK_END) - offset)
         extents = [i for i in extents if i * EXTENT < size]
         out = {}

@@ -122,7 +122,8 @@ case "$1" in
     if [ -n "$APP_IMAGE" ]; then
       # just the files, without what got deleted and all the free space
       MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
-      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -d "$SLOT/openpilot" "$APP_IMAGE.new" "$((MB * 105 / 100 + 32))M"
+      # always the same UUID. it's in the checksum of every folder, so a random one makes all of them new in every update
+      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$((MB * 105 / 100 + 32))M"
     fi
     umount --recursive "$SLOT"
     if [ -n "$APP_IMAGE" ]; then mv "$APP_IMAGE.new" "$APP_IMAGE"; fi
