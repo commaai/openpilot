@@ -5,7 +5,7 @@ import numpy as np
 
 from collections import namedtuple
 from enum import Enum
-from multiprocessing import Queue, Value, get_context
+from multiprocessing import Process, Queue, Value
 from abc import ABC, abstractmethod
 from opendbc.car.honda.values import CruiseButtons
 from openpilot.common.params import Params
@@ -81,8 +81,7 @@ class SimulatorBridge(ABC):
       self.world.close(reason)
 
   def run(self, queue, retries=-1):
-    # fork to inherit the SIGTERM handler, which closes the world
-    bridge_p = get_context("fork").Process(name="bridge", target=self.bridge_keep_alive, args=(queue, retries))
+    bridge_p = Process(name="bridge", target=self.bridge_keep_alive, args=(queue, retries))
     bridge_p.start()
     return bridge_p
 
