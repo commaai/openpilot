@@ -103,4 +103,4 @@ cd openpilot/selfdrive/ui && ./watch3.py
 
 ## Stream CAN messages to your device
 
-On a DUT connected to a UP, `can_replay.py` has the UP replay a route's CAN messages as they were recorded, until the `up run` or `up ssh` that started it ends.
+On a DUT connected to a UP, `can_replay.py` has the UP replay a route's CAN messages as they were recorded, until the `up run` or `up ssh` that started it ends. To download the route beforehand, save it with `--save FILE.zst` and replay that file.
