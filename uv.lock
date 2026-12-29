@@ -129,8 +129,13 @@ wheels = [
 
 [[package]]
 name = "comma-deps-fastcapnp"
-version = "0.1.0"
-source = { git = "https://github.com/commaai/dependencies?subdirectory=fastcapnp&branch=fastcapnp#0164a101bc1a294fb6a39ed82399e6e9b220fe1a" }
+version = "0.1.0.post123"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/16/374869e6e1c9855f5d6f9f57172ea1a9ce5a2958402e96c97da8de03cddc/comma_deps_fastcapnp-0.1.0.post123-cp312.cp313.cp314.cp315-cp312.cp313.cp314.cp315-macosx_11_0_arm64.whl", hash = "sha256:b4cd6aebaaf384803def2c8d984fcb77bc340d68b692e5ad0af1243ec6c73222", size = 493932, upload-time = "2026-12-29T03:12:44.064Z" },
+    { url = "https://files.pythonhosted.org/packages/02/da/1f559161a962be6f0c1b9c2806842359302d6aa2471083738b0a0160e155/comma_deps_fastcapnp-0.1.0.post123-cp312.cp313.cp314.cp315-cp312.cp313.cp314.cp315-manylinux_2_28_aarch64.whl", hash = "sha256:a8d4b8ff5bb70a2877160c1db1927a2036e4818fb4abbebe4ac283601c569831", size = 769783, upload-time = "2026-12-29T03:12:47.861Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/d5/fae8aa79e55a9c1151279a7d068d0de3af04bc2b5ae90dee2bfeb674f0d3/comma_deps_fastcapnp-0.1.0.post123-cp312.cp313.cp314.cp315-cp312.cp313.cp314.cp315-manylinux_2_28_x86_64.whl", hash = "sha256:8d3fc0a7068662f8b3c1ddaf8a3f0213e470ad2f2f421de0d1b37a4c8f7844b3", size = 798734, upload-time = "2026-12-29T03:12:51.541Z" },
+]
 
 [[package]]
 name = "comma-deps-ffmpeg"
@@ -644,7 +649,7 @@ requires-dist = [
     { name = "codespell", marker = "extra == 'testing'" },
     { name = "comma-deps-acados" },
     { name = "comma-deps-bootstrap-icons", marker = "extra == 'tools'" },
-    { name = "comma-deps-fastcapnp", git = "https://github.com/commaai/dependencies?subdirectory=fastcapnp&branch=fastcapnp" },
+    { name = "comma-deps-fastcapnp" },
     { name = "comma-deps-ffmpeg" },
     { name = "comma-deps-gcc-arm-none-eabi" },
     { name = "comma-deps-imgui", marker = "extra == 'tools'" },
