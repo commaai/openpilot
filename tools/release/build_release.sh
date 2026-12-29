@@ -12,7 +12,6 @@ read -ra DEVICES <<< "$RELEASE_DEVICES"
 NAMES="$(python3 openpilot/common/channels.py "${RELEASE_CHANNEL:?}" "${DEVICES[@]}")"
 mapfile -t BRANCHES <<< "$NAMES"
 : "${STORE_URL:?where the store is served from}"
-[ -n "${MANIFEST_KEY:+set}" ] || { echo "MANIFEST_KEY is what signs the manifest"; exit 1; }  # -x prints what this expands to
 
 OUT="${OUT:-/data/release}"
 URL="$(git remote get-url origin)"
@@ -45,13 +44,11 @@ echo "[-] publishing T=$SECONDS"
 # deltas are from what's in the branches now
 PARENTS=()
 for branch in "${BRANCHES[@]}"; do
-  if git fetch --depth=1 origin "$branch" && git show FETCH_HEAD:manifest.jwt > "$OUT/parents/$branch.jwt"; then
-    PARENTS+=(--parent "$OUT/parents/$branch.jwt")
+  if git fetch --depth=1 origin "$branch" && git show FETCH_HEAD:manifest.json > "$OUT/parents/$branch.json"; then
+    PARENTS+=(--parent "$OUT/parents/$branch.json")
   fi
 done
 tools/release/release_image.py publish "$OUT/system.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
-
-tools/release/release_image.py sign "$OUT/manifest.json" "$OUT/manifest.jwt" "${BRANCHES[@]}"
 
 # the store goes first, so that what's in a manifest can always be downloaded
 "${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"
@@ -60,7 +57,7 @@ tools/release/release_image.py sign "$OUT/manifest.json" "$OUT/manifest.jwt" "${
 rm -rf "$OUT/api"
 mkdir -p "$OUT/api/manifests"
 for branch in "${BRANCHES[@]}"; do
-  cp "$OUT/manifest.jwt" "$OUT/api/manifests/$branch"
+  cp "$OUT/manifest.json" "$OUT/api/manifests/$branch"
 done
 "$UPLOAD_STORE" "$OUT/api"
 
@@ -69,10 +66,10 @@ source "$DIR/identity.sh"
 rm -rf "$OUT/branch"
 mkdir "$OUT/branch"
 cd "$OUT/branch"
-cp "$OUT/manifest.jwt" .
+cp "$OUT/manifest.json" .
 git init -q
 git add -f .
-git commit -qm "openpilot v$(python3 -c 'import json; print(json.load(open("../manifest.json"))["build"]["openpilot"]["version"])')
+git commit -qm "openpilot v$(python3 -c 'import json; print(json.load(open("manifest.json"))["build"]["openpilot"]["version"])')
 
 source: $COMMIT"
 REFS=()

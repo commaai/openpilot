@@ -39,9 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import jwt
 import zstandard
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 # NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
@@ -51,13 +49,10 @@ COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
 
 # Where a channel's manifest comes from. The first one that works is used, so these shouldn't have a domain or host in
-# common. They don't have to be trusted, since the manifest is signed: someone else could own one of these in the future.
+# common. Whoever has one of these can put anything on a device, so take one out before giving up its domain.
 ENDPOINTS: tuple[str, ...] = (
   "https://api.comma.ai/v1/updates/{branch}?dongle_id={dongle_id}",
-  "https://raw.githubusercontent.com/commaai/openpilot/{branch}/manifest.jwt",
-)
-KEYS: tuple[str, ...] = (  # ed25519. any of them can sign, so that there can be a spare one
-  "ab7f497644ec40e6bf75e2118af1267be17b4d3977be8765914bc942029722ac",  # TODO: the real one, nobody has this
+  "https://raw.githubusercontent.com/commaai/openpilot/{branch}/manifest.json",
 )
 
 SLOTS = Path("/dev/disk/by-partlabel")
@@ -392,28 +387,19 @@ def label(system: Path, info: dict) -> None:
 
 # *** updates ***
 
-def signed_manifest(branch: str) -> dict:
-  """
-  The API can give every device a different one, like for a rollout, and the others are only used when it's down.
-  It's a JWT: aud has the branches it's for, and iat is when it was released.
-  """
+def channel_manifest(branch: str) -> dict:
+  """The API can give every device a different one, like for a rollout, and the others are only used when it's down."""
   dongle_id, errors = "", []
   with contextlib.suppress(OSError):
     dongle_id = Path("/data/params/d/DongleId").read_text()
   for endpoint in ENDPOINTS:
     url = endpoint.format(branch=branch, dongle_id=dongle_id)
     try:
-      token = fetch(url, attempts=3)
-    except OSError as e:
-      errors.append(f"{urlparse(url).netloc}: {e}")
-      continue
-    for key in KEYS:
-      try:
-        # the clock can be wrong, and it's fine to install something from the future
-        return jwt.decode(token, Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)), algorithms=["EdDSA"], audience=branch,
-                          options={"require": ["aud", "iat"], "verify_iat": False})
-      except jwt.InvalidTokenError as e:
-        errors.append(f"{urlparse(url).netloc}: {e}")
+      manifest = json.loads(fetch(url, attempts=3))
+      if manifest["released"] and manifest["build"]["openpilot"]:
+        return manifest
+    except (OSError, ValueError, KeyError, TypeError) as e:  # it could be any page
+      errors.append(f"{urlparse(url).netloc}: {e!r}")
   raise ConnectionError(f"can't get {branch}. {', '.join(errors)}")
 
 
@@ -424,7 +410,7 @@ class Latest:
 
   def is_update_for(self, installed: dict | None) -> bool:
     if installed is not None and installed["branch"] == self.installed_from["branch"] and "released" in installed and "released" in self.installed_from:
-      return self.installed_from["released"] > installed["released"]  # a mirror can be behind. going back is a new release of the old image
+      return self.installed_from["released"] > installed["released"]  # a mirror can be behind. going back is releasing the old image again
     return self.installed_from != installed
 
 
@@ -484,8 +470,9 @@ class Target:
 
   def latest(self) -> Latest:
     if self.url == COMMA and any(self.branch == c.branch(d) for c in CHANNELS for d in DEVICES):
-      manifest = signed_manifest(self.branch)
-      return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"], "released": manifest["iat"]}, manifest)
+      manifest = channel_manifest(self.branch)
+      return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
+                     "released": manifest["released"]}, manifest)
     try:
       out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
     except subprocess.CalledProcessError as e:

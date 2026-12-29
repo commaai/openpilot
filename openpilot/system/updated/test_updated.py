@@ -17,13 +17,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.system.updated import updated
 from openpilot.system.updated.updated import COMMA, Target, Updater, git, install, partition, staged
-from tools.release.release_image import publish, sign
+from tools.release import update_api
+from tools.release.release_image import publish
 
 MB = 1024 * 1024
 SYSTEM_SIZE = 48 * MB
@@ -95,14 +94,15 @@ class TestUpdated(unittest.TestCase):
 
     Store.sent = Store.requests = Store.drop_every = 0
     Store.corrupt = False
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: Store(*args, directory=self.tmp / "store"))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    self.addCleanup(server.server_close)
-    self.addCleanup(server.shutdown)
-    self.url = f"http://127.0.0.1:{server.server_port}"
-    self.key = Ed25519PrivateKey.generate()
-    self.enterContext(mock.patch.object(updated, "KEYS", (self.key.public_key().public_bytes_raw().hex(),)))
-    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{self.url}/api/{{branch}}?dongle_id={{dongle_id}}", f"{self.url}/mirror/{{branch}}")))
+    def serve(server: http.server.ThreadingHTTPServer) -> str:
+      threading.Thread(target=server.serve_forever, daemon=True).start()
+      self.addCleanup(server.server_close)
+      self.addCleanup(server.shutdown)
+      return f"http://127.0.0.1:{server.server_port}"
+    self.url = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: Store(*args, directory=self.tmp / "store")))
+    self.enterContext(mock.patch.object(update_api, "MAX_AGE", -1))
+    api = serve(update_api.make_server(f"{self.url}/manifests"))
+    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{api}/v1/updates/{{branch}}?dongle_id={{dongle_id}}", f"{self.url}/mirror/{{branch}}")))
     self.enterContext(mock.patch("tools.release.release_image.time.time", itertools.count(1).__next__))  # every release is newer
 
     # a new device: nothing in the slots
@@ -152,11 +152,10 @@ class TestUpdated(unittest.TestCase):
     manifest = self.publish(parents)
     return self.release(manifest), manifest
 
-  def release(self, manifest: dict, branch: str = "release-mici", endpoints: tuple[str, ...] = ("api", "mirror"), **kwargs) -> Target:
-    token = sign(manifest, [kwargs.get("signed_for", branch)], kwargs.get("key", self.key))
+  def release(self, manifest: dict, branch: str = "release-mici", endpoints: tuple[str, ...] = ("manifests", "mirror")) -> Target:
     for endpoint in endpoints:
       (self.tmp / "store" / endpoint).mkdir(exist_ok=True)
-      (self.tmp / "store" / endpoint / branch).write_text(token)
+      (self.tmp / "store" / endpoint / branch).write_text(json.dumps(manifest))
     return Target(COMMA, branch)
 
   def push_source(self, code: str) -> Target:
@@ -311,32 +310,40 @@ class TestUpdated(unittest.TestCase):
     self.assert_installed("b", release)
 
   def test_endpoints(self):
-    """There's always somewhere to get updates from, and nobody else can make one."""
+    """There's always somewhere to get updates from."""
     new, old, version = self.publish(), self.publish(), lambda: (release.latest().manifest or {}).get("build")
-    new["build"], old["build"] = ({"openpilot": OPENPILOT | {"version": v}} for v in ("new", "old"))
+    for released, (name, manifest) in enumerate((("old", old), ("new", new)), 1):
+      manifest |= {"released": released, "build": {"openpilot": OPENPILOT | {"version": name}}}
 
-    # the API decides, also when others already have a newer one
+    # the API doesn't need the store to be up
+    release = self.release(old)
+    self.assertEqual(version(), old["build"])
+    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503)):
+      self.assertEqual(version(), old["build"])
+
+    # it decides, also when others already have a newer one
     release = self.release(old)
     installed = release.latest().installed_from
     self.release(new, endpoints=("mirror",))
     self.assertEqual(version(), old["build"])
     self.assertFalse(release.latest().is_update_for(installed))
 
-    # it's down, there's a login page in the way, or someone else has the domain now
-    api = self.tmp / "store/api/release-mici"
-    for break_it in (api.unlink, lambda: api.write_text("<html>"), lambda: self.release(old, endpoints=("api",), key=Ed25519PrivateKey.generate()),
-                     lambda: self.release(old, endpoints=("api",), signed_for="nightly-mici")):
-      break_it()
+    # it's down, or there's a login page in the way
+    api = self.tmp / "store/manifests/release-mici"
+    for page in ("", "<html>", "[]", "{}"):
+      api.write_text(page)
       self.assertEqual(version(), new["build"])
       self.assertTrue(release.latest().is_update_for(installed))
 
     # a mirror that's behind isn't an update, but releasing the old one again is
     installed = release.latest().installed_from
     self.release(old, endpoints=("mirror",))
+    self.assertFalse(release.latest().is_update_for(installed))
+    self.release(old | {"released": 3}, endpoints=("mirror",))
     self.assertTrue(release.latest().is_update_for(installed))
-    self.assertFalse(updated.Latest(installed).is_update_for(release.latest().installed_from))
     self.assertTrue(updated.Latest(installed).is_update_for(installed | {"branch": "nightly-mici"}))
 
+    # nothing works
     (self.tmp / "store/mirror/release-mici").unlink()
     with self.assertRaises(ConnectionError):
       release.latest()

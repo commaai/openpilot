@@ -113,10 +113,9 @@ A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, un
 | | |
 |---|---|
 | request | `GET /v1/updates/release-mici?dongle_id=...`, there's no `dongle_id` in setup |
-| response | the signed manifest, as it was uploaded to `manifests/release-mici` |
+| response | the manifest, as it was uploaded to `manifests/release-mici` |
 
-All the API has to do is send that file. For a rollout, it can send the previous one to some of the devices.
+`update_api.py` is the API, and all it does is send that file. For a rollout, it can send the previous one to some of the devices.
 
-- A manifest only works if it's signed with one of `KEYS`, and only for the branches it was signed for.
-- A device never installs a manifest that's older than the one it has. To roll back, sign the old one again with `release_image.py sign`.
+- A device never installs a manifest that's older than the one it has. To roll back, release the old one again with a new `released` time.
 - The mirrors get every release right away, so a device can get it early while the API is down. They're the same file for everyone.

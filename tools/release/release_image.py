@@ -6,13 +6,10 @@ Makes a release: an image with AGNOS and openpilot, and the manifest that device
   release_image.py build system.img https://github.com/commaai/openpilot.git zerotentwo
 
   # add it to the store. only the blocks that aren't in the parents are new
-  release_image.py publish system.img OUT --url https://... --parent old_manifest.jwt
+  release_image.py publish system.img OUT --url https://... --parent old_manifest.json
 
-  # release it, by signing the manifest for the branches that get it. The public half of the key is in updated.py.
-  # going back to an old release, or making staging the release, is only this
-  MANIFEST_KEY=... release_image.py sign OUT/manifest.json manifest.jwt release-mici release-tizi
-
-OUT/store has the files to upload. AGNOS is published the same way, with --agnos VERSION instead of a build. Its manifest is os.json.
+OUT/store has the files to upload, and OUT/manifest.json is what devices look for.
+AGNOS is published the same way, with --agnos VERSION instead of a build. Its manifest is os.json.
 """
 import argparse
 import functools
@@ -22,9 +19,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import jwt
 import zstandard
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from openpilot.system.updated import updated
 from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Image, Installer, block_hashes, fetch, sha256
@@ -101,17 +96,8 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     partitions.append({"name": name, "size": path.stat().st_size, "image": sha256(data)})
     print(f"{name}: {offset / 1e6:.1f} MB of new blocks, {len(data) / 1e6:.1f} MB to list them all, " +
           f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install", flush=True)
-  return {"format": 1, "store": url, "build": info, "partitions": partitions}
-
-
-def sign(manifest: dict, branches: list[str], key: Ed25519PrivateKey) -> str:
-  return jwt.encode(manifest | {"aud": branches, "iat": int(time.time())}, key, algorithm="EdDSA")  # noqa: TID251
-
-
-def read_manifest(path: Path) -> dict:
-  if path.suffix == ".jwt":
-    return jwt.decode(path.read_text(), options={"verify_signature": False})
-  return json.loads(path.read_text())
+  released = int(time.time())  # noqa: TID251
+  return {"format": 1, "released": released, "store": url, "build": info, "partitions": partitions}
 
 
 if __name__ == "__main__":
@@ -129,20 +115,13 @@ if __name__ == "__main__":
   cmd.add_argument("--agnos", help="this is just AGNOS, and not a release")
   cmd.add_argument("--parent", type=Path, action="append", default=[], help="manifest to reuse blocks from")
   cmd.add_argument("--level", type=int, default=19)
-  cmd = sub.add_parser("sign")
-  cmd.add_argument("manifest", type=Path)
-  cmd.add_argument("out", type=Path)
-  cmd.add_argument("branches", nargs="+")
   args = parser.parse_args()
 
-  if args.cmd == "sign":
-    key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["MANIFEST_KEY"]))
-    args.out.write_text(sign(read_manifest(args.manifest), args.branches, key))
-  elif args.cmd == "build":
+  if args.cmd == "build":
     args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit), indent=2) + "\n")
   else:
     info = {"agnos": args.agnos} if args.agnos else json.loads(args.image.with_suffix(".json").read_text())
     images = {name: args.image.with_name(f"{name}.img") for name in PARTITIONS if name != "system"}
     images = {name: path for name, path in images.items() if path.exists()} | {"system": args.image}
-    manifest = publish(args.out / "store", args.url, info, images, [read_manifest(p) for p in args.parent], args.level)
+    manifest = publish(args.out / "store", args.url, info, images, [json.loads(p.read_text()) for p in args.parent], args.level)
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
