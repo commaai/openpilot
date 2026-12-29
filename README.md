@@ -63,8 +63,8 @@ during setup, or use `op switch nightly` on the device.
 
 Any other branch is built on the device after it's downloaded, which takes longer. For one from a fork, use `username/branch`.
 
-To work on openpilot on a device, run `op setup dev` over SSH. It checks out what's installed to `/data/openpilot`, which then
-runs instead of what's installed, and updates are paused while it's there. `op setup undo`, or the button in the software
+To work on openpilot on a device, `git clone` it to `/data/openpilot` over SSH and reboot. That gets built, and runs instead of
+what's installed. Updates are paused while it's there. `op setup undo`, or the button in the software
 settings, goes back to what's installed and moves your checkout to a different folder.
 
 ## To start developing openpilot

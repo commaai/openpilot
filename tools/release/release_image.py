@@ -29,7 +29,7 @@ from pathlib import Path
 import zstandard
 
 from openpilot.system.updated import updated
-from openpilot.system.updated.updated import CHUNK, DELTA_FORMAT, Image, chunk_hash, openpilot_offset, write_images
+from openpilot.system.updated.updated import CHUNK, DELTA_FORMAT, Image, chunk_hash, app_offset, write_images
 
 APP_SIZE = 4 * 1024**3  # while building, there's no free space in the release
 
@@ -140,7 +140,7 @@ if __name__ == "__main__":
     args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit, parent), indent=2) + "\n")
   else:
     if args.agnos:
-      if openpilot_offset(args.image) != args.image.stat().st_size:
+      if app_offset(args.image) != args.image.stat().st_size:
         raise ValueError("the filesystem isn't as large as the image, and its size says where openpilot starts")
       last = args.image.with_suffix(".last")  # not an .img, those all get published
       if download(parent, "system", last) and last.stat().st_size == args.image.stat().st_size:

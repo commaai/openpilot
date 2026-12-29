@@ -181,17 +181,18 @@ function op_before_cmd() {
 
 # in the read-only slot
 function op_is_installed() {
-  [[ -f "/AGNOS" && "$OPENPILOT_ROOT" == "/openpilot" ]]
+  [[ -f "/AGNOS" && "$OPENPILOT_ROOT" == "/app" ]]
 }
 
 function op_setup() {
   if [[ -f "/AGNOS" ]]; then
     case "$1" in
-      dev)  op_run_command /openpilot/openpilot/system/updated/updated.py checkout ;;
-      undo) op_run_command /openpilot/openpilot/system/updated/updated.py leave ;;
+      undo)
+        mv /data/openpilot "/data/openpilot-$(date +%Y-%m-%d--%H-%M-%S)"
+        echo "what's installed runs after a restart: op restart" ;;
       *)
         echo -e "${BOLD}${UNDERLINE}Usage:${NC}"
-        echo "  op setup dev    check out what's installed to /data/openpilot, to work on it. pauses updates"
+        echo "  to work on openpilot, git clone it to /data/openpilot and reboot. it runs instead of what's installed, and pauses updates"
         echo "  op setup undo   go back to what's installed, and move /data/openpilot away"
         return 1 ;;
     esac
@@ -447,7 +448,7 @@ function op_default() {
   echo -e "  ${BOLD}check${NC}        Check the development environment (git, os) to start using openpilot"
   echo -e "  ${BOLD}esim${NC}         Manage eSIM profiles on your comma device"
   echo -e "  ${BOLD}venv${NC}         Activate the python virtual environment"
-  echo -e "  ${BOLD}setup${NC}        Install the 'op' tool and openpilot dependencies. On a device: op setup dev, to work on it"
+  echo -e "  ${BOLD}setup${NC}        Install the 'op' tool and openpilot dependencies"
   echo -e "  ${BOLD}build${NC}        Run the openpilot build system in the current working directory"
   echo -e "  ${BOLD}switch${NC}       Switch to a different git branch with a clean slate (nukes any changes)"
   echo -e "  ${BOLD}start${NC}        Starts (or restarts) openpilot"

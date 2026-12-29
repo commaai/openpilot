@@ -57,7 +57,7 @@ class Handler(FileSystemEventHandler):
 def main():
   p = argparse.ArgumentParser()
   p.add_argument("ip", help="device IP / hostname")
-  p.add_argument("--remote", default="/openpilot", help="remote path on device")
+  p.add_argument("--remote", default="/app", help="remote path on device")
   p.add_argument("-i", "--identity", default=None, help="ssh identity file")
   args = p.parse_args()
 

@@ -4,6 +4,7 @@
 #   build.sh            do it
 #   build.sh check      is there nothing left to do? launch_openpilot.sh runs this on every boot
 #   build.sh can_build  can it be done here? if not, openpilot has to be installed again
+#   build.sh submodules, build.sh files     download what git clone doesn't
 #   build.sh image      do it, and get it ready for a read-only image. with RELEASE=1, also remove what isn't needed to run
 #   build.sh slot       build in a slot with AGNOS in it. updated.py runs this
 set -e
@@ -47,7 +48,7 @@ function build() {
 
 case "$1" in
   "")
-    if [ "$ROOT" != "/openpilot" ]; then limit_memory $$; fi  # that's in a slot, which has it already
+    if [ "$ROOT" != "/app" ]; then limit_memory $$; fi  # that's in a slot, which has it already
     build
     ;;
 
@@ -56,6 +57,22 @@ case "$1" in
     is_right_agnos && sync_venv --check --inexact --no-cache || exit 1
     # an installed build is read-only, and it doesn't have the source to check. a release also doesn't have what builds it
     [ -f build.json ] || { sync_venv --extra build --check --no-cache && scons -q >/dev/null 2>&1; }
+    ;;
+
+  # updated.py has its own checkout, and gives us its cache. in someone else's, there could be work in the submodules
+  submodules)
+    if [ -n "$2" ]; then
+      git submodule sync -q
+      git submodule update --progress --init --force --depth=1
+    else
+      git submodule status | sed -n 's/^-[0-9a-f]* //p' | xargs -r git submodule update --progress --init --depth=1 --
+    fi
+    ;;
+
+  files)
+    if [ -n "$2" ]; then export OPENPILOT_LFS_STORE="$2/lfs"; fi  # or there would be a second copy of them in the slot
+    if [ "$BIG_MODEL" != 1 ]; then SKIP=(--exclude "openpilot/selfdrive/modeld/models/big_*"); fi  # it's large, and only a chestnut can run it
+    ./lfs.py pull "${SKIP[@]}"
     ;;
 
   can_build) [ ! -f build.json ] && is_right_agnos ;;
@@ -102,10 +119,10 @@ case "$1" in
     mkdir -p "$SLOT"
     mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -E "nodiscard,offset=$OFFSET" "$APP" "$(((SIZE - OFFSET) / 4096))"
     mount -o ro,noload "$DEVICE" "$SLOT"
-    mount -o "noatime,loop,offset=$OFFSET" "$APP" "$SLOT/openpilot"
-    rmdir "$SLOT/openpilot/lost+found"
-    cp -a "$ROOT/." "$SLOT/openpilot"
-    rm -rf "$SLOT/openpilot/.venv"  # it has the path it was made for
+    mount -o "noatime,loop,offset=$OFFSET" "$APP" "$SLOT/app"
+    rmdir "$SLOT/app/lost+found"
+    cp -a "$ROOT/." "$SLOT/app"
+    rm -rf "$SLOT/app/.venv"  # it has the path it was made for
 
     mount -t proc proc "$SLOT/proc"
     for d in dev sys; do mount --rbind "/$d" "$SLOT/$d"; done
@@ -123,7 +140,7 @@ case "$1" in
 
     export HOME=/home/comma CC=clang CXX=clang++ LANG=C.UTF-8
     chroot --userspec="$USER_ID:$USER_ID" --groups="$(id -G "$USER_ID" | tr ' ' ',')" "$SLOT" \
-      /openpilot/openpilot/system/updated/build.sh image
+      /app/openpilot/system/updated/build.sh image
     # python and git can leave helpers running for a bit, and the slot can't be unmounted until they're gone
     while pkill -9 --cgroup /build --uid "$USER_ID"; do sleep 0.1; done
 
@@ -133,14 +150,14 @@ case "$1" in
       NEW="$SLOT/tmp/new"
       mkdir "$NEW"
       if ! mount -o loop,noatime "$APP_IMAGE.new" "$NEW" ||
-         ! rsync -rlpgoD --checksum --inplace --delete-before --exclude=/lost+found "$SLOT/openpilot/" "$NEW"; then
+         ! rsync -rlpgoD --checksum --inplace --delete-before --exclude=/lost+found "$SLOT/app/" "$NEW"; then
         echo "making a new filesystem"  # it's the first one, or it doesn't fit
         umount "$NEW" || true
         rm -f "$APP_IMAGE.new"
-        MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
+        MB="$(du -sm "$SLOT/app" | cut -f1)"
         # always the same UUID. it's in the checksum of every folder, so a random one makes all of them new in every update
         # and a multiple of 128 MB (ext4's block group). otherwise, 1 MB more or less can move almost every file
-        mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$(((MB + 200) / 128 * 128))M"
+        mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/app" "$APP_IMAGE.new" "$(((MB + 200) / 128 * 128))M"
       fi
     fi
     umount --recursive "$SLOT"

@@ -108,7 +108,7 @@ timeout-minutes = 1
 [[jobs.release.steps]]
 name = "openpilot starts"
 run = """
-cd /openpilot
+cd /app
 [ "$(python3 -c 'import json; print(json.load(open("build.json"))["openpilot"]["git_commit"])')" = "$GIT_COMMIT" ]
 until pgrep -f '[s]elfdrive.ui.ui'; do sleep 1; done
 """
@@ -118,7 +118,7 @@ timeout-minutes = 2
 name = "Onroad tests"
 run = """
 sudo systemctl stop comma
-cd /openpilot
+cd /app
 source .venv/bin/activate
 export PYTHONPATH="$PWD:$PYTHONPATH" RELEASE=1
 openpilot/tools/replay/can_replay.py && openpilot/selfdrive/test/test_onroad.py TestOnroad

@@ -3,7 +3,7 @@
 AGNOS runs this when there's no openpilot in the slot. It downloads an installer, and AGNOS runs that.
 
   setup install URL BRANCH   # our installer runs this, see installer.c
-  setup /openpilot           # launch_openpilot.sh runs this if openpilot isn't ready to run, to finish that
+  setup /app                 # launch_openpilot.sh runs this if openpilot isn't ready to run, to finish that
 
 It's compiled, so it works no matter what's wrong with openpilot.
 """

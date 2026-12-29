@@ -14,7 +14,7 @@ if [ -f /AGNOS ]; then
   sudo abctl --set_success
 
   # AGNOS starts what's in the slot. someone's own checkout runs instead of that
-  if [ "$DIR" == "/openpilot" ]; then
+  if [ "$DIR" == "/app" ]; then
     TREE="$DIR"
     if [ -e /data/openpilot ]; then TREE=/data/openpilot; fi
 

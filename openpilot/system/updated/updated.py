@@ -3,7 +3,7 @@
 The updater. The device has two slots, and each has a full copy of AGNOS and openpilot. We run from one, and
 updates are written to the other one, which starts on the next boot.
 
-A slot's system partition has AGNOS, and then openpilot. That's its own filesystem, which AGNOS mounts at /openpilot:
+A slot's system partition has AGNOS, and then openpilot. That's its own filesystem, which AGNOS mounts at /app:
 
   | AGNOS (never changes) | openpilot, and build.json | unused |
                           ^ where AGNOS's filesystem ends. every slot can have this somewhere else
@@ -19,8 +19,6 @@ attempt continues from what's already in it.
 
   updated.py install nightly
   updated.py install someone/their-branch
-  updated.py checkout   # what's installed, to /data/openpilot
-  updated.py leave      # moves that away
 """
 import argparse
 import contextlib
@@ -96,7 +94,7 @@ def partition(name: str, slot: str) -> Path:
   return SLOTS / f"{name}_{slot}"
 
 
-def openpilot_offset(system: Path) -> int | None:
+def app_offset(system: Path) -> int | None:
   """AGNOS does the same to find it. Don't use a number from anywhere else."""
   with open(system, "rb") as f:
     superblock = f.read(2048)[1024:]
@@ -353,15 +351,17 @@ def download(image: Image, progress: Progress) -> None:
 
 # *** source ***
 
-# no prompts, nothing from the user's config, and old commits don't pile up
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LFS_SKIP_SMUDGE": "1"}
-GIT = ("git", "-c", "safe.directory=*", "-c", "core.logAllRefUpdates=false", "-c", "gc.autoPackLimit=5", "-c", "gc.autoDetach=false",
-       "-c", "gc.pruneExpire=now", "-c", "pack.threads=2", "-c", "pack.windowMemory=100m",
-       "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60")  # or it waits forever when a connection dies
+# for every git, also build.sh's: no prompts, nothing from the user's config, and old commits don't pile up
+GIT_CONFIG = ("safe.directory=*", "core.logAllRefUpdates=false", "gc.autoPackLimit=5", "gc.autoDetach=false", "gc.pruneExpire=now",
+              "pack.threads=2", "pack.windowMemory=100m",
+              "http.lowSpeedLimit=1000", "http.lowSpeedTime=60")  # or it waits forever when a connection dies
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LFS_SKIP_SMUDGE": "1",
+           "GIT_CONFIG_COUNT": str(len(GIT_CONFIG))} | \
+          {f"GIT_CONFIG_{k}_{i}": v for i, option in enumerate(GIT_CONFIG) for k, v in zip(("KEY", "VALUE"), option.split("="), strict=True)}
 
 
 def git(*args: str, cwd: Path | str = "/") -> str:
-  return subprocess.check_output([*GIT, *args], cwd=cwd, env=os.environ | GIT_ENV, stderr=subprocess.PIPE, encoding="utf8").strip()
+  return subprocess.check_output(["git", *args], cwd=cwd, env=os.environ | GIT_ENV, stderr=subprocess.PIPE, encoding="utf8").strip()
 
 
 def online() -> bool:
@@ -412,7 +412,7 @@ def checkout(url: str, branch: str, commit: str, progress: Progress, big_model: 
     try:
       update_checkout(tree, url, branch, commit, progress)
       break
-    except ConnectionError:
+    except (ConnectionError, ValueError):
       raise  # what's there already is fine
     except Exception as e:
       if attempt == 2:
@@ -420,9 +420,7 @@ def checkout(url: str, branch: str, commit: str, progress: Progress, big_model: 
       print(f"trying again: {e}")
       if attempt == 1:  # losing power can break it in many ways, so start over
         subprocess.run(["sudo", "rm", "-rf", str(tree)], check=True)
-  if (tree / "lfs.py").exists():
-    exclude = [] if big_model else ["--exclude", "openpilot/selfdrive/modeld/models/big_*"]
-    run(["env", f"OPENPILOT_LFS_STORE={CACHE / 'lfs'}", "./lfs.py", "pull", *exclude], "downloading files", progress, tree)
+  run(["env", f"BIG_MODEL={int(big_model)}", str(tree / UPDATED / "build.sh"), "files", str(CACHE)], "downloading files", progress)
   return tree
 
 
@@ -430,11 +428,12 @@ def update_checkout(tree: Path, url: str, branch: str, commit: str, progress: Pr
   git("init", "-q", str(tree))
   git("config", "remote.origin.url", url, cwd=tree)
   git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", cwd=tree)
-  run([*GIT, "fetch", "--progress", "--depth=1", "--no-tags", "origin", f"+{commit}:refs/remotes/origin/{branch}"], "downloading", progress, tree)
+  run(["git", "fetch", "--progress", "--depth=1", "--no-tags", "origin", f"+{commit}:refs/remotes/origin/{branch}"], "downloading", progress, tree)
   git("checkout", "-q", "--force", "-B", branch, "--track", f"origin/{branch}", cwd=tree)
   git("clean", "-ffdxq", cwd=tree)
-  git("submodule", "sync", "-q", cwd=tree)
-  run([*GIT, "submodule", "update", "--progress", "--init", "--force", "--depth=1"], "downloading submodules", progress, tree)
+  if not all((tree / UPDATED / name).exists() for name in ("os.json", "build.sh")):
+    raise ValueError(f"{branch} is too old to install")
+  run([str(tree / UPDATED / "build.sh"), "submodules", str(CACHE)], "downloading submodules", progress)
 
 
 def build_info(tree: Path) -> dict:
@@ -466,7 +465,7 @@ def label(system: Path, info: dict) -> None:
   """The last step. An image doesn't know what branch it's for: staging and release can be the same one."""
   (CACHE / "slot").mkdir(exist_ok=True)
   script = 'set -e; mount -o "noatime,loop,offset=$2" "$0" "$1"; cat > "$1/build.json"; umount "$1"'
-  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(system), str(CACHE / "slot"), str(openpilot_offset(system))],
+  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(system), str(CACHE / "slot"), str(app_offset(system))],
                  input=json.dumps(info, indent=2) + "\n", encoding="utf8", check=True)
 
 
@@ -583,7 +582,7 @@ def get_images(manifest: dict) -> list[Image]:
       if f.seek(0, os.SEEK_END) < offset + p["size"]:
         raise ValueError("this doesn't fit in the slot")
     # what we're running can have openpilot at another offset
-    images.append(Image(p["url"], p["size"], p["sha256"], p.get("delta"), target, offset, source, (openpilot_offset(source) or 0) if offset else 0))
+    images.append(Image(p["url"], p["size"], p["sha256"], p.get("delta"), target, offset, source, (app_offset(source) or 0) if offset else 0))
   return images
 
 
@@ -595,9 +594,7 @@ def install(target: Target, progress: Progress, latest: tuple[dict, dict | None]
     installed_from, manifest = latest or target.latest()
     if manifest is None:
       tree = tree or checkout(**installed_from, progress=progress)
-      manifest = read_json(tree / UPDATED / "os.json")
-      if manifest is None or not (tree / UPDATED / "build.sh").exists():
-        raise ValueError(f"{target} is too old to install")
+      manifest = json.loads((tree / UPDATED / "os.json").read_text())
       info = build_info(tree)
     else:
       info = manifest["build"]
@@ -620,7 +617,7 @@ def install(target: Target, progress: Progress, latest: tuple[dict, dict | None]
     return info
 
 
-def finish(tree: Path, progress: Progress) -> bool:
+def finish(tree: Path, progress: Progress, waited: bool = False) -> bool:
   """
   For when launch_openpilot.sh finds that openpilot isn't ready to run. Returns whether that needs a reboot.
    - /data/openpilot gets built in place. If it's for another AGNOS, that gets installed first, with a copy of this in it
@@ -628,26 +625,27 @@ def finish(tree: Path, progress: Progress) -> bool:
   """
   if tree == CHECKOUT and not (tree / UPDATED / "build.sh").exists():
     raise ValueError(f"what's in {tree} is too old for this AGNOS")
-  if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
-    run([str(tree / UPDATED / "build.sh")], "building", progress)
-    return False
-  install(Target.of(build_info(tree)), progress, tree=tree if tree == CHECKOUT else None)
-  return True
+  try:
+    if tree == CHECKOUT:  # it can be a plain git clone
+      for part in ("submodules", "files"):
+        run(["env", f"BIG_MODEL={int(needs_big_model())}", str(tree / UPDATED / "build.sh"), part], "downloading", progress)
+    if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
+      run([str(tree / UPDATED / "build.sh")], "building", progress)
+      return False
+    install(Target.of(build_info(tree)), progress, tree=tree if tree == CHECKOUT else None)
+    return True
+  except ConnectionError:
+    if waited:
+      raise
+  progress("waiting for internet", 0, 0)  # it can take a bit after booting
+  for _ in range(60):
+    if online():
+      break
+    time.sleep(1)
+  return finish(tree, progress, waited=True)
 
 
 # *** /data/openpilot ***
-
-def start_checkout(progress: Progress) -> None:
-  """For working on what's installed."""
-  if CHECKOUT.exists():
-    raise RuntimeError(f"{CHECKOUT} already exists")
-  info = read_json(Path(BASEDIR) / "build.json")["openpilot"]
-  with locked():
-    tree = checkout(info["git_origin"], info["git_branch"], info["git_commit"], progress, needs_big_model())
-    unstage()  # it's for the AGNOS we're on
-    tree.rename(CHECKOUT)
-  run([str(CHECKOUT / UPDATED / "build.sh")], "building", progress)
-
 
 def leave_checkout() -> None:
   """What's in the slot starts after this. Nobody's work gets deleted."""
@@ -664,7 +662,7 @@ def factory_reset() -> None:
     os.sync()
   for slot in "ab":
     system = partition("system", slot)
-    if (offset := openpilot_offset(system)) is not None:
+    if (offset := app_offset(system)) is not None:
       with open(system, "r+b") as f:
         f.seek(offset)
         f.write(bytes(READ))  # it doesn't mount without this. the rest makes the next install a small download
@@ -801,7 +799,7 @@ def main() -> None:
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  parser.add_argument("cmd", choices=["install", "checkout", "leave"])
+  parser.add_argument("cmd", choices=["install"])
   parser.add_argument("branch", nargs="?", default=DEFAULT_BRANCH)
 
   def show(step: str, done: int, total: int) -> None:
@@ -809,17 +807,10 @@ if __name__ == "__main__":
 
   signal.signal(signal.SIGINT, signal.SIG_DFL)
   args = parser.parse_args()
-  if args.cmd == "checkout":
-    start_checkout(show)
-    print(f"\r\033[K{CHECKOUT} is ready to work in, and updates are paused. openpilot runs from there after a restart: op restart")
-  elif args.cmd == "leave":
-    leave_checkout()
-    print("what's installed runs after a restart: op restart")
-  else:
-    target = Target.parse(args.branch)
-    new = install(target, show)
-    from openpilot.common.params import Params
-    Params().put("UpdaterTargetBranch", str(target), block=True)  # or the updater goes back to the one in the settings
-    print(f"\r\033[K{new['openpilot']['version']} ({new['channel']}) is ready, reboot to start it")
-    if CHECKOUT.exists():
-      print(f"{CHECKOUT} still runs instead of it, until you do: op setup undo")
+  target = Target.parse(args.branch)
+  new = install(target, show)
+  from openpilot.common.params import Params
+  Params().put("UpdaterTargetBranch", str(target), block=True)  # or the updater goes back to the one in the settings
+  print(f"\r\033[K{new['openpilot']['version']} ({new['channel']}) is ready, reboot to start it")
+  if CHECKOUT.exists():
+    print(f"{CHECKOUT} still runs instead of it, until you do: op setup undo")

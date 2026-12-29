@@ -31,7 +31,7 @@ Test on both comma 3X and comma four.
   - [ ] build the installers with `scons --installers` on a device, and put them on installer.comma.ai if they changed
   - [ ] flash with `flash.comma.ai` (`qdl.js`) and `ultimate_provisioning`
   - [ ] drive on fresh install
-  - [ ] install a source branch from a fork, `op setup dev`, `op setup undo`
+  - [ ] install a source branch from a fork, `git clone` to `/data/openpilot`, `op setup undo`
   - [ ] uninstall / factory reset -> Wi-Fi in setup -> reinstall
 - [ ] UI
   - [ ] update states, text, release notes, onboarding, and Target Branch / alpha toggles hidden

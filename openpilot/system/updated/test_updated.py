@@ -44,6 +44,7 @@ esac
 BUILD = """#!/bin/sh
 set -e
 [ "$1" != can_build ] || exec grep -q for-this-agnos "$(dirname "$0")/os.json"
+[ "$1" != submodules ] && [ "$1" != files ] || exit 0
 [ "$1" = slot ] || exec touch "$(dirname "$0")/../../../.git/built_here"
 offset=$(dumpe2fs -h "$2" 2>/dev/null | awk '/^Block count:/ {n=$3} /^Block size:/ {printf "%d", n*$3}')
 mkfs.ext4 -qF -b4096 -E "nodiscard,offset=$offset" "$2" 5000
@@ -209,7 +210,7 @@ class TestUpdated(unittest.TestCase):
   def read(self, slot: str, name: str) -> bytes:
     system = str(partition("system", slot))
     if name.startswith("openpilot/"):
-      system += f"?offset={updated.openpilot_offset(partition('system', slot))}"
+      system += f"?offset={updated.app_offset(partition('system', slot))}"
     return subprocess.check_output(["debugfs", "-R", f"cat {name.removeprefix('openpilot/')}", system], stderr=subprocess.DEVNULL)
 
   def assert_untouched(self) -> None:
@@ -491,7 +492,7 @@ class TestUpdated(unittest.TestCase):
       Store.sent = 0
       install(release, lambda *_: None)
       self.assert_installed(slot, release)
-      self.assertEqual(updated.openpilot_offset(partition("system", slot)), size)
+      self.assertEqual(updated.app_offset(partition("system", slot)), size)
       agnos = manifest["partitions"][1]["url"].rsplit("/")[-1].replace(".img", ".delta")
       self.assertLess(Store.sent, (self.tmp / "store" / agnos).stat().st_size + MB)  # openpilot moved, but it's not downloaded again
       self.assertEqual(self.read(slot, "openpilot/model"), model)
@@ -639,14 +640,9 @@ class TestUpdated(unittest.TestCase):
     params = Params()
     params.put("UpdaterTargetBranch", str(master), block=True)
 
-    # it's a normal checkout, and nothing's waiting to replace the slot under it
-    updated.start_checkout(lambda *_: None)
     tree = updated.CHECKOUT
-    self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
+    git("clone", "-q", "--branch", "master", master.url, str(tree))
     self.assertEqual(Target.of(updated.build_info(tree)), master)
-    self.assertIsNone(staged())
-    with self.assertRaisesRegex(RuntimeError, "already exists"):
-      updated.start_checkout(lambda *_: None)
 
     # updates are paused, and the UI has what's running
     self.push_source("y")
@@ -665,6 +661,14 @@ class TestUpdated(unittest.TestCase):
     self.assertFalse(updated.finish(tree, lambda *_: None))
     self.assertTrue((tree / ".git/built_here").exists())
     self.assertIsNone(staged())
+
+    # Wi-Fi isn't there right after booting
+    steps: list[str] = []
+    with mock.patch.object(updated, "run", side_effect=[ConnectionError(), None, None, None]):
+      self.assertFalse(updated.finish(tree, lambda step, *_: steps.append(step)))
+    self.assertEqual(steps, ["waiting for internet"])
+    with mock.patch.object(updated, "run", side_effect=ConnectionError), self.assertRaises(ConnectionError):
+      updated.finish(tree, lambda *_: None)
 
     # for another one, the other slot gets that AGNOS with a copy of it
     os_json.write_text(manifest)
