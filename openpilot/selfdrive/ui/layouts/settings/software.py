@@ -159,18 +159,10 @@ class SoftwareLayout(Widget):
       self._install_btn.set_visible(False)
 
   def _on_download_update(self):
-    # Check if we should start checking or start downloading
     self._download_btn.action_item.set_enabled(False)
-    if self._download_btn.action_item.text == tr("CHECK"):
-      # Start checking for updates
-      self._waiting_for_updater = True
-      self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
-    else:
-      # Start downloading
-      self._waiting_for_updater = True
-      self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGHUP -f ^openpilot.system.updated.updated", shell=True)
+    self._waiting_for_updater = True
+    self._waiting_start_ts = time.monotonic()
+    subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
 
   def _on_uninstall(self):
     def handle_uninstall_confirmation(result: DialogResult):
@@ -206,10 +198,7 @@ class SoftwareLayout(Widget):
     def select(branch: str):
       ui_state.params.put("UpdaterTargetBranch", branch, block=True)
       self._branch_btn.action_item.set_value(branch)
-      self._download_btn.action_item.set_enabled(False)
-      self._waiting_for_updater = True
-      self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
+      self._on_download_update()
 
     def handle_typed(result: DialogResult):
       text = self._keyboard.text.strip()

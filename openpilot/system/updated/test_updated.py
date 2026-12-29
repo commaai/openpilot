@@ -652,7 +652,7 @@ class TestUpdated(unittest.TestCase):
     self.push_source("y")
     with mock.patch.object(updated, "BASEDIR", str(tree)):
       daemon = Updater()
-    daemon.update(updated.FETCH)
+    daemon.update(asked=True)
     daemon.write_params()
     self.assertFalse(params.get_bool("UpdaterFetchAvailable") or params.get_bool("UpdateAvailable"))
     self.assertEqual(params.get("UpdaterCurrentDescription").split(" / ")[:2], ["2.0", "master"])
@@ -678,8 +678,8 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual([p.read_text() for p in self.tmp.glob("openpilot-*/code")], ["changed"])
     (slot / "build.json").write_bytes(self.read("a", "openpilot/build.json"))
     daemon = Updater()
-    daemon.update(updated.CHECK)
-    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+    daemon.update()
+    self.assertIsNotNone(staged())
 
   def test_endpoints(self):
     """There's always somewhere to get updates from."""
@@ -728,18 +728,13 @@ class TestUpdated(unittest.TestCase):
     params.put("UpdaterTargetBranch", str(release), block=True)
     daemon = Updater()
 
-    def update(fetch: bool = False, check: bool = False) -> str:
+    def update(asked: bool = False) -> str:
       states = []
       put = daemon.put
       with mock.patch.object(daemon, "put", side_effect=lambda **kw: (states.append(kw.get("UpdaterState")), put(**kw))):
-        daemon.update(updated.FETCH if fetch else updated.CHECK if check else None)
+        daemon.update(asked)
       daemon.write_params()
       return " ".join({s.split()[0].strip(".") for s in states if s})
-
-    # only checks if that's what was asked
-    self.assertEqual(update(check=True), "checking")
-    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
-    self.assertFalse(params.get_bool("UpdateAvailable"))
 
     # installs it, once
     self.assertTrue("downloading" in update())
@@ -771,7 +766,7 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual(update(), "checking")
     self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
     self.assertFalse(params.get_bool("UpdateAvailable"))
-    self.assertTrue("copying" in update(fetch=True))
+    self.assertTrue("copying" in update(asked=True))
     self.assertTrue(params.get_bool("UpdateAvailable"))
 
     # doesn't use a metered connection that much, unless they ask for it
@@ -779,14 +774,14 @@ class TestUpdated(unittest.TestCase):
     params.put("UpdaterTargetBranch", str(master), block=True)
     self.assertEqual(update(), "checking")
     self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
-    self.assertTrue("building" in update(fetch=True))
+    self.assertTrue("building" in update(asked=True))
     self.assertTrue(params.get_bool("UpdateAvailable"))
 
     # plugging in a chestnut is an update too, once
     with mock.patch("openpilot.common.hardware.usb.get_usb_state", return_value=[{"vendorId": 0xADD1, "productId": 1}]):
-      self.assertTrue("building" in update(fetch=True))
-      self.assertEqual(update(fetch=True), "checking")
-    self.assertEqual(update(fetch=True), "checking")  # unplugging it isn't
+      self.assertTrue("building" in update(asked=True))
+      self.assertEqual(update(asked=True), "checking")
+    self.assertEqual(update(asked=True), "checking")  # unplugging it isn't
 
     # they left /data/openpilot, but this still runs from there until the restart
     with mock.patch.object(updated, "BASEDIR", str(updated.CHECKOUT)):

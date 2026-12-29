@@ -680,7 +680,7 @@ HOURS_MAX, ROUTES_MAX = 27, 84
 HOURS_PROMPT, ROUTES_PROMPT = 23, 80
 METERED_INTERVAL = datetime.timedelta(days=3)
 
-FETCH, CHECK = signal.SIGHUP, signal.SIGUSR1  # the UI sends these
+UPDATE_NOW = signal.SIGUSR1  # the UI sends this
 
 
 class Updater:
@@ -712,8 +712,8 @@ class Updater:
     if not self.params.get("UpdaterTargetBranch"):
       self.put(UpdaterTargetBranch=str(Target.of(staged() or self.current)))
 
-  def update(self, requested: int | None = None) -> None:
-    """One check for an update. Installs it if there is one, except if the UI only asked for a check."""
+  def update(self, asked: bool = False) -> None:
+    """Installs an update if there is one. Some only get installed if someone asked for it."""
     if CHECKOUT.exists() or Path(BASEDIR) == CHECKOUT:  # paused, also after leaving it until the restart
       self.put(UpdaterFetchAvailable=False)
       return
@@ -730,7 +730,7 @@ class Updater:
     wait_for_wifi = self.params.get_bool("NetworkMetered") and last is not None and self.now() - last < METERED_INTERVAL
     tried = read_json(CACHE / "staged.json")  # we're not running this, so if it's from another boot it didn't work
     didnt_work = tried is not None and tried["build"]["installed_from"] == installed_from
-    if available and (requested == FETCH or not (requested == CHECK or wait_for_wifi or didnt_work)):
+    if available and (asked or not (wait_for_wifi or didnt_work)):
       self.put(UpdateAvailable=False)  # this replaces what's ready
       install(target, self.progress, latest)
       self.put(UpdaterFetchAvailable=False, UpdaterLastFetchTime=self.now())
@@ -772,13 +772,13 @@ class Updater:
 
     minutes = 1  # let the device settle, and get the time
     while True:
-      requested = info.si_signo if (info := signal.sigtimedwait((FETCH, CHECK), minutes * 60)) is not None else None
+      asked = signal.sigtimedwait((UPDATE_NOW,), minutes * 60) is not None
       if not system_time_valid():
         continue
       error, minutes = None, 90
       try:
         try:
-          self.update(requested)
+          self.update(asked)
         finally:
           self.write_params()
         self.failed_count = 0
@@ -793,7 +793,7 @@ class Updater:
 
 
 def main() -> None:
-  signal.pthread_sigmask(signal.SIG_BLOCK, (FETCH, CHECK))  # they wait until we ask for them
+  signal.pthread_sigmask(signal.SIG_BLOCK, (UPDATE_NOW,))  # it waits until we ask for it
   updater = Updater()
   if not updater.params.get_bool("DisableUpdates"):
     updater.run()

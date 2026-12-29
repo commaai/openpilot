@@ -53,10 +53,6 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
 
 
 class CheckUpdateButton(BigButton):
-  UPDATER_PROC = "^openpilot.system.updated.updated"  # and not updated.py install
-  CHECK_FOR_UPDATE = "SIGUSR1"
-  DOWNLOAD_UPDATE = "SIGHUP"
-
   def __init__(self):
     self._txt_update_icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 75)
     self._txt_up_to_date_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
@@ -81,12 +77,9 @@ class CheckUpdateButton(BigButton):
       gui_app.push_widget(dlg)
       return
 
-    self._signal_updater(self.DOWNLOAD_UPDATE if self.get_value() == "download update" else self.CHECK_FOR_UPDATE)
+    self.update_now()
 
-  def check_for_update(self):
-    self._signal_updater(self.CHECK_FOR_UPDATE)
-
-  def _signal_updater(self, sig: str):
+  def update_now(self):
     self.set_enabled(False)
     self._state = UpdaterState.WAITING_FOR_UPDATER
     self._hide_value_t = None
@@ -94,7 +87,7 @@ class CheckUpdateButton(BigButton):
     self.set_icon(self._txt_update_icon)
 
     def run():
-      subprocess.run(f"pkill -{sig} -f {self.UPDATER_PROC}", shell=True)
+      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)  # and not updated.py install
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -233,7 +226,7 @@ class BranchSelectPage(NavScroller):
 class TargetBranchButton(BigButton):
   def __init__(self, check_update_btn: CheckUpdateButton):
     super().__init__("target branch", ui_state.params.get("UpdaterTargetBranch") or "",
-                     description="Select the software branch to download on the next update check.")
+                     description="Select the software branch to download.")
     self._check_update_btn = check_update_btn
     self.set_click_callback(self._on_click)
     is_tested = ui_state.params.get_bool("IsTestedBranch")
@@ -253,7 +246,7 @@ class TargetBranchButton(BigButton):
   def _on_select(self, branch: str):
     ui_state.params.put("UpdaterTargetBranch", branch, block=True)
     self.set_value(branch)
-    self._check_update_btn.check_for_update()
+    self._check_update_btn.update_now()
 
 
 class SoftwareLayoutMici(NavScroller):
