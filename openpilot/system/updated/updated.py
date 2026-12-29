@@ -228,7 +228,7 @@ class Installer:
   def _is_right(self, p: Partition, report: Callable[[int, int], None]) -> bool:
     with open(p.target, "rb") as f:
       os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
-      os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads the next part while this one is hashed. storage falls asleep in between otherwise
+      os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads ahead. storage falls asleep while we hash otherwise
       f.seek(p.offset)
       h, done = hashlib.sha256(), 0
       while data := f.read(min(EXTENT, p.size - done)):
@@ -362,7 +362,7 @@ class Delta:
     def hash_extents(path: Path, offset: int, extents: list[int], f: Callable[[bytes], Any], step: int) -> dict[int, Any]:
       with open(path, "rb") as file:
         os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # what's really there, and not what's still in memory
-        os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads the next part while this one is hashed. storage falls asleep in between otherwise
+        os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)  # reads ahead. storage falls asleep while we hash otherwise
         size = min(image.size, file.seek(0, os.SEEK_END) - offset)
         extents = [i for i in extents if i * EXTENT < size]
         out = {}
