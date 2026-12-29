@@ -124,7 +124,7 @@ class TestUpdated(unittest.TestCase):
     (self.tmp / "slots/active").write_text("a")
     for slot in "ab":
       for name, size in (("boot", 2 * MB), ("system", SLOT_SIZE)):
-        with open(partition(name, slot), "wb") as f:
+        with open(self.tmp / f"slots/{name}_{slot}", "wb") as f:
           f.truncate(size)
 
     self.files = {"agnos": os.urandom(8 * MB), "openpilot/model": os.urandom(4 * MB), "openpilot/code": os.urandom(10000)}
@@ -241,11 +241,18 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual(Store.sent, sizes["downloading"])
     self.reboot()
 
-    # and the kernel can change
+    # and the kernel can change. so can anything else that's in both slots
     self.kernel = os.urandom(MB)
-    release, _ = self.push_release(second)
-    install(release, progress)
+    for slot in "ab":
+      (self.tmp / f"slots/modem_{slot}").write_bytes(bytes(2 * MB))
+    modem = self.tmp / "modem.img"
+    modem.write_bytes(os.urandom(MB))
+    _, manifest = self.push_release(second)
+    manifest["partitions"] += publish(self.tmp / "store", self.url, {}, {"modem": modem}, [], level=1)["partitions"]
+    install(self.release(manifest), progress)
     self.assert_installed("b", release)
+    self.assertEqual(partition("modem", "b").read_bytes()[:MB], modem.read_bytes())
+    self.assertEqual(partition("modem", "a").read_bytes(), bytes(2 * MB))
     self.reboot()
 
     # someone's branch, twice since the second one is from the cache
@@ -434,8 +441,10 @@ class TestUpdated(unittest.TestCase):
     # these don't get to the point of touching what's staged
     self.files["agnos"] = os.urandom(8 * MB)
     release, manifest = self.push_release()
+    (self.tmp / "slots/userdata").touch()  # exists, but not in both slots
     for message, change in (("newer updater", {"format": 2}),
                             ("can't be updated", {"partitions": [manifest["partitions"][0] | {"name": "userdata"}]}),
+                            ("can't be updated", {"partitions": [manifest["partitions"][0] | {"name": "../slots/boot"}]}),
                             ("doesn't fit", {"partitions": [manifest["partitions"][1] | {"name": "boot"}]})):
       assert_fails(message, self.release(manifest | change))
     release = self.release(manifest)

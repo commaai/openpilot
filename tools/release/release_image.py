@@ -6,7 +6,7 @@ the same one that os.json has.
   # build it, the same way a device does when it installs a source branch
   release_image.py build app.img https://github.com/commaai/openpilot.git zerotentwo
 
-  # add it to the store. only the blocks that aren't in the parents are new
+  # add it to the store. for AGNOS, that's every image in the folder. only the blocks that aren't in the parents are new
   release_image.py publish app.img OUT --url https://... --parent old_manifest.json
 
 OUT/store has the files to upload: the whole image, and what's needed for deltas. And OUT/manifest.json is what devices look for.
@@ -24,7 +24,7 @@ from pathlib import Path
 import zstandard
 
 from openpilot.system.updated import updated
-from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Delta, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
+from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, ZERO_BLOCK, Delta, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
 
 APP_SIZE = 4 * 1024**3  # while building, there's no free space in the release
 FRAME = 64  # blocks
@@ -140,7 +140,7 @@ if __name__ == "__main__":
       if openpilot_offset(args.image) != args.image.stat().st_size:
         raise ValueError("the filesystem isn't as large as the image, and its size says where openpilot starts")
       agnos, info = None, {"agnos": args.agnos}
-      images = {name: path for name in PARTITIONS if (path := args.image.with_name(f"{name}.img")).exists()} | {"system": args.image}
+      images = {path.stem: path for path in sorted(args.image.parent.glob("*.img"))}
     else:
       agnos = json.loads(args.image.with_suffix(".json").read_text())
       info, images = agnos["build"], {"app": args.image}

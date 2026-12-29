@@ -67,7 +67,6 @@ ENDPOINTS: tuple[str, ...] = (
 API_GONE = 7 * 24 * 3600  # seconds without it. it can have another version than the others, so an outage shouldn't switch to them
 
 SLOTS = Path("/dev/disk/by-partlabel")
-PARTITIONS = ("xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system")
 ABCTL = "abctl"
 
 CACHE = Path("/data/updater")
@@ -96,7 +95,8 @@ def other_slot() -> str:
 
 
 def partition(name: str, slot: str) -> Path:
-  if name not in PARTITIONS:
+  # anything that has a copy in both slots. an update can need more of them than this version knows about
+  if not re.fullmatch(r"\w+", name) or not all((SLOTS / f"{name}_{s}").exists() for s in "ab"):
     raise ValueError(f"{name} can't be updated")
   return SLOTS / f"{name}_{slot}"
 
@@ -144,7 +144,7 @@ def read_json(path: Path) -> Any:
 #
 #   {"format": 1, "build": {...}, "partitions": [{"name", "url", "size", "sha256"}, ...]}
 #
-# The url has the image, exactly as it gets written to the partition with that name. "partition" and "offset" are for
+# The url has the image, exactly as it gets written to the partition with that name, in the other slot. "partition" and "offset" are for
 # when it goes somewhere else, like openpilot. Everything else is optional, and "delta" is only there to download less.
 # If there's none, or it's another format, or it doesn't work, the whole image is downloaded instead.
 
