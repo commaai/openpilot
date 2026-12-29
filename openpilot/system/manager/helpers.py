@@ -7,7 +7,6 @@ import shutil
 import signal
 import subprocess
 import tempfile
-import threading
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
@@ -51,11 +50,6 @@ def save_bootlog():
   params_dir = os.path.join(tmp, params_dirname)
   shutil.copytree(Params().get_param_path(), params_dir, dirs_exist_ok=True)
 
-  def fn(tmpdir):
-    env = os.environ.copy()
-    env['PARAMS_COPY_PATH'] = tmpdir
-    subprocess.call("./bootlog", cwd=os.path.join(BASEDIR, "openpilot/system/loggerd"), env=env)
-    shutil.rmtree(tmpdir)
-  t = threading.Thread(target=fn, args=(tmp, ))
-  t.daemon = True
-  t.start()
+  # this keeps running in the background. a thread waiting for it would still be there when manager forks its processes
+  subprocess.run('(./bootlog; rm -rf "$PARAMS_COPY_PATH") &', shell=True, check=True,
+                 cwd=os.path.join(BASEDIR, "openpilot/system/loggerd"), env={**os.environ, "PARAMS_COPY_PATH": tmp})
