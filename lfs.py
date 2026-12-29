@@ -228,6 +228,8 @@ def download_one(oid, size):
       download_http(oid, size, tmp)
       if tmp.stat().st_size != size or hash_file(tmp) != oid:
         raise RuntimeError(f"sha256 mismatch for {oid}")
+      with tmp.open("rb") as stream:
+        os.fsync(stream.fileno())  # valid() only looks at the size, and that can be right without the data after losing power
       os.replace(tmp, dst)
       return dst
 

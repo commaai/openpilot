@@ -3,6 +3,7 @@
 Follows a device through its updates. The partitions, git remotes, downloads and mounts are all real.
 What's not is the bootloader, and that the source branches here don't take long to build.
 """
+import contextlib
 import http.server
 import json
 import os
@@ -61,6 +62,8 @@ class Store(http.server.SimpleHTTPRequestHandler):
   sent_raw = 0
   ranges = True
   drop_every = 0
+  drop_after = 0  # bytes
+  redirect = False
   corrupt = ""
   requests = 0
 
@@ -72,6 +75,10 @@ class Store(http.server.SimpleHTTPRequestHandler):
 
   def get(self):
     Store.requests += 1
+    if Store.redirect and "?" not in self.path:
+      self.send_response(302)
+      self.send_header("Location", f"{self.path}?here")
+      return self.end_headers()
     path = Path(self.translate_path(self.path))
     if not path.is_file():
       return self.send_error(404)
@@ -85,6 +92,7 @@ class Store(http.server.SimpleHTTPRequestHandler):
     self.end_headers()
     if Store.drop_every and Store.requests % Store.drop_every == 0:
       data = data[:len(data) // 2]
+    data = data[:Store.drop_after or len(data)]
     self.wfile.write(data)
     Store.sent += len(data) if "packs" in self.path else 0
     Store.sent_raw += len(data) if "raw" in self.path else 0
@@ -98,14 +106,14 @@ class TestUpdated(unittest.TestCase):
     for d in ("cache", "slots", "store", "remote"):
       (self.tmp / d).mkdir()
     for name, value in {"CACHE": self.tmp / "cache", "SLOTS": self.tmp / "slots", "ABCTL": str(self.tmp / "slots/abctl"), "LOCK": str(self.tmp / "lock"),
-                        "CHECKOUT": self.tmp / "openpilot",
+                        "CHECKOUT": self.tmp / "openpilot", "BOOT_ID": self.tmp / "slots/boot_id",
                         "get_device_type": lambda: "mici"}.items():
       self.enterContext(mock.patch.object(updated, name, value))
     self.enterContext(mock.patch("time.sleep"))
     self.enterContext(OpenpilotPrefix())
 
-    Store.sent = Store.sent_raw = Store.requests = Store.drop_every = 0
-    Store.corrupt, Store.ranges = "", True
+    Store.sent = Store.sent_raw = Store.requests = Store.drop_every = Store.drop_after = 0
+    Store.corrupt, Store.ranges, Store.redirect = "", True, False
     def serve(server: http.server.ThreadingHTTPServer) -> str:
       threading.Thread(target=server.serve_forever, daemon=True).start()
       self.addCleanup(server.server_close)
@@ -122,6 +130,7 @@ class TestUpdated(unittest.TestCase):
     (self.tmp / "slots/abctl").chmod(0o755)
     (self.tmp / "slots/booted").write_text("a")
     (self.tmp / "slots/active").write_text("a")
+    (self.tmp / "slots/boot_id").write_text("0")
     for slot in "ab":
       for name, size in (("boot", 2 * MB), ("system", SLOT_SIZE)):
         with open(self.tmp / f"slots/{name}_{slot}", "wb") as f:
@@ -190,6 +199,7 @@ class TestUpdated(unittest.TestCase):
 
   def reboot(self) -> str:
     shutil.copy(self.tmp / "slots/active", self.tmp / "slots/booted")
+    updated.BOOT_ID.write_text(updated.BOOT_ID.read_text() + "0")
     return updated.current_slot()
 
   def read(self, slot: str, name: str) -> bytes:
@@ -303,13 +313,19 @@ class TestUpdated(unittest.TestCase):
       self.assert_installed("b", target)
       self.assertLess(Store.sent, 5 * MB)
 
+    # git can leave anything in the cache
+    for name in ("index", "index.lock", "HEAD"):
+      (self.tmp / "cache/source/.git" / name).write_bytes(b"")
+      install(target, lambda *_: None)
+      self.assert_installed("b", target)
+
   def test_raw(self):
     """Deltas are optional. This is all an old version needs to be able to do."""
     release, manifest = self.push_release()
     size = sum(p["size"] for p in manifest["partitions"])
     self.assertEqual({k for p in manifest["partitions"] for k in p}, {"name", "partition", "offset", "url", "size", "sha256", "delta"})
 
-    def with_delta(delta: dict) -> dict:
+    def with_delta(delta: dict | None) -> dict:
       return manifest | {"partitions": [p | {"delta": delta} for p in manifest["partitions"]]}
 
     def clean() -> None:
@@ -319,6 +335,7 @@ class TestUpdated(unittest.TestCase):
 
     no_delta = manifest | {"partitions": [{k: v for k, v in p.items() if k != "delta"} for p in manifest["partitions"]]}
     for name, m, corrupt in (("none", no_delta, ""), ("newer", with_delta({"format": 2}), ""), ("missing", with_delta({"format": 1}), ""),
+                             ("strange", with_delta(None), ""),
                              ("wrong image", with_delta(manifest["partitions"][0]["delta"]), ""), ("bad list", manifest, "images"),
                              ("bad blocks", manifest, "packs")):
       with self.subTest(name):
@@ -338,6 +355,11 @@ class TestUpdated(unittest.TestCase):
     install(release, lambda *_: None)
     self.assert_installed("b", release)
     self.assertLessEqual(Store.sent_raw, APP_SIZE)  # we wrote build.json in that
+    release = self.release(manifest)
+    with mock.patch.object(updated, "Image", wraps=updated.Image) as image:
+      install(release, lambda *_: None)
+    self.assertEqual(image.call_count, 1)  # and AGNOS didn't need its list of blocks for that
+    release = self.release(no_delta)
 
     # the connection drops all the time, and the server might only be able to start over
     clean()
@@ -371,6 +393,57 @@ class TestUpdated(unittest.TestCase):
     new_installer(lambda *_: None).install()
     self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
     self.assertEqual(Store.sent_raw, 8 * MB)
+
+  def test_network(self):
+    release, manifest = self.push_release()
+    no_delta = manifest | {"partitions": [p | {"delta": {}} for p in manifest["partitions"]]}
+    size = sum(p["size"] for p in manifest["partitions"])
+    sizes: dict[str, int] = {}
+
+    def setup(m: dict = manifest, **options: bool | int | str) -> None:
+      for name in ("boot", "system"):
+        partition(name, "b").write_bytes(bytes(partition(name, "b").stat().st_size))
+      for k, v in ({"sent": 0, "sent_raw": 0, "requests": 0, "corrupt": "", "ranges": True, "redirect": False, "drop_after": 0} | options).items():
+        setattr(Store, k, v)
+      self.release(m)
+
+    def check() -> None:
+      install(release, lambda step, done, total: sizes.update({step: total}))
+      self.assert_installed("b", release)
+
+    # every answer breaks, and nothing is downloaded twice. that includes the lists of blocks
+    setup(drop_after=20000)
+    check()
+    self.assertEqual((Store.sent, Store.sent_raw), (sizes["downloading"], 0))
+    setup(no_delta, drop_after=MB)
+    check()
+    self.assertEqual((Store.sent, Store.sent_raw), (0, size))
+
+    setup(redirect=True)
+    check()
+    self.assertEqual((Store.sent, Store.sent_raw), (sizes["downloading"], 0))
+
+    # without ranges, there's only the whole image. it gives up if that never gets further
+    setup(ranges=False)
+    check()
+    self.assertEqual(Store.sent_raw, size)
+    setup(no_delta, ranges=False, drop_after=100000)
+    with self.assertRaisesRegex(ConnectionError, "failed to download"):
+      check()
+    self.assertLess(Store.requests, 20)
+
+    # one bad delta doesn't matter to the others
+    boot = manifest["partitions"][0]
+    setup(corrupt=updated.Image((self.tmp / "store/images" / boot["delta"]["image"]).read_bytes()).frames[0][0])
+    check()
+    self.assertEqual(Store.sent_raw, boot["size"])
+
+    # it's not the network if it can't be written
+    setup(no_delta)
+    with mock.patch.object(updated.os, "pwrite", side_effect=OSError("disk is full")) as pwrite, self.assertRaisesRegex(OSError, "disk is full"):
+      check()
+    self.assertEqual(pwrite.call_count, 1)
+    self.assert_untouched()
 
   def test_layout(self):
     """Where openpilot is only depends on AGNOS, and can be different in every slot."""
@@ -609,6 +682,17 @@ class TestUpdated(unittest.TestCase):
     self.assertTrue("downloading" in update())
     self.assertEqual(self.read("a", "openpilot/code"), old_code)
 
+    # the bootloader went back, so it doesn't work. it's only installed again if they ask for it. some of what the UI shows can be missing
+    self.release(old | {"build": {"openpilot": {"git_commit": "1" * 40}}})
+    update()
+    (self.tmp / "slots/active").write_text("b")
+    self.reboot()
+    self.assertEqual(update(), "checking")
+    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+    self.assertFalse(params.get_bool("UpdateAvailable"))
+    self.assertTrue("copying" in update(fetch=True))
+    self.assertTrue(params.get_bool("UpdateAvailable"))
+
     # doesn't use a metered connection that much, unless they ask for it
     params.put_bool("NetworkMetered", True, block=True)
     params.put("UpdaterTargetBranch", str(master), block=True)
@@ -617,17 +701,44 @@ class TestUpdated(unittest.TestCase):
     self.assertTrue("building" in update(fetch=True))
     self.assertTrue(params.get_bool("UpdateAvailable"))
 
+    # plugging in a chestnut is an update too, once
+    with mock.patch("openpilot.common.hardware.usb.get_usb_state", return_value=[{"vendorId": 0xADD1, "productId": 1}]):
+      self.assertTrue("building" in update(fetch=True))
+      self.assertEqual(update(fetch=True), "checking")
+
     # and they can change their mind
     params.put("UpdaterTargetBranch", str(release), block=True)
     self.assertEqual(update(), "checking")
     self.assertFalse(params.get_bool("UpdateAvailable"))
     self.assertEqual(self.reboot(), "b")
 
+  def test_waiting(self):
+    params, daemon = Params(), Updater()
+    params.put("UpdaterTargetBranch", "nightly", block=True)
+    def run(*results) -> list[tuple]:
+      """What the UI sent and what happened then, or None if the clock is wrong. Returns how many minutes it waits before each."""
+      waits, steps = [], iter(results)
+      now: list = []
+      def wait(_, seconds):
+        waits.append(seconds // 60)
+        now[:] = [next(steps)]
+      def update(*_):
+        if now[0]:
+          raise now[0]
+      with mock.patch("signal.sigtimedwait", wait), mock.patch("signal.pthread_sigmask"), mock.patch.object(daemon, "update", update), \
+           mock.patch("openpilot.common.time_helpers.system_time_valid", lambda: now[0] is not None), contextlib.suppress(StopIteration):
+        daemon.run()
+      return waits
+    self.assertEqual(run(None, None, False, False), [1, 1, 1, 90, 90])
+    self.assertEqual(run(*[ConnectionError()] * 6, RuntimeError(), False), [1, 5, 5, 5, 5, 5, 5, 10, 90])
+    self.assertEqual(run(*[RuntimeError()] * 6, False), [1, 5, 10, 20, 40, 80, 90, 90])
+
   def test_alerts(self):
     params, daemon = Params(), Updater()
     for failed, hours, routes, error, alert in [(0, 0, 0, None, None), (1, 24, 81, ConnectionError(), "ConnectivityNeededPrompt"),
                                                 (1, 24, 5, ConnectionError(), None), (20, 28, 85, ConnectionError(), "ConnectivityNeeded"),
-                                                (20, 28, 85, ValueError(), "UpdateFailed"), (0, 28, 85, None, None)]:
+                                                (20, 28, 85, ValueError(), "UpdateFailed"), (1, 28, 85, ValueError(), None),
+                                                (0, 28, 85, None, None)]:
       with self.subTest(failed=failed, hours=hours, error=error):
         daemon.failed_count = failed
         params.put("UptimeOnroad", hours * 3600., block=True)
@@ -641,6 +752,8 @@ class TestUpdated(unittest.TestCase):
       ("nightly", COMMA, "nightly"),
       ("master", COMMA, "master"),
       ("commaai/master", COMMA, "master"),
+      ("commaai/feature/x", COMMA, "feature/x"),
+      ("commaai/v1.0", COMMA, "v1.0"),
       ("someone/nightly", "https://github.com/someone/openpilot.git", "nightly"),
       ("someone/feature/x", "https://github.com/someone/openpilot.git", "feature/x"),
       ("https://github.com/someone/repo/tree/feature/x", "https://github.com/someone/repo.git", "feature/x"),

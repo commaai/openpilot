@@ -602,16 +602,13 @@ dependencies = [
     { name = "comma-deps-acados" },
     { name = "comma-deps-fastcapnp" },
     { name = "comma-deps-ffmpeg" },
-    { name = "comma-deps-gcc-arm-none-eabi" },
     { name = "comma-deps-json11" },
     { name = "comma-deps-raylib" },
     { name = "comma-deps-zstd" },
-    { name = "cython" },
     { name = "inputs" },
     { name = "numpy" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "requests" },
-    { name = "scons" },
     { name = "setproctitle" },
     { name = "sounddevice" },
     { name = "tqdm" },
@@ -620,11 +617,16 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-submodules = [
+build = [
+    { name = "comma-deps-gcc-arm-none-eabi" },
+    { name = "cython" },
     { name = "msgq-ipc", extra = ["build"] },
+    { name = "rednose" },
+    { name = "scons" },
+]
+submodules = [
     { name = "opendbc" },
     { name = "pandacan" },
-    { name = "rednose" },
     { name = "teleoprtc" },
     { name = "tinygrad" },
     { name = "tinygrad", extra = ["mesa"], marker = "platform_machine == 'aarch64'" },
@@ -646,7 +648,7 @@ tools = [
 
 [package.dev-dependencies]
 standalone = [
-    { name = "openpilot", extra = ["submodules"] },
+    { name = "openpilot", extra = ["build", "submodules"] },
 ]
 
 [package.metadata]
@@ -656,7 +658,7 @@ requires-dist = [
     { name = "comma-deps-bootstrap-icons", marker = "extra == 'tools'" },
     { name = "comma-deps-fastcapnp" },
     { name = "comma-deps-ffmpeg" },
-    { name = "comma-deps-gcc-arm-none-eabi" },
+    { name = "comma-deps-gcc-arm-none-eabi", marker = "extra == 'build'" },
     { name = "comma-deps-imgui", marker = "extra == 'tools'" },
     { name = "comma-deps-json11" },
     { name = "comma-deps-libusb", marker = "extra == 'tools'" },
@@ -664,19 +666,19 @@ requires-dist = [
     { name = "comma-deps-raylib" },
     { name = "comma-deps-zstd" },
     { name = "coverage", marker = "extra == 'testing'" },
-    { name = "cython" },
+    { name = "cython", marker = "extra == 'build'" },
     { name = "hf-xet", marker = "extra == 'tools'", specifier = "==1.7.0" },
     { name = "inputs" },
     { name = "matplotlib", marker = "extra == 'tools'" },
-    { name = "msgq-ipc", extras = ["build"], marker = "extra == 'submodules'", virtual = "msgq_repo" },
+    { name = "msgq-ipc", extras = ["build"], marker = "extra == 'build'", virtual = "msgq_repo" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "opendbc", marker = "extra == 'submodules'", editable = "opendbc_repo" },
     { name = "pandacan", marker = "extra == 'submodules'", editable = "panda" },
     { name = "pyjwt", extras = ["crypto"] },
-    { name = "rednose", marker = "extra == 'submodules'", editable = "rednose_repo" },
+    { name = "rednose", marker = "extra == 'build'", editable = "rednose_repo" },
     { name = "requests" },
     { name = "ruff", marker = "extra == 'testing'" },
-    { name = "scons" },
+    { name = "scons", marker = "extra == 'build'" },
     { name = "setproctitle" },
     { name = "sounddevice" },
     { name = "teleoprtc", marker = "extra == 'submodules'", editable = "teleoprtc_repo" },
@@ -687,10 +689,10 @@ requires-dist = [
     { name = "websocket-client" },
     { name = "zstandard" },
 ]
-provides-extras = ["testing", "tools", "submodules"]
+provides-extras = ["testing", "tools", "build", "submodules"]
 
 [package.metadata.requires-dev]
-standalone = [{ name = "openpilot", extras = ["submodules"] }]
+standalone = [{ name = "openpilot", extras = ["build", "submodules"] }]
 
 [[package]]
 name = "packaging"

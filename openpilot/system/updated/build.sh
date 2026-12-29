@@ -28,16 +28,19 @@ function is_right_agnos() {
 }
 
 function limit_memory() {
-  # without this, a build that needs too much freezes the whole device. with it, something in the build gets killed instead
-  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {printf \"%dK\", \$2 - 300000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs' "$1"
+  # without this, a build that needs too much freezes the whole device. with it, something in the build gets killed instead.
+  # openpilot is at -500, and at that score the kernel kills the shell just as likely as a large compiler
+  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {printf \"%dK\", \$2 - 300000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs && echo 0 > "/proc/$0/oom_score_adj"' "$1"
 }
 
 function build() {
   echo "step: getting dependencies"
-  sync_venv
+  sync_venv --extra build
   for p in "${PACKAGES[@]}"; do ln -sfn "$p" "${p#*/}"; done
 
   echo "step: building"
+  # losing power leaves empty files in scons's cache, and it would use those, or give up on its lock
+  find /data/scons_cache -type f -size 0 -delete 2>/dev/null || true
   # some files need 1 GB to compile. if it was too much, what's done stays done
   scons -j"${JOBS:-4}" || scons -j2 || scons -j1
 }
@@ -50,9 +53,9 @@ case "$1" in
 
   check)
     # this can't write anything to /data. it could be full, and that doesn't make openpilot broken
-    is_right_agnos && sync_venv --check --no-cache || exit 1
-    # an installed build is read-only, and it doesn't have the source to check
-    [ -f build.json ] || scons -q >/dev/null 2>&1
+    is_right_agnos && sync_venv --check --inexact --no-cache || exit 1
+    # an installed build is read-only, and it doesn't have the source to check. a release also doesn't have what builds it
+    [ -f build.json ] || { sync_venv --extra build --check --no-cache && scons -q >/dev/null 2>&1; }
     ;;
 
   can_build) [ ! -f build.json ] && is_right_agnos ;;
@@ -67,7 +70,12 @@ case "$1" in
       tools/release/release_files.py --remove
       find . -path ./.venv -prune -o -type f \( -name '*.a' -o -name '*.o' -o -name '*.os' -o -name '*.onnx' \) -print0 | xargs -0 rm -f
       rm -rf .git ./*/.git .sconsign.dblite compile_commands.json alfred.toml tools/release
+      sync_venv
+      # debug info is a quarter of what's left. strip breaks what's in numpy.libs, and that doesn't have any
+      grep -rlZzxF --include='*.so*' --exclude-dir='*.libs' .debug_info .venv | xargs -0 llvm-strip --strip-debug
+      python -c "import numpy, capnp, raylib_nb, zstandard"
     else
+      git config core.checkStat minimal  # the copy has new inodes. git would read it all, and store the LFS files again
       git status >/dev/null  # refreshes the index. it's slow without this, and can't be written later
     fi
     # neither can python's caches. checked-hash doesn't depend on timestamps, and notices edits
@@ -85,8 +93,8 @@ case "$1" in
     if [ -b "$APP" ]; then SIZE="$(blockdev --getsize64 "$APP")"; else SIZE="$(stat -c %s "$APP")"; fi
     # stdin closes when the updater is gone. everything in this session stops then
     exec 3<&0
-    (read -r <&3 || kill -9 0) &
-    trap "kill $!" EXIT
+    (read -r <&3 || kill -9 0) >/dev/null 2>&1 &  # the updater reads our output until nobody has it open
+    trap "kill $!; pkill -9 --cgroup /build --uid $USER_ID || true" EXIT
 
     limit_memory $$
 
@@ -117,13 +125,14 @@ case "$1" in
     chroot --userspec="$USER_ID:$USER_ID" --groups="$(id -G "$USER_ID" | tr ' ' ',')" "$SLOT" \
       /openpilot/openpilot/system/updated/build.sh image
     # python and git can leave helpers running for a bit, and the slot can't be unmounted until they're gone
-    while pkill -9 --session 0 --uid "$USER_ID"; do sleep 0.1; done
+    while pkill -9 --cgroup /build --uid "$USER_ID"; do sleep 0.1; done
 
     if [ -n "$APP_IMAGE" ]; then
       # just the files, without what got deleted and all the free space
       MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
       # always the same UUID. it's in the checksum of every folder, so a random one makes all of them new in every update
-      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$((MB * 105 / 100 + 32))M"
+      # and a multiple of 128 MB (ext4's block group). otherwise, 1 MB more or less can move almost every file
+      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$(((MB + 200) / 128 * 128))M"
     fi
     umount --recursive "$SLOT"
     if [ -n "$APP_IMAGE" ]; then mv "$APP_IMAGE.new" "$APP_IMAGE"; fi

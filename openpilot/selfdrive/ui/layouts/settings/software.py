@@ -3,7 +3,7 @@ import time
 import datetime
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
@@ -113,11 +113,13 @@ class SoftwareLayout(Widget):
     if updater_state != "idle":
       # Updater responded
       self._waiting_for_updater = False
+      if ui_state.is_offroad():
+        device.set_override_interactive_timeout(None)  # the screen stays on while someone watches. it's also faster then
       self._download_btn.action_item.set_enabled(False)
       self._download_btn.action_item.set_value(updater_state)
     else:
       if failed_count > 0:
-        self._download_btn.action_item.set_value(tr("failed to check for update"))
+        self._download_btn.action_item.set_value((ui_state.params.get("LastUpdateException") or tr("failed to check for update")).split("\n")[0])
         self._download_btn.action_item.set_text(tr("CHECK"))
       elif fetch_available:
         self._download_btn.action_item.set_value(tr("update available"))
@@ -162,12 +164,12 @@ class SoftwareLayout(Widget):
       # Start checking for updates
       self._waiting_for_updater = True
       self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
+      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
     else:
       # Start downloading
       self._waiting_for_updater = True
       self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGHUP -f openpilot.system.updated.updated", shell=True)
+      subprocess.run("pkill -SIGHUP -f ^openpilot.system.updated.updated", shell=True)
 
   def _on_uninstall(self):
     def handle_uninstall_confirmation(result: DialogResult):
@@ -206,7 +208,7 @@ class SoftwareLayout(Widget):
       self._download_btn.action_item.set_enabled(False)
       self._waiting_for_updater = True
       self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
+      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
 
     def handle_typed(result: DialogResult):
       text = self._keyboard.text.strip()

@@ -40,7 +40,8 @@ def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
   if not os.getenv("CERT") and not os.getenv("PANDA_DEBUG_BUILD"):
     raise ValueError("set CERT to the panda release key, or PANDA_DEBUG_BUILD=1")
   updated.CACHE.mkdir(parents=True, exist_ok=True)
-  tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest().installed_from["commit"], show)
+  tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest().installed_from["commit"], show,
+                          big_model=bool(os.getenv("INCLUDE_BIG_MODEL")))
   manifest = json.loads((tree / updated.UPDATED / "os.json").read_text())
   agnos, = (p for p in manifest["partitions"] if p["name"] == "system")
   system = app.with_name("system.img")
@@ -64,7 +65,7 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     for p in parent["partitions"]:
       if (delta := p.get("delta", {})).get("format") != Delta.FORMAT or delta["store"] != url:
         continue
-      image = Image(fetch(f"{url}/images/{delta['image']}"))
+      image = Image(b"".join(fetch(f"{url}/images/{delta['image']}")))
       for i in range(len(image.extents)):
         for _, h, frame, index in image.blocks(i):
           known.setdefault(h, (*image.frames[frame], index))

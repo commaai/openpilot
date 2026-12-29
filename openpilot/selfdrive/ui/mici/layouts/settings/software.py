@@ -10,7 +10,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import En
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -52,7 +52,7 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
 
 
 class CheckUpdateButton(BigButton):
-  UPDATER_PROC = "openpilot.system.updated.updated"
+  UPDATER_PROC = "^openpilot.system.updated.updated"  # and not updated.py install
   CHECK_FOR_UPDATE = "SIGUSR1"
   DOWNLOAD_UPDATE = "SIGHUP"
 
@@ -111,14 +111,15 @@ class CheckUpdateButton(BigButton):
       self.set_enabled(False)
       return
 
-    updater_state = ui_state.params.get("UpdaterState") or ""
+    updater_state = ui_state.params.get("UpdaterState") or "idle"
     failed_count = ui_state.params.get("UpdateFailedCount") or 0
     failed = int(failed_count) > 0
 
+    if updater_state != "idle":  # it also updates without a tap
+      self._state = UpdaterState.UPDATER_RESPONDING
+
     if self._state == UpdaterState.WAITING_FOR_UPDATER:
       self.set_rotate_icon(True)
-      if updater_state != "idle":
-        self._state = UpdaterState.UPDATER_RESPONDING
 
       # Recover from updater not responding (time invalid shortly after boot)
       if self._waiting_for_updater_t is None:
@@ -136,20 +137,27 @@ class CheckUpdateButton(BigButton):
         self._state = UpdaterState.IDLE
         self._hide_value_t = rl.get_time()
       else:
+        self.set_enabled(False)
+        self.set_icon(self._txt_update_icon)
+        self.set_rotate_icon(True)
         if self.get_value() != updater_state:
           self.set_value(updater_state)
+        device.set_override_interactive_timeout(None)  # the screen stays on while someone watches. it's also faster then
 
     elif self._state == UpdaterState.IDLE:
       self.set_rotate_icon(False)
       if failed:
         self.set_enabled(True)  # allow retry when failure came from updater param
-        if self.get_value() != "failed to update":
-          self.set_value("failed to update")
+        error = (ui_state.params.get("LastUpdateException") or "failed to update").split("\n")[0]
+        if self.get_value() != error:
+          self.set_value(error)
+          self.set_icon(None)  # it needs the space
 
       elif ui_state.params.get_bool("UpdaterFetchAvailable"):
         self.set_enabled(True)
         if self.get_value() != "download update":
           self.set_value("download update")
+          self.set_icon(self._txt_update_icon)
 
       elif self._hide_value_t is not None:
         self.set_enabled(True)
