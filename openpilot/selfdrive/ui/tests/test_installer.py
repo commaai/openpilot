@@ -21,7 +21,7 @@ class Server(http.server.BaseHTTPRequestHandler):
     self.end_headers()
     self.wfile.write(data or b"")
 
-  def log_message(self, *args):
+  def log_message(self, format, *args):
     pass
 
 
