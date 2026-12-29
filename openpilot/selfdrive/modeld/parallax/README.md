@@ -133,6 +133,8 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.4.3: two rounds of practice in Shim, from V4.3.1 again. 966 new practice drives (668 by V4.3.1, 298 by the first round's model) lie beside the earlier 1,228, 63 of the places are new, and the
   lessons are drawn evenly over speed and left and right. One row in three is a lesson. The blinker input stays on up to 3 s longer after some lane changes. Same net and inputs. The model to go back to is V4.4.1.
 - V4.4.4: one round of practice in Shim, fresh from V4.3.1. 3,391 practice drives at 539 places, all driven by V4.3.1 (V4.4.3 had 2,194). Of the lessons 30 % are very hard moments, 30 % medium, 30 % everyday hard ones and 10 % normal driving, each spread over the kinds of moment, left and right, day and night. New: more people at night, parking lots, gaps in traffic. Same net and inputs. The model to go back to is V4.4.3.
+- V4.4.5: the owner's drives until 2026-12-28 (143 drives), then two rounds of practice in Shim. Round 1: that model and V4.3.1 drive, 1,287 drives at 598 places. Round 2: the model trained on round 1 drives, 657 drives at 587 places. This
+  model starts from the model before round 1 again and learns from both rounds, half and half, so that what round 1 overdid is corrected. By day the practice has the driver camera's windows. Levels of the lessons as in V4.4.4. Same net and inputs
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of
