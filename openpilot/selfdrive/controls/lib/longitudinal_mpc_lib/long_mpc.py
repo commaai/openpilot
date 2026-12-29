@@ -2,6 +2,7 @@
 import os
 import time
 import numpy as np
+from typing import Any
 from openpilot.cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.realtime import DT_MDL
@@ -88,7 +89,7 @@ def get_safe_obstacle_distance(v_ego, t_follow):
   return (v_ego**2) / (2 * COMFORT_BRAKE) + t_follow * v_ego + STOP_DISTANCE
 
 def gen_long_model():
-  model = AcadosModel()
+  model: Any = AcadosModel()  # acados types p as a list, but takes SX
   model.name = MODEL_NAME
 
   # states

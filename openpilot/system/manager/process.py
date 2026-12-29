@@ -71,7 +71,7 @@ class ManagerProcess(ABC):
   def start(self) -> None:
     pass
 
-  def stop(self, retry: bool = True, block: bool = True, sig: signal.Signals | None = None) -> int | None:
+  def stop(self, retry: bool = True, block: bool = True, sig: int | None = None) -> int | None:
     if self.proc is None:
       return None
 

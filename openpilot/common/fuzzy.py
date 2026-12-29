@@ -1,3 +1,4 @@
+import builtins
 import math
 import os
 import random
@@ -163,7 +164,7 @@ class Fuzzy:
     valid_patterns = tuple(value for value in patterns if len(value) == size)
     return self._draw(valid_patterns, lambda: "".join(scalar() for _ in range(size)))
 
-  def list(self, generate: Callable[[], T], min_size: int = 0, max_size: int | None = None) -> list[T]:
+  def list(self, generate: Callable[[], T], min_size: int = 0, max_size: int | None = None) -> builtins.list[T]:  # list is this method in the class scope
     return [generate() for _ in range(self._length(min_size, max_size))]
 
 
