@@ -50,12 +50,12 @@ def download(manifest: dict | None, name: str, path: Path) -> bool:
   return True
 
 
+@updated.locked()  # the checkout is the same one that updates use
 def build(app: Path, url: str, branch: str, commit: str | None, parent: dict | None = None) -> dict:
   """Returns the manifest, without the app."""
   os.environ["RELEASE"] = "1"
   if not os.getenv("CERT") and not os.getenv("PANDA_DEBUG_BUILD"):
     raise ValueError("set CERT to the panda release key, or PANDA_DEBUG_BUILD=1")
-  updated.CACHE.mkdir(parents=True, exist_ok=True)
   tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest()[0]["commit"], show,
                           big_model=bool(os.getenv("INCLUDE_BIG_MODEL")))
   manifest = json.loads((tree / updated.UPDATED / "os.json").read_text())

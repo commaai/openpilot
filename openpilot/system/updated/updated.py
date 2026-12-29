@@ -708,6 +708,8 @@ class Updater:
         self.put(**{f"Updater{name}Description": f"{op.get('version')} / {shown_name(info['channel'])} / {op['git_commit'][:7]} / {date}",  # split by the UI
                     f"Updater{name}ReleaseNotes": parse_markdown(op.get("release_notes", "")).encode()})
     self.put(UpdateAvailable=staged() is not None)
+    if not self.params.get("UpdaterTargetBranch"):
+      self.put(UpdaterTargetBranch=str(Target.of(staged() or self.current)))
 
   def update(self, requested: int | None = None) -> None:
     """One check for an update. Installs it if there is one, except if the UI only asked for a check."""
@@ -765,8 +767,6 @@ class Updater:
 
     if not self.params.get("InstallDate"):
       self.put(InstallDate=self.now())
-    if not self.params.get("UpdaterTargetBranch"):
-      self.put(UpdaterTargetBranch=str(Target.of(staged() or self.current)))
     self.put(UpdaterState="idle")
     self.write_params()
 

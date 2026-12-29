@@ -30,7 +30,7 @@ function is_right_agnos() {
 function limit_memory() {
   # without this, a build that needs too much freezes the whole device. with it, something in the build gets killed instead.
   # openpilot is at -500, and at that score the kernel kills the shell just as likely as a large compiler
-  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {m = \$2 - 300000; printf \"%dK\", m > 100000 ? m : 100000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs && echo 0 > "/proc/$0/oom_score_adj"' "$1"
+  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {m = \$2 - 300000; printf \"%dK\", (m > 100000) ? m : 100000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs && echo 0 > "/proc/$0/oom_score_adj"' "$1"
 }
 
 function build() {
