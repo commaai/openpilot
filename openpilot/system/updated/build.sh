@@ -132,7 +132,7 @@ case "$1" in
     mkdir -p "$SLOT/data/updater/cache" "$SLOT/data/scons_cache"
     mount --bind "$CACHE/cache" "$SLOT/data/updater/cache"
     mount --bind /data/scons_cache "$SLOT/data/scons_cache"
-    install -D -m 644 /etc/resolv.conf "$SLOT/run/systemd/resolve/stub-resolv.conf"  # where /etc/resolv.conf links to
+    install -D -m 644 /etc/resolv.conf "$SLOT$(chroot "$SLOT" readlink -m /etc/resolv.conf)"  # it's a link to /run
     if [ -n "$CERT" ]; then
       install -m 600 -o "$USER_ID" "$CERT" "$SLOT/data/cert"
       export CERT=/data/cert
