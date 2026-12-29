@@ -105,3 +105,18 @@ Test on both comma 3X and comma four.
 - [ ] close out milestone and issue
 - [ ] post on Discord, X, etc.
 ```
+
+## how devices find a release
+
+A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, until one works:
+
+| | |
+|---|---|
+| request | `GET /v1/updates/release-mici?dongle_id=...`, there's no `dongle_id` in setup |
+| response | the signed manifest, as it was uploaded to `manifests/release-mici` |
+
+All the API has to do is send that file. For a rollout, it can send the previous one to some of the devices.
+
+- A manifest only works if it's signed with one of `KEYS`, and only for the branches it was signed for.
+- A device never installs a manifest that's older than the one it has. To roll back, sign the old one again with `release_image.py sign`.
+- The mirrors get every release right away, so a device can get it early while the API is down. They're the same file for everyone.

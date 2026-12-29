@@ -9,8 +9,10 @@ export PYTHONPATH="$SOURCE_DIR"
 
 # RELEASE_DEVICES is for when a build is only for some of the devices, they all get it by default
 read -ra DEVICES <<< "$RELEASE_DEVICES"
-BRANCHES="$(python3 openpilot/common/channels.py "${RELEASE_CHANNEL:?}" "${DEVICES[@]}")"
+NAMES="$(python3 openpilot/common/channels.py "${RELEASE_CHANNEL:?}" "${DEVICES[@]}")"
+mapfile -t BRANCHES <<< "$NAMES"
 : "${STORE_URL:?where the store is served from}"
+[ -n "${MANIFEST_KEY:+set}" ] || { echo "MANIFEST_KEY is what signs the manifest"; exit 1; }  # -x prints what this expands to
 
 OUT="${OUT:-/data/release}"
 URL="$(git remote get-url origin)"
@@ -42,26 +44,39 @@ trap - EXIT
 echo "[-] publishing T=$SECONDS"
 # deltas are from what's in the branches now
 PARENTS=()
-for branch in $BRANCHES; do
-  if git fetch --depth=1 origin "$branch" && git show FETCH_HEAD:manifest.json > "$OUT/parents/$branch.json"; then
-    PARENTS+=(--parent "$OUT/parents/$branch.json")
+for branch in "${BRANCHES[@]}"; do
+  if git fetch --depth=1 origin "$branch" && git show FETCH_HEAD:manifest.jwt > "$OUT/parents/$branch.jwt"; then
+    PARENTS+=(--parent "$OUT/parents/$branch.jwt")
   fi
 done
 tools/release/release_image.py publish "$OUT/system.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
 
-# the store goes first, so that what's in a branch can always be downloaded
+tools/release/release_image.py sign "$OUT/manifest.json" "$OUT/manifest.jwt" "${BRANCHES[@]}"
+
+# the store goes first, so that what's in a manifest can always be downloaded
 "${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"
 
+# the API serves these
+rm -rf "$OUT/api"
+mkdir -p "$OUT/api/manifests"
+for branch in "${BRANCHES[@]}"; do
+  cp "$OUT/manifest.jwt" "$OUT/api/manifests/$branch"
+done
+"$UPLOAD_STORE" "$OUT/api"
+
+# and these are for when it's down
 source "$DIR/identity.sh"
+rm -rf "$OUT/branch"
+mkdir "$OUT/branch"
 cd "$OUT/branch"
-rm -rf .git
+cp "$OUT/manifest.jwt" .
 git init -q
 git add -f .
-git commit -qm "openpilot v$(python3 -c 'import json; print(json.load(open("manifest.json"))["build"]["openpilot"]["version"])')
+git commit -qm "openpilot v$(python3 -c 'import json; print(json.load(open("../manifest.json"))["build"]["openpilot"]["version"])')
 
 source: $COMMIT"
 REFS=()
-for branch in $BRANCHES; do
+for branch in "${BRANCHES[@]}"; do
   REFS+=("HEAD:refs/heads/$branch")
 done
 git push -f "$URL" "${REFS[@]}"

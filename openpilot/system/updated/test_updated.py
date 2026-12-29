@@ -4,6 +4,7 @@ Follows a device through its updates. The partitions, git remotes, downloads and
 What's not is the bootloader, and that the source branches here don't take long to build.
 """
 import http.server
+import itertools
 import json
 import os
 import re
@@ -16,11 +17,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.system.updated import updated
 from openpilot.system.updated.updated import COMMA, Target, Updater, git, install, partition, staged
-from tools.release.release_image import publish
+from tools.release.release_image import publish, sign
 
 MB = 1024 * 1024
 SYSTEM_SIZE = 48 * MB
@@ -66,7 +69,7 @@ class Store(http.server.SimpleHTTPRequestHandler):
     data = path.read_bytes()
     if m := re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", "")):
       data = data[int(m[1]):int(m[2]) + 1]
-    if Store.corrupt:
+    if Store.corrupt and "images" in self.path:
       data = bytes(b ^ 1 for b in data)
     self.send_response(206 if m else 200)
     self.send_header("Content-Length", str(len(data)))
@@ -97,6 +100,10 @@ class TestUpdated(unittest.TestCase):
     self.addCleanup(server.server_close)
     self.addCleanup(server.shutdown)
     self.url = f"http://127.0.0.1:{server.server_port}"
+    self.key = Ed25519PrivateKey.generate()
+    self.enterContext(mock.patch.object(updated, "KEYS", (self.key.public_key().public_bytes_raw().hex(),)))
+    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{self.url}/api/{{branch}}?dongle_id={{dongle_id}}", f"{self.url}/mirror/{{branch}}")))
+    self.enterContext(mock.patch("tools.release.release_image.time.time", itertools.count(1).__next__))  # every release is newer
 
     # a new device: nothing in the slots
     (self.tmp / "slots/abctl").write_text(ABCTL)
@@ -143,7 +150,14 @@ class TestUpdated(unittest.TestCase):
 
   def push_release(self, *parents: dict) -> tuple[Target, dict]:
     manifest = self.publish(parents)
-    return self.push("release", {"manifest.json": json.dumps(manifest)}), manifest
+    return self.release(manifest), manifest
+
+  def release(self, manifest: dict, branch: str = "release-mici", endpoints: tuple[str, ...] = ("api", "mirror"), **kwargs) -> Target:
+    token = sign(manifest, [kwargs.get("signed_for", branch)], kwargs.get("key", self.key))
+    for endpoint in endpoints:
+      (self.tmp / "store" / endpoint).mkdir(exist_ok=True)
+      (self.tmp / "store" / endpoint / branch).write_text(token)
+    return Target(COMMA, branch)
 
   def push_source(self, code: str) -> Target:
     return self.push("master", {"openpilot/system/updated/os.json": json.dumps(self.publish()), "openpilot/system/updated/build.sh": BUILD,
@@ -168,11 +182,11 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual((self.tmp / "slots/active").read_text().strip(), slot)
     self.assertFalse((self.tmp / "slots/unbootable").exists())
     for name, data in self.files.items():
-      if target.branch == "release" or name == "agnos":
+      if target.url == COMMA or name == "agnos":
         self.assertEqual(self.read(slot, name), data)
     self.assertEqual(partition("boot", slot).read_bytes()[:len(self.kernel)], self.kernel)
     info = json.loads(self.read(slot, "openpilot/build.json"))
-    self.assertEqual(info["installed_from"], target.latest())
+    self.assertEqual(info["installed_from"], target.latest().installed_from)
     self.assertEqual(staged(), info)
     subprocess.run(["e2fsck", "-fn", partition("system", slot)], check=True, capture_output=True)
 
@@ -268,8 +282,9 @@ class TestUpdated(unittest.TestCase):
                             ("can't be updated", {"partitions": [manifest["partitions"][0] | {"name": "userdata"}]}),
                             ("doesn't fit", {"partitions": [manifest["partitions"][1] | {"name": "boot"}]}),
                             ("404", {"partitions": [manifest["partitions"][0] | {"image": "0" * 64}]})):
-      assert_fails(message, self.push("bad", {"manifest.json": json.dumps(manifest | change)}))
-    assert_fails("no branch named", Target(release.url, "nope"))
+      assert_fails(message, self.release(manifest | change))
+    release = self.release(manifest)
+    assert_fails("no branch named", Target(self.push_source("x").url, "nope"))
     assert_fails("can't reach", Target("file:///nope", "nope"))
     assert_fails("too old", self.push("old", {"launch_env.sh": ""}))
     with open(updated.LOCK, "a") as lock:
@@ -294,6 +309,37 @@ class TestUpdated(unittest.TestCase):
     release, _ = self.push_release()
     install(release, lambda *_: None)
     self.assert_installed("b", release)
+
+  def test_endpoints(self):
+    """There's always somewhere to get updates from, and nobody else can make one."""
+    new, old, version = self.publish(), self.publish(), lambda: (release.latest().manifest or {}).get("build")
+    new["build"], old["build"] = ({"openpilot": OPENPILOT | {"version": v}} for v in ("new", "old"))
+
+    # the API decides, also when others already have a newer one
+    release = self.release(old)
+    installed = release.latest().installed_from
+    self.release(new, endpoints=("mirror",))
+    self.assertEqual(version(), old["build"])
+    self.assertFalse(release.latest().is_update_for(installed))
+
+    # it's down, there's a login page in the way, or someone else has the domain now
+    api = self.tmp / "store/api/release-mici"
+    for break_it in (api.unlink, lambda: api.write_text("<html>"), lambda: self.release(old, endpoints=("api",), key=Ed25519PrivateKey.generate()),
+                     lambda: self.release(old, endpoints=("api",), signed_for="nightly-mici")):
+      break_it()
+      self.assertEqual(version(), new["build"])
+      self.assertTrue(release.latest().is_update_for(installed))
+
+    # a mirror that's behind isn't an update, but releasing the old one again is
+    installed = release.latest().installed_from
+    self.release(old, endpoints=("mirror",))
+    self.assertTrue(release.latest().is_update_for(installed))
+    self.assertFalse(updated.Latest(installed).is_update_for(release.latest().installed_from))
+    self.assertTrue(updated.Latest(installed).is_update_for(installed | {"branch": "nightly-mici"}))
+
+    (self.tmp / "store/mirror/release-mici").unlink()
+    with self.assertRaises(ConnectionError):
+      release.latest()
 
   def test_daemon(self):
     """What the UI sees."""

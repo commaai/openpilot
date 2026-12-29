@@ -3,9 +3,9 @@
 The updater. The device has two slots, and each has a full copy of AGNOS and openpilot. We run from one, and
 updates are written to the other one, which starts on the next boot.
 
-A branch is one of
- - an image: all it has is a manifest.json, which says where to download AGNOS and openpilot. releases are this
- - source: a normal checkout. os.json is the manifest for the AGNOS it runs on, and build.sh builds it on that
+There are two things to install
+ - a channel: an image with AGNOS and openpilot. The manifest that says where to download it comes from our API
+ - any other branch: a git checkout. os.json is the manifest for the AGNOS it runs on, and build.sh builds it on that
 
 It's fine to get killed or lose power at any point. The other slot can't boot until it's complete, and the next
 attempt continues from what's already in it.
@@ -39,14 +39,26 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import jwt
 import zstandard
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 # NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.channels import CHANNELS, find_channel, get_device_type, shown_name
+from openpilot.common.channels import CHANNELS, DEVICES, find_channel, get_device_type, shown_name
 
 COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
+
+# Where a channel's manifest comes from. The first one that works is used, so these shouldn't have a domain or host in
+# common. They don't have to be trusted, since the manifest is signed: someone else could own one of these in the future.
+ENDPOINTS: tuple[str, ...] = (
+  "https://api.comma.ai/v1/updates/{branch}?dongle_id={dongle_id}",
+  "https://raw.githubusercontent.com/commaai/openpilot/{branch}/manifest.jwt",
+)
+KEYS: tuple[str, ...] = (  # ed25519. any of them can sign, so that there can be a spare one
+  "ab7f497644ec40e6bf75e2118af1267be17b4d3977be8765914bc942029722ac",  # TODO: the real one, nobody has this
+)
 
 SLOTS = Path("/dev/disk/by-partlabel")
 PARTITIONS = ("xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system")
@@ -146,9 +158,9 @@ class Image:
       yield extent * EXTENT + i * BLOCK, *entry
 
 
-def fetch(url: str, start: int = 0, size: int | None = None) -> bytes:
+def fetch(url: str, start: int = 0, size: int | None = None, attempts: int = 10) -> bytes:
   headers = {"User-Agent": "openpilot-updater"} | ({"Range": f"bytes={start}-{start + size - 1}"} if size is not None else {})
-  for attempt in range(10):
+  for attempt in range(attempts):
     try:
       with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
         data = r.read()
@@ -160,7 +172,7 @@ def fetch(url: str, start: int = 0, size: int | None = None) -> bytes:
     except (OSError, http.client.HTTPException):
       pass
     time.sleep(min(2 ** attempt / 10, 30))
-  raise ConnectionError(f"failed to download {url}")
+  raise ConnectionError(f"failed to download {url.partition('?')[0]}")
 
 
 @dataclass
@@ -327,7 +339,6 @@ def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") ->
 def checkout(url: str, branch: str, commit: str, progress: Progress) -> Path:
   """
   A normal checkout. This one stays in the cache, so that updating it is quick.
-  For an image, it's the few files that are in its branch.
   """
   tree, attempts = CACHE / "source", CACHE / "source_attempts"
   attempt = (read_json(attempts) or 0) + 1
@@ -380,6 +391,42 @@ def label(system: Path, info: dict) -> None:
 
 
 # *** updates ***
+
+def signed_manifest(branch: str) -> dict:
+  """
+  The API can give every device a different one, like for a rollout, and the others are only used when it's down.
+  It's a JWT: aud has the branches it's for, and iat is when it was released.
+  """
+  dongle_id, errors = "", []
+  with contextlib.suppress(OSError):
+    dongle_id = Path("/data/params/d/DongleId").read_text()
+  for endpoint in ENDPOINTS:
+    url = endpoint.format(branch=branch, dongle_id=dongle_id)
+    try:
+      token = fetch(url, attempts=3)
+    except OSError as e:
+      errors.append(f"{urlparse(url).netloc}: {e}")
+      continue
+    for key in KEYS:
+      try:
+        # the clock can be wrong, and it's fine to install something from the future
+        return jwt.decode(token, Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)), algorithms=["EdDSA"], audience=branch,
+                          options={"require": ["aud", "iat"], "verify_iat": False})
+      except jwt.InvalidTokenError as e:
+        errors.append(f"{urlparse(url).netloc}: {e}")
+  raise ConnectionError(f"can't get {branch}. {', '.join(errors)}")
+
+
+@dataclass(frozen=True)
+class Latest:
+  installed_from: dict  # what's in the build.json of a build that's up to date
+  manifest: dict | None = None  # for a channel
+
+  def is_update_for(self, installed: dict | None) -> bool:
+    if installed is not None and installed["branch"] == self.installed_from["branch"] and "released" in installed and "released" in self.installed_from:
+      return self.installed_from["released"] > installed["released"]  # a mirror can be behind. going back is a new release of the old image
+    return self.installed_from != installed
+
 
 @dataclass(frozen=True)
 class Target:
@@ -435,18 +482,20 @@ class Target:
       return f"{m[1]}/{self.branch}"
     return f"{self.url}#{self.branch}"
 
-  def latest(self) -> dict:
-    """What a build of this has as installed_from, if it's up to date."""
+  def latest(self) -> Latest:
+    if self.url == COMMA and any(self.branch == c.branch(d) for c in CHANNELS for d in DEVICES):
+      manifest = signed_manifest(self.branch)
+      return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"], "released": manifest["iat"]}, manifest)
     try:
       out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
     except subprocess.CalledProcessError as e:
       raise ConnectionError(f"can't reach {self.url}") from e
     if not out:
       raise ValueError(f"no branch named {self}")
-    return {"url": self.url, "branch": self.branch, "commit": out.split()[0]}
+    return Latest({"url": self.url, "branch": self.branch, "commit": out.split()[0]})
 
 
-def install(target: Target, progress: Progress) -> dict:
+def install(target: Target, progress: Progress, latest: Latest | None = None) -> dict:
   """The whole update. Returns the build, which starts on the next boot."""
   with open(LOCK, "a") as lock:
     try:
@@ -455,23 +504,24 @@ def install(target: Target, progress: Progress) -> dict:
       raise RuntimeError("another update is running") from e
 
     CACHE.mkdir(parents=True, exist_ok=True)
-    latest = target.latest()
-    tree = checkout(**latest, progress=progress)
-    manifest = read_json(tree / "manifest.json")
-    is_source = manifest is None
-    if is_source:
+    latest = latest or target.latest()
+    manifest = latest.manifest
+    if manifest is None:
+      tree = checkout(**latest.installed_from, progress=progress)
       manifest = read_json(tree / UPDATED / "os.json")
       if manifest is None or not (tree / UPDATED / "build.sh").exists():
         raise ValueError(f"{target} is too old to install")
-    info = source_info(tree, target.url) if is_source else manifest["build"]
-    info |= {"channel": target.channel, "installed_from": latest}
+      info = source_info(tree, target.url)
+    else:
+      info = manifest["build"]
+    info |= {"channel": target.channel, "installed_from": latest.installed_from}
 
     current, other = current_slot(), other_slot()
     installer = Installer(manifest, lambda name: partition(name, current), lambda name: partition(name, other), progress)
     unstage()
     installer.install()
     system = partition("system", other)
-    if is_source:
+    if latest.manifest is None:
       build(system, tree, progress)
     label(system, info)
     os.sync()
@@ -533,13 +583,14 @@ class Updater:
     target = Target.parse(self.params.get("UpdaterTargetBranch"))
     if (new := staged()) is not None and Target(new["installed_from"]["url"], new["installed_from"]["branch"]) != target:
       unstage()  # they switched to another branch after it was installed
-    available = target.latest() != (staged() or self.current).get("installed_from")
+    latest = target.latest()
+    available = latest.is_update_for((staged() or self.current).get("installed_from"))
     self.put(UpdaterFetchAvailable=available)
 
     last = self.params.get("UpdaterLastFetchTime")
     wait_for_wifi = self.params.get_bool("NetworkMetered") and last is not None and self.now() - last < METERED_INTERVAL
     if available and (fetch_requested or not (check_requested or wait_for_wifi)):
-      install(target, self.progress)
+      install(target, self.progress, latest)
       self.put(UpdaterFetchAvailable=False, UpdaterLastFetchTime=self.now())
 
   def update_alerts(self, error: Exception | None) -> None:
