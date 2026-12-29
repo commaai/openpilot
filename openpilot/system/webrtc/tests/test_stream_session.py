@@ -1,14 +1,20 @@
 import asyncio
 import json
+import os
+import socket
+import stat
+import threading
 import time
 
 import capnp
+import requests
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import messaging, log
 from teleoprtc.tracks import VIDEO_CLOCK_RATE
 
+from openpilot.system.webrtc import helpers
 from openpilot.system.webrtc.device.messaging import CerealOutgoingMessageProxy, CerealIncomingMessageProxy
-from openpilot.system.webrtc.webrtcd import ServerState, handle_get_stream
+from openpilot.system.webrtc.webrtcd import MAX_BODY_SIZE, ServerState, WebrtcdHandler, WebrtcdHTTPServer, handle_get_stream
 from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
 
 
@@ -103,3 +109,78 @@ class TestStreamSession(OpenpilotTestCase):
     response = self.loop.run_until_complete(handle_get_stream(ServerState(), b"{}", "text/plain"))
 
     assert response == (415, b'{"error": "unsupported media type"}', "application/json; charset=utf-8")
+
+
+class TestWebrtcdHTTP(OpenpilotTestCase):
+  def setup_method(self):
+    self.loop = asyncio.new_event_loop()
+    self.loop_thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+    self.loop_thread.start()
+    self.server = WebrtcdHTTPServer(("127.0.0.1", 0), WebrtcdHandler)
+    self.server.state = ServerState()
+    self.server.loop = self.loop
+    self.server.token = "test-token"
+    self.port = self.server.server_address[1]
+    self.http_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+    self.http_thread.start()
+
+  def teardown_method(self):
+    self.server.shutdown()
+    self.server.server_close()
+    self.http_thread.join()
+    self.loop.call_soon_threadsafe(self.loop.stop)
+    self.loop_thread.join()
+    self.loop.close()
+
+  def _request(self, method, path, headers=None, **kwargs):
+    return requests.request(method, f"http://127.0.0.1:{self.port}{path}", headers=headers, timeout=5, **kwargs)
+
+  def test_auth_required(self):
+    assert self._request("GET", "/schema").status_code == 401
+    assert self._request("GET", "/schema", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert self._request("GET", "/schema", headers={"Authorization": "Bearer test-token"}).status_code == 200
+    assert self._request("POST", "/notify", headers={"Authorization": "Bearer test-token"}, json={}).status_code == 200
+    assert self._request("POST", "/notify", json={}).status_code == 401
+
+  def test_host_and_origin_checks(self):
+    auth = {"Authorization": "Bearer test-token"}
+    assert self._request("GET", "/schema", headers={**auth, "Host": "evil.com"}).status_code == 403
+    assert self._request("GET", "/schema", headers={**auth, "Host": f"localhost:{self.port + 1}"}).status_code == 403
+    assert self._request("GET", "/schema", headers={**auth, "Host": f"localhost:{self.port}"}).status_code == 200
+    assert self._request("GET", "/schema", headers={**auth, "Host": f"127.0.0.1:{self.port}"}).status_code == 200
+    assert self._request("GET", "/schema", headers={**auth, "Host": f"[::1]:{self.port}"}).status_code == 200
+    assert self._request("GET", "/schema", headers={**auth, "Origin": "http://evil.com"}).status_code == 403
+    assert self._request("GET", "/schema", headers={**auth, "Origin": f"http://localhost:{self.port}"}).status_code == 200
+
+  def test_body_size_cap(self):
+    request = f"POST /notify HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nAuthorization: Bearer test-token\r\nContent-Length: {MAX_BODY_SIZE + 1}\r\n\r\n"
+    with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+      s.sendall(request.encode())
+      data = s.recv(4096)
+    assert data.startswith(b"HTTP/1.1 413")
+
+  def test_stream_rejects_non_json_content_type(self):
+    headers = {"Authorization": "Bearer test-token", "Content-Type": "text/plain"}
+    assert self._request("POST", "/stream", headers=headers, data="{}").status_code == 415
+
+  def test_token_file_permissions(self):
+    token = helpers.write_webrtcd_token()
+    path = helpers.webrtcd_token_path()
+    assert helpers.read_webrtcd_token() == token
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    os.unlink(path)
+    assert helpers.read_webrtcd_token() is None
+
+  def test_post_stream_request_sends_token(self, mocker):
+    mocker.patch.object(helpers, "read_webrtcd_token", return_value="tok")
+    post = mocker.patch.object(helpers.requests, "post")
+    post.return_value.json.return_value = {"sdp": "sdp", "type": "answer"}
+    helpers.post_stream_request(helpers.StreamRequestBody("sdp", [], True))
+    assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer tok"}
+
+  def test_wait_for_webrtcd_sends_token(self, mocker):
+    mocker.patch.object(helpers, "read_webrtcd_token", return_value="tok")
+    get = mocker.patch.object(helpers.requests, "get")
+    get.return_value.ok = True
+    helpers.wait_for_webrtcd()
+    assert get.call_args.kwargs["headers"] == {"Authorization": "Bearer tok"}

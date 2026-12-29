@@ -65,6 +65,8 @@ cd /data/openpilot
 ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0 &
 ```
 
+Use `--host 0.0.0.0` only on a trusted network. webrtcd requires the token from `/tmp/.comma/webrtcd_token`; export it as `WEBRTCD_TOKEN` before starting Cabana.
+
 Then Run Cabana with the device's IP address:
 
 ```shell

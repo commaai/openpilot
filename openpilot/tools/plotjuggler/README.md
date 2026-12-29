@@ -51,7 +51,7 @@ Example using segment range:
 
 Explore live data from your car! Follow these steps to stream from your comma device to your laptop:
 - Enable wifi tethering on your comma device
-- [SSH into your device](https://github.com/commaai/openpilot/wiki/SSH) and run `cd /data/openpilot && ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0`
+- [SSH into your device](https://github.com/commaai/openpilot/wiki/SSH) and run `cd /data/openpilot && ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0` (only on a trusted network; webrtcd requires the token from `/tmp/.comma/webrtcd_token`, export it as `WEBRTCD_TOKEN` for bridge.py)
 - On your laptop, connect to the device's wifi hotspot and run `openpilot/system/webrtc/bridge.py <device ip>`
 - Start PlotJuggler with `./juggle.py --stream`, find the `Cereal Subscriber` plugin in the dropdown under Streaming, and click `Start`.
 

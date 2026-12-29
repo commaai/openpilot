@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 
+import os
 import socket
 import time
 import argparse
 import asyncio
 import contextlib
 import json
+import secrets
 import uuid
 import logging
 import signal
@@ -16,13 +18,18 @@ from typing import Any
 
 from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
 from openpilot.system.webrtc.device.messaging import CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
-from openpilot.system.webrtc.helpers import StreamRequestBody
+from openpilot.system.webrtc.helpers import StreamRequestBody, webrtcd_token_path, write_webrtcd_token
 from openpilot.system.webrtc.schema import generate_field
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.cereal import messaging, log
 
 SESSION_TIMEOUT_SECONDS = 300
+MAX_BODY_SIZE = 1024 * 1024
+
+
+class BodyTooLargeError(Exception):
+  pass
 
 
 # ice candidate parser for logging
@@ -328,6 +335,14 @@ async def on_shutdown(state: ServerState):
   state.streams.clear()
 
 
+def _allowed_hosts(port: int) -> set[str]:
+  return {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+
+def _allowed_origins(port: int) -> set[str]:
+  return {f"http://localhost:{port}", f"http://127.0.0.1:{port}", f"http://[::1]:{port}"}
+
+
 class WebrtcdHandler(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"
 
@@ -346,8 +361,30 @@ class WebrtcdHandler(BaseHTTPRequestHandler):
     if self.command != "HEAD":
       self.wfile.write(body)
 
+  def _authorize(self) -> tuple[int, bytes, str] | None:
+    assert isinstance(self.server, WebrtcdHTTPServer)
+    port = self.server.server_address[1]
+    host = self.headers.get("Host")
+    if host is None or host.lower() not in _allowed_hosts(port):
+      return _json_response({"error": "forbidden"}, status=403)
+    origin = self.headers.get("Origin")
+    if origin is not None and origin.lower() not in _allowed_origins(port):
+      return _json_response({"error": "forbidden"}, status=403)
+    scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+    expected = getattr(self.server, "token", "")
+    if scheme.lower() != "bearer" or not expected or not secrets.compare_digest(token.encode(), expected.encode()):
+      return _json_response({"error": "unauthorized"}, status=401)
+    return None
+
   def _read_body(self) -> bytes:
-    length = int(self.headers.get("Content-Length", 0))
+    try:
+      length = int(self.headers.get("Content-Length", 0))
+    except ValueError as e:
+      raise ValueError("invalid content length") from e
+    if length < 0:
+      raise ValueError("invalid content length")
+    if length > MAX_BODY_SIZE:
+      raise BodyTooLargeError
     return self.rfile.read(length) if length else b""
 
   def _run(self, coro) -> tuple[int, bytes, str]:
@@ -360,22 +397,36 @@ class WebrtcdHandler(BaseHTTPRequestHandler):
     allowed = self._routes.get(parsed.path)
 
     try:
-      if allowed is None:
+      denied = self._authorize()
+      if denied is not None:
+        self.close_connection = True
+        result = denied
+      elif allowed is None:
         result = _json_response({"error": "not found"}, status=404)
       elif self.command not in allowed:
         result = _json_response({"error": "method not allowed"}, status=405)
-      elif parsed.path == "/schema":
-        services = parse_qs(parsed.query).get("services", [""])[0]
-        result = self._run(handle_get_schema(self.server.state, services))
-      elif parsed.path == "/stream":
-        result = self._run(handle_get_stream(self.server.state, self._read_body(), self.headers.get_content_type()))
-      else:  # /notify
+      else:
         try:
-          payload = json.loads(self._read_body())
-        except Exception:
+          body = self._read_body() if self.command in ("POST", "PUT", "PATCH") else b""
+        except BodyTooLargeError:
+          self.close_connection = True
+          result = _json_response({"error": "payload too large"}, status=413)
+        except ValueError:
+          self.close_connection = True
           result = _json_response({"error": "bad request"}, status=400)
         else:
-          result = self._run(handle_post_notify(self.server.state, payload))
+          if parsed.path == "/schema":
+            services = parse_qs(parsed.query).get("services", [""])[0]
+            result = self._run(handle_get_schema(self.server.state, services))
+          elif parsed.path == "/stream":
+            result = self._run(handle_get_stream(self.server.state, body, self.headers.get_content_type()))
+          else:  # /notify
+            try:
+              payload = json.loads(body)
+            except Exception:
+              result = _json_response({"error": "bad request"}, status=400)
+            else:
+              result = self._run(handle_post_notify(self.server.state, payload))
     except Exception as e:
       logging.getLogger("webrtcd").exception("Unhandled error handling %s", self.path)
       result = _json_response({"error": "exception", "message": f"{type(e).__name__}: {e}"}, status=500)
@@ -413,6 +464,7 @@ class WebrtcdHTTPServer(ThreadingHTTPServer):
   allow_reuse_address = True
   state: ServerState
   loop: asyncio.AbstractEventLoop
+  token: str
 
 
 async def _shutdown(server: WebrtcdHTTPServer, state: ServerState, loop: asyncio.AbstractEventLoop) -> None:
@@ -446,6 +498,7 @@ def webrtcd_thread(host: str, port: int):
   server = WebrtcdHTTPServer((host, port), WebrtcdHandler)
   server.state = state
   server.loop = loop
+  server.token = write_webrtcd_token()
 
   # serve HTTP on a daemon thread so the asyncio loop can own the main thread
   http_thread = threading.Thread(target=server.serve_forever, name="webrtcd-http", daemon=True)
@@ -468,6 +521,8 @@ def webrtcd_thread(host: str, port: int):
     loop.run_forever()
   finally:
     server.server_close()
+    with contextlib.suppress(FileNotFoundError):
+      os.unlink(webrtcd_token_path())
     loop.close()
 
 
