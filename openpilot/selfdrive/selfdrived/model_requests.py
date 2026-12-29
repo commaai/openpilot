@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from opendbc.car.structs import car
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 
 EventName = log.OnroadEvent.EventName
@@ -27,6 +28,8 @@ OFF_TIME = 1.0  # s, a request clears after its probability stays below half its
 MAX_TIME = 8.0  # s, a request clears after this even if the probability stays high
 BLINKER_HORIZON = 4.0  # s, the blinker requests look this far ahead
 BLINKER_ON_PROB = 0.20  # low, the model is rarely sure of a blinker. A higher value gives fewer requests
+BLINKER_ON_PROB_HIGHWAY = 0.10  # at highway speed the model is even less sure, for example to go back to the right after a pass
+HIGHWAY_SPEED = 55 * CV.MPH_TO_MS
 REVERSE_HORIZON = 4.0  # s
 REVERSE_ON_PROB = 0.5
 RECENT_BLINKER_TIME = 10.0  # s, no blinker request starts this soon after either blinker was on
@@ -165,6 +168,8 @@ class ModelRequests:
     for request, state, score in zip(REQUESTS, self.states, self.scores, strict=True):
       if not request.blinker and in_reverse(CS):
         state.restart()
+      if request.blinker:
+        state.on_prob = BLINKER_ON_PROB_HIGHWAY if CS.vEgo > HIGHWAY_SPEED else request.on_prob
       if state.update(score, request.done(CS), not (blinker_quiet if request.blinker else reverse_quiet)) and (enabled or not request.blinker):
         events.append(request.event)
 

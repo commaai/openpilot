@@ -3,8 +3,9 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events
-from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, MAX_TIME, OFF_TIME, ON_TIME, RECENT_BLINKER_TIME,
-                                                           RECENT_REVERSE_TIME, REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB, ModelRequests, request_score)
+from openpilot.selfdrive.selfdrived.model_requests import (BLINKER_HORIZON, BLINKER_ON_PROB, BLINKER_ON_PROB_HIGHWAY, HIGHWAY_SPEED, MAX_TIME, OFF_TIME,
+                                                           ON_TIME, RECENT_BLINKER_TIME, RECENT_REVERSE_TIME, REQUESTS, REVERSE_HORIZON, REVERSE_ON_PROB,
+                                                           ModelRequests, request_score)
 from openpilot.selfdrive.selfdrived.state import StateMachine
 
 EventName = log.OnroadEvent.EventName
@@ -200,6 +201,15 @@ def test_blinker_threshold():
   cycles = run(ModelRequests(), msg, 1.)
   assert abs(first_cycle(cycles, LEFT) * DT_CTRL - ON_TIME) < 2 * DT_CTRL
   assert first_cycle(cycles, RIGHT) is None
+
+
+def test_blinker_threshold_highway():
+  # between the two thresholds a blinker request shows only at highway speed
+  msg = requests_msg(right=(BLINKER_ON_PROB_HIGHWAY + BLINKER_ON_PROB) / 2)
+  assert first_cycle(run(ModelRequests(), msg, 1., car.CarState.new_message(vEgo=HIGHWAY_SPEED + 1.)), RIGHT) is not None
+  assert first_cycle(run(ModelRequests(), msg, 1., car.CarState.new_message(vEgo=HIGHWAY_SPEED - 1.)), RIGHT) is None
+  msg = requests_msg(right=BLINKER_ON_PROB_HIGHWAY - 0.02)
+  assert first_cycle(run(ModelRequests(), msg, 1., car.CarState.new_message(vEgo=HIGHWAY_SPEED + 1.)), RIGHT) is None
 
 
 def test_reverse_threshold():
