@@ -51,7 +51,8 @@ def build(app: Path, url: str, branch: str, commit: str | None, parent: dict | N
     path.unlink(missing_ok=True)  # the build made the last one as root
     with open(path, "wb") as f:
       f.truncate(size)
-  Installer(manifest | {"partitions": [agnos, *last]}, lambda _: Path("/dev/null"), {"system": system, "last": new}.__getitem__, show).install()
+  files = {"system": system, "last": new}
+  Installer(manifest | {"partitions": [agnos, *last]}, files.__getitem__, files.__getitem__, show).install()
   os.environ["APP_IMAGE"] = str(app.resolve())
   updated.build(system, tree, show)
   return manifest | {"build": updated.source_info(tree, url)}

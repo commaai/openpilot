@@ -421,6 +421,8 @@ class Delta:
     with open(self.source, "rb") as source:
       for n, (src, dst, size) in enumerate(self.copies):
         os.pwrite(fd, os.pread(source.fileno(), min(size, self.image.size - dst), self.source_offset + src), self.offset + dst)
+        if n % 64 == 0:
+          os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)  # starts writing it, so that fsync has less to wait for
         progress("copying", n + 1, len(self.copies))
     for _, dst, size in self.zeros:
       os.pwrite(fd, bytes(min(size, self.image.size - dst)), self.offset + dst)
@@ -438,6 +440,7 @@ class Delta:
       try:
         for future in as_completed([pool.submit(download, *r) for r in self.requests]):
           count(future.result())
+          os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
       finally:
         pool.shutdown(cancel_futures=True)
 
@@ -493,7 +496,7 @@ def checkout(url: str, branch: str, commit: str, progress: Progress, big_model: 
     update_checkout(tree, url, branch, commit, progress, big_model)
   except Exception as e:  # losing power can break it in many ways
     if subprocess.run([*GIT, "ls-remote", url, "HEAD"], cwd="/", env=os.environ | GIT_ENV, capture_output=True).returncode != 0:
-      raise  # it's just the connection. what's there already is fine
+      raise ConnectionError(str(e)) from e  # what's there already is fine
     print(f"starting over: {e}")
     subprocess.run(["sudo", "rm", "-rf", str(tree)], check=True)
     update_checkout(tree, url, branch, commit, progress, big_model)
