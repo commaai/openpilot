@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Makes a release: an image with AGNOS and openpilot, and the manifest that devices find it with.
+Makes a release: an image with openpilot, and the manifest that devices find it with. AGNOS is in there too, but that's
+the same one that os.json has.
 
   # build it, the same way a device does when it installs a source branch
-  release_image.py build system.img https://github.com/commaai/openpilot.git zerotentwo
+  release_image.py build app.img https://github.com/commaai/openpilot.git zerotentwo
 
   # add it to the store. only the blocks that aren't in the parents are new
-  release_image.py publish system.img OUT --url https://... --parent old_manifest.json
+  release_image.py publish app.img OUT --url https://... --parent old_manifest.json
 
 OUT/store has the files to upload, and OUT/manifest.json is what devices look for.
 AGNOS is published the same way, with --agnos VERSION instead of a build. Its manifest is os.json.
@@ -21,8 +22,9 @@ from pathlib import Path
 import zstandard
 
 from openpilot.system.updated import updated
-from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Image, Installer, block_hashes, fetch, sha256
+from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, PARTITIONS, ZERO_BLOCK, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
 
+APP_SIZE = 3 * 1024**3  # free space doesn't add to the download, but the updater reads all of it
 FRAME = 64  # blocks
 
 
@@ -30,36 +32,45 @@ def show(step: str, done: int, total: int) -> None:
   print(f"\r\033[K{step} {done * 100 // total}%" if total else f"\r\033[K{step}...", end="", flush=True)
 
 
-def build(system: Path, url: str, branch: str, commit: str | None) -> dict:
+def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
+  """Returns the manifest, without the app."""
   os.environ["RELEASE"] = "1"
   if not os.getenv("CERT") and not os.getenv("PANDA_DEBUG_BUILD"):
     raise ValueError("set CERT to the panda release key, or PANDA_DEBUG_BUILD=1")
   updated.CACHE.mkdir(parents=True, exist_ok=True)
   tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest().installed_from["commit"], show)
   manifest = json.loads((tree / updated.UPDATED / "os.json").read_text())
-  images = {p["name"]: system.with_name(f"{p['name']}.img") for p in manifest["partitions"]} | {"system": system}
-  for p in manifest["partitions"]:
-    with open(images[p["name"]], "wb") as f:
-      f.truncate(p["size"])
-  Installer(manifest, lambda name: Path("/dev/null"), lambda name: images[name], show).install()
+  agnos, = (p for p in manifest["partitions"] if p["name"] == "system")
+  system = app.with_name("system.img")
+  for path, size in ((system, agnos["size"]), (app, APP_SIZE)):
+    with open(path, "wb") as f:
+      f.truncate(size)
+  Installer(manifest | {"partitions": [agnos]}, lambda _: Path("/dev/null"), lambda _: system, show).install()
+  os.environ["APP_IMAGE"] = str(app.resolve())
   updated.build(system, tree, show)
-  return updated.source_info(tree, url)
+  return manifest | {"build": updated.source_info(tree, url)}
 
 
-def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents: list[dict], level: int = 19) -> dict:
-  """Returns the manifest. The store is a folder, which gets the files that are new."""
+def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents: list[dict], level: int = 19, agnos: dict | None = None) -> dict:
+  """Returns the manifest. The store is a folder, which gets the files that are new. With agnos, the image is an app for it."""
   for kind in ("packs", "images"):
     (store / kind).mkdir(parents=True, exist_ok=True)
 
   known: dict[bytes, tuple[str, int, int, int]] = {ZERO_BLOCK: ("", 0, 0, 0)}  # pack, offset, size, index in the frame
   for parent in parents:
     for p in parent["partitions"]:
-      image = Image(fetch(f"{parent['store']}/images/{p['image']}"))
+      if p.get("store", parent["store"]) != url:
+        continue
+      image = Image(fetch(f"{url}/images/{p['image']}"))
       for i in range(len(image.extents)):
         for _, h, frame, index in image.blocks(i):
           known.setdefault(h, (*image.frames[frame], index))
 
-  partitions = []
+  partitions: list[dict] = []
+  where = {}
+  if agnos is not None:
+    partitions = [{"store": agnos["store"]} | p for p in agnos["partitions"]]
+    where = {"partition": "system", "offset": next(p["size"] for p in partitions if p["name"] == "system")}
   for name, path in images.items():
     # put the new blocks in a pack
     extents: list[str] = []
@@ -92,7 +103,7 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     header = json.dumps({"size": path.stat().st_size, "extents": extents, "frames": list(frames)}).encode()
     data = zstandard.ZstdCompressor(level=level).compress(header + b"\n" + entries)
     (store / "images" / sha256(data)).write_bytes(data)
-    partitions.append({"name": name, "size": path.stat().st_size, "image": sha256(data)})
+    partitions.append({"name": name, **where, "size": path.stat().st_size, "image": sha256(data)})
     print(f"{name}: {offset / 1e6:.1f} MB of new blocks, {len(data) / 1e6:.1f} MB to list them all, " +
           f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install", flush=True)
   return {"format": 1, "store": url, "build": info, "partitions": partitions}
@@ -118,8 +129,13 @@ if __name__ == "__main__":
   if args.cmd == "build":
     args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit), indent=2) + "\n")
   else:
-    info = {"agnos": args.agnos} if args.agnos else json.loads(args.image.with_suffix(".json").read_text())
-    images = {name: args.image.with_name(f"{name}.img") for name in PARTITIONS if name != "system"}
-    images = {name: path for name, path in images.items() if path.exists()} | {"system": args.image}
-    manifest = publish(args.out / "store", args.url, info, images, [json.loads(p.read_text()) for p in args.parent], args.level)
+    if args.agnos:
+      if openpilot_offset(args.image) != args.image.stat().st_size:
+        raise ValueError("the filesystem isn't as large as the image, and its size says where openpilot starts")
+      agnos, info = None, {"agnos": args.agnos}
+      images = {name: path for name in PARTITIONS if (path := args.image.with_name(f"{name}.img")).exists()} | {"system": args.image}
+    else:
+      agnos = json.loads(args.image.with_suffix(".json").read_text())
+      info, images = agnos["build"], {"app": args.image}
+    manifest = publish(args.out / "store", args.url, info, images, [json.loads(p.read_text()) for p in args.parent], args.level, agnos)
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

@@ -24,7 +24,9 @@ from tools.release import update_api
 from tools.release.release_image import publish
 
 MB = 1024 * 1024
-SYSTEM_SIZE = 48 * MB
+SLOT_SIZE = 48 * MB
+AGNOS_SIZE = 16 * MB
+APP_SIZE = 24 * MB
 OPENPILOT = {"version": "1.0", "release_notes": "Better", "git_commit": "0" * 40, "git_branch": "master", "git_origin": COMMA, "git_commit_date": "1 1",
              "build_style": "release"}
 
@@ -42,12 +44,13 @@ BUILD = """#!/bin/sh
 set -e
 [ "$1" != can_build ] || exec grep -q for-this-agnos "$(dirname "$0")/os.json"
 [ "$1" = slot ] || exec touch "$(dirname "$0")/../../../.git/built_here"
+offset=$(dumpe2fs -h "$2" 2>/dev/null | awk '/^Block count:/ {n=$3} /^Block size:/ {printf "%d", n*$3}')
+mkfs.ext4 -qF -b4096 -E "nodiscard,offset=$offset" "$2" 5000
 mkdir -p "$4/slot"
-mount "$2" "$4/slot"
+mount -o "loop,offset=$offset" "$2" "$4/slot"
 echo "progress: 50"
-rm -rf "$4/slot/openpilot"
-cp -a "$(git -c safe.directory='*' -C "$(dirname "$0")" rev-parse --show-toplevel)" "$4/slot/openpilot"
-echo built > "$4/slot/openpilot/output"
+cp -a "$(git -c safe.directory='*' -C "$(dirname "$0")" rev-parse --show-toplevel)/." "$4/slot"
+echo built > "$4/slot/output"
 umount "$4/slot"
 """
 
@@ -114,11 +117,12 @@ class TestUpdated(unittest.TestCase):
     (self.tmp / "slots/booted").write_text("a")
     (self.tmp / "slots/active").write_text("a")
     for slot in "ab":
-      for name, size in (("boot", 2 * MB), ("system", SYSTEM_SIZE)):
+      for name, size in (("boot", 2 * MB), ("system", SLOT_SIZE)):
         with open(partition(name, slot), "wb") as f:
           f.truncate(size)
 
     self.files = {"agnos": os.urandom(8 * MB), "openpilot/model": os.urandom(4 * MB), "openpilot/code": os.urandom(10000)}
+    self.agnos_size = AGNOS_SIZE
     self.kernel = os.urandom(MB + 1234)  # not a multiple of the block size, like xbl
     git("init", "-q", str(self.tmp / "remote"))
     git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.tmp / "remote")
@@ -138,18 +142,28 @@ class TestUpdated(unittest.TestCase):
     git("branch", "-M", branch, cwd=remote)
     return Target(f"file://{remote}", branch)
 
-  def publish(self, parents: tuple[dict, ...] = ()) -> dict:
-    """Makes an image with self.files."""
-    root = self.tmp / "root"
+  def make_image(self, name: str, files: dict[str, bytes], size: int) -> Path:
+    root, image = self.tmp / "root", self.tmp / f"{name}.img"
     shutil.rmtree(root, ignore_errors=True)
-    for name, data in self.files.items():
-      (root / name).parent.mkdir(parents=True, exist_ok=True)
-      (root / name).write_bytes(data)
-    self.image, kernel = self.tmp / "system.img", self.tmp / "boot.img"
-    self.image.unlink(missing_ok=True)
-    subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-d", root, self.image, f"{SYSTEM_SIZE // 1024}k"], check=True)
-    kernel.write_bytes(self.kernel)
-    return publish(self.tmp / "store", self.url, {"openpilot": OPENPILOT}, {"boot": kernel, "system": self.image}, list(parents), level=1)
+    root.mkdir()
+    for file, data in files.items():
+      (root / file).write_bytes(data)
+    image.unlink(missing_ok=True)
+    # these are the same every time, like a real AGNOS that's only built once
+    subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-U", "1" * 8 + "-1111-1111-1111-" + "1" * 12, "-E", "hash_seed=" + "1" * 8 +
+                    "-1111-1111-1111-" + "1" * 12, "-d", root, image, f"{size // 1024}k"], check=True, env=os.environ | {"SOURCE_DATE_EPOCH": "1"})
+    return image
+
+  def publish_agnos(self) -> dict:
+    self.agnos = self.make_image("system", {"agnos": self.files["agnos"]}, self.agnos_size)
+    (kernel := self.tmp / "boot.img").write_bytes(self.kernel)
+    return publish(self.tmp / "store", self.url, {"agnos": "1"}, {"boot": kernel, "system": self.agnos}, [], level=1)
+
+  def publish(self, parents: tuple[dict, ...] = ()) -> dict:
+    """Makes a release with self.files."""
+    agnos = self.publish_agnos()
+    app = self.make_image("app", {k.removeprefix("openpilot/"): v for k, v in self.files.items() if k != "agnos"}, APP_SIZE)
+    return publish(self.tmp / "store", self.url, {"openpilot": OPENPILOT}, {"app": app}, list(parents), level=1, agnos=agnos)
 
   def push_release(self, *parents: dict) -> tuple[Target, dict]:
     manifest = self.publish(parents)
@@ -163,7 +177,7 @@ class TestUpdated(unittest.TestCase):
     return Target(COMMA, branch)
 
   def push_source(self, code: str) -> Target:
-    return self.push("master", {"openpilot/system/updated/os.json": json.dumps(self.publish()), "openpilot/system/updated/build.sh": BUILD,
+    return self.push("master", {"openpilot/system/updated/os.json": json.dumps(self.publish_agnos()), "openpilot/system/updated/build.sh": BUILD,
                                 "openpilot/common/version.h": '#define V "2.0"', "RELEASES.md": "New\n\nOld", "code": code})
 
   # *** what the device does ***
@@ -173,7 +187,10 @@ class TestUpdated(unittest.TestCase):
     return updated.current_slot()
 
   def read(self, slot: str, name: str) -> bytes:
-    return subprocess.check_output(["debugfs", "-R", f"cat {name}", partition("system", slot)], stderr=subprocess.DEVNULL)
+    system = str(partition("system", slot))
+    if name.startswith("openpilot/"):
+      system += f"?offset={updated.openpilot_offset(partition('system', slot))}"
+    return subprocess.check_output(["debugfs", "-R", f"cat {name.removeprefix('openpilot/')}", system], stderr=subprocess.DEVNULL)
 
   def assert_untouched(self) -> None:
     """The next boot is this slot, and the bootloader never tries the other one."""
@@ -191,7 +208,10 @@ class TestUpdated(unittest.TestCase):
     info = json.loads(self.read(slot, "openpilot/build.json"))
     self.assertEqual(info["installed_from"], target.latest().installed_from)
     self.assertEqual(staged(), info)
-    subprocess.run(["e2fsck", "-fn", partition("system", slot)], check=True, capture_output=True)
+    # AGNOS is exactly what we published
+    agnos, system = self.agnos.read_bytes(), partition("system", slot)
+    self.assertEqual(system.read_bytes()[:len(agnos)], agnos)
+    subprocess.run(["e2fsck", "-fn", f"{system}?offset={len(agnos)}"], check=True, capture_output=True)
 
   def test_updates(self):
     # out of the box
@@ -237,12 +257,12 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
     self.assertEqual(Target.of(tree), master)
 
-    # most of a release is in there too
+    # back to a release. it's the same AGNOS, so only openpilot gets downloaded
     Store.sent = 0
     release, _ = self.push_release(first)
     install(release, progress)
     self.assert_installed("a", release)
-    self.assertLess(Store.sent, MB)
+    self.assertLess(Store.sent, 5 * MB)
 
   def test_power_loss(self):
     """At any point, we stay on what we have. The next attempt finishes it, without downloading everything again."""
@@ -253,7 +273,7 @@ class TestUpdated(unittest.TestCase):
             if s == step and done >= total // 2:
               os.kill(os.getpid(), signal.SIGKILL)
           # something to copy
-          with open(partition("system", "a"), "r+b") as f, open(self.image, "rb") as image:
+          with open(partition("system", "a"), "r+b") as f, open(self.agnos, "rb") as image:
             f.write(image.read(2 * MB))
           with open(partition("system", "b"), "r+b") as f:
             f.write(bytes(4 * MB))
@@ -269,6 +289,64 @@ class TestUpdated(unittest.TestCase):
       install(target, lambda *_: None)
       self.assert_installed("b", target)
       self.assertLess(Store.sent, 5 * MB)
+
+  def test_layout(self):
+    """Where openpilot is only depends on AGNOS, and can be different in every slot."""
+    release, first = self.push_release()
+    install(release, lambda *_: None)
+    self.reboot()
+    model = self.files["openpilot/model"]
+    for slot, size in ("a", 20 * MB), ("b", 12 * MB):
+      self.agnos_size = size
+      release, _ = self.push_release(first)
+      Store.sent = 0
+      install(release, lambda *_: None)
+      self.assert_installed(slot, release)
+      self.assertEqual(updated.openpilot_offset(partition("system", slot)), size)
+      self.assertLess(Store.sent, MB)  # it moved, but it's not downloaded again
+      self.assertEqual(self.read(slot, "openpilot/model"), model)
+      self.reboot()
+
+    # the manifest has to say the same as AGNOS
+    manifest = json.loads(json.dumps(self.publish()))
+    manifest["partitions"][-1]["offset"] += MB
+    with self.assertRaises(subprocess.CalledProcessError):
+      install(self.release(manifest), lambda *_: None)
+    self.assertIsNone(staged())
+
+  def test_factory_reset(self):
+    release, _ = self.push_release()
+    for _ in range(2):
+      install(release, lambda *_: None)
+      self.reboot()
+    userdata, trigger = self.tmp / "slots/userdata", self.tmp / "trigger"
+    userdata.write_bytes(bytes(8 * MB))
+    self.enterContext(mock.patch.object(updated, "USERDATA", userdata))
+    self.enterContext(mock.patch.object(updated, "RESET_TRIGGER", trigger))
+
+    def mounts(system: Path, offset: int) -> bool:
+      return subprocess.run(["sudo", "unshare", "--mount", "mount", "-o", f"ro,loop,offset={offset}", system, "/mnt"], capture_output=True,
+                            check=False).returncode == 0
+    systems = [partition("system", slot) for slot in "ab"]
+    self.assertTrue(all(mounts(s, AGNOS_SIZE) for s in systems))
+
+    # it's not done until everything is, and starts again if it was interrupted
+    with mock.patch.object(updated, "USERDATA", self.tmp / "nope"), self.assertRaises(subprocess.CalledProcessError):
+      updated.factory_reset()
+    self.assertTrue(trigger.exists())
+    updated.factory_reset()
+    self.assertEqual(userdata.read_bytes()[1080:1082], b"\x53\xef")
+    for s in systems:
+      self.assertFalse(mounts(s, AGNOS_SIZE))
+      self.assertTrue(mounts(s, 0))
+      self.assertEqual(s.read_bytes()[:AGNOS_SIZE], self.agnos.read_bytes())
+
+    # setup doesn't have to download much after this
+    shutil.rmtree(updated.CACHE)
+    Store.sent = 0
+    install(release, lambda *_: None)
+    self.assert_installed("b" if updated.current_slot() == "a" else "a", release)
+    self.assertLess(Store.sent, 2 * MB)
 
   def test_problems(self):
     release, manifest = self.push_release()
@@ -300,7 +378,7 @@ class TestUpdated(unittest.TestCase):
       assert_fails("no label")
     self.assert_untouched()
     with mock.patch.object(updated.Image, "blocks", lambda self, extent: iter(())):  # nothing gets written
-      partition("system", "b").write_bytes(bytes(SYSTEM_SIZE))
+      partition("system", "b").write_bytes(bytes(SLOT_SIZE))
       assert_fails("wrong after writing")
     self.assert_untouched()
     Store.corrupt = True

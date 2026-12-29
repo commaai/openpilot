@@ -29,13 +29,13 @@ echo "[-] building T=$SECONDS"
 if [ -z "$PANDA_DEBUG_BUILD" ]; then
   export CERT=/data/pandaextra/certs/release
 fi
-tools/release/release_image.py build "$OUT/system.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT"
+tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT"
 
 echo "[-] testing T=$SECONDS"
 sudo mkdir -p /tmp/release
-sudo mount -o loop,ro "$OUT/system.img" /tmp/release
+sudo mount -o loop,ro "$OUT/app.img" /tmp/release
 trap 'sudo umount /tmp/release' EXIT
-(cd /tmp/release/openpilot && source .venv/bin/activate && PYTHONPATH="$PWD" RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@")
+(cd /tmp/release && source .venv/bin/activate && PYTHONPATH="$PWD" RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@")
 sudo umount /tmp/release
 trap - EXIT
 
@@ -55,7 +55,7 @@ PARENTS=()
 for parent in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
   if [ -f "$parent" ]; then PARENTS+=(--parent "$parent"); fi
 done
-tools/release/release_image.py publish "$OUT/system.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
+tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
 
 # the store goes first, so that what's in a manifest can always be downloaded
 "${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"

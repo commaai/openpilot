@@ -3,6 +3,11 @@
 The updater. The device has two slots, and each has a full copy of AGNOS and openpilot. We run from one, and
 updates are written to the other one, which starts on the next boot.
 
+A slot's system partition has AGNOS, and then openpilot. That's its own filesystem, which AGNOS mounts at /openpilot:
+
+  | AGNOS (never changes) | openpilot, and build.json | unused |
+                          ^ where AGNOS's filesystem ends. every slot can have this somewhere else
+
 There are two things to install
  - a channel: an image with AGNOS and openpilot. The manifest that says where to download it comes from our API
  - any other branch: a git checkout. os.json is the manifest for the AGNOS it runs on, and build.sh builds it on that
@@ -21,7 +26,6 @@ import argparse
 import contextlib
 import datetime
 import fcntl
-import functools
 import hashlib
 import http.client
 import json
@@ -66,6 +70,8 @@ ABCTL = "abctl"
 CACHE = Path("/data/updater")
 CHECKOUT = Path("/data/openpilot")
 SETUP_DONE = Path("/data/setup_done")  # AGNOS runs setup without this
+RESET_TRIGGER = Path("/data/__system_reset__")  # AGNOS runs reset with this
+USERDATA = SLOTS / "userdata"
 LOCK = "/tmp/updater.lock"
 UPDATED = "openpilot/system/updated"
 
@@ -90,6 +96,16 @@ def partition(name: str, slot: str) -> Path:
   if name not in PARTITIONS:
     raise ValueError(f"{name} can't be updated")
   return SLOTS / f"{name}_{slot}"
+
+
+def openpilot_offset(system: Path) -> int | None:
+  """AGNOS does the same to find it. Don't use a number from anywhere else."""
+  with open(system, "rb") as f:
+    superblock = f.read(2048)[1024:]
+  if superblock[56:58] != b"\x53\xef":  # not ext4
+    return None
+  low, block_size, features, high = (struct.unpack_from("<I", superblock, i)[0] for i in (4, 24, 96, 336))
+  return (low | (high << 32 if features & 0x80 else 0)) * (1024 << block_size)
 
 
 def boot_from(slot: str) -> None:
@@ -129,6 +145,9 @@ def read_json(path: Path) -> Any:
 #
 # Block hashes are short since they're most of a small update. They're only for finding blocks: what gets
 # installed is checked with the sha256 of every extent. Those are in the image's file, and the manifest has its sha256.
+#
+# An image is for the partition with its name, from the start. "partition" and "offset" are for when it's not, like
+# openpilot's. "store" is for when it's in another store.
 
 BLOCK = 4096
 EXTENT = 256 * BLOCK
@@ -178,8 +197,11 @@ def fetch(url: str, start: int = 0, size: int | None = None, attempts: int = 10)
 @dataclass
 class Partition:
   image: Image
+  store: str
   source: Path  # in the slot we're running from
   target: Path
+  source_offset: int
+  target_offset: int
   changed: list[int] = field(default_factory=list)                 # extents that aren't in the target yet
   copies: list[tuple[int, int, int]] = field(default_factory=list)  # offset in the source, offset in the target, size
   zeros: list[int] = field(default_factory=list)
@@ -193,44 +215,49 @@ class Installer:
     """Works out what to copy and what to download, without writing anything."""
     if manifest["format"] != 1:
       raise ValueError("this needs a newer updater")
-    self.store, self.progress = manifest["store"], progress
+    self.progress = progress
     self.partitions: list[Partition] = []
     self.requests: list[tuple[Partition, str, int, int, list[int]]] = []  # partition, pack, offset, size, frames in it
+    self.total = sum(p["size"] for p in manifest["partitions"])
     for p in manifest["partitions"]:
-      if sha256(data := fetch(f"{self.store}/images/{p['image']}")) != p["image"]:
+      store, name, offset = p.get("store", manifest["store"]), p.get("partition", p["name"]), p.get("offset", 0)
+      if sha256(data := fetch(f"{store}/images/{p['image']}")) != p["image"]:
         raise ValueError("corrupt download")
-      part = Partition(Image(data), source(p["name"]), target(p["name"]))
+      # what we're running can have it at another offset
+      part = Partition(Image(data), store, source(name), target(name), offset and (openpilot_offset(source(name)) or offset), offset)
       self._plan(part)
       self.partitions.append(part)
     self.download_size = sum(size for _, _, _, size, _ in self.requests)
 
-  def _hash(self, path: Path, size: int, extents: list[int], f: Callable[[bytes], Any], report: Callable[[int, int], None]) -> dict[int, Any]:
+  def _hash(self, path: Path, offset: int, size: int, extents: list[int], f: Callable[[bytes], Any], report: Callable[[int, int], None]) -> dict[int, Any]:
     with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
-      size = min(size, file.seek(0, os.SEEK_END))
+      size = min(size, file.seek(0, os.SEEK_END) - offset)
       extents = [i for i in extents if i * EXTENT < size]
       out = {}
-      for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), i * EXTENT)), extents), strict=True):
+      for i, h in zip(extents, pool.map(lambda i: f(os.pread(file.fileno(), min(EXTENT, size - i * EXTENT), offset + i * EXTENT)), extents), strict=True):
         out[i] = h
         report(len(out), len(extents))
       return out
 
   def _plan(self, p: Partition) -> None:
     def report(step: int) -> Callable[[int, int], None]:
-      return lambda done, total: self.progress("checking", step * 100 + done * 100 // total, 300)
+      return lambda done, total: self.progress("checking", before + image.size * (step * total + done) // (3 * total), self.total)
 
     image, extents = p.image, list(range(len(p.image.extents)))
+    before = sum(other.image.size for other in self.partitions)
     with open(p.target, "rb") as f:
-      if f.seek(0, os.SEEK_END) < image.size:
+      if f.seek(0, os.SEEK_END) < p.target_offset + image.size:
         raise ValueError("this doesn't fit in the slot")
-    target = self._hash(p.target, image.size, extents, sha256, report(0))
+    target = self._hash(p.target, p.target_offset, image.size, extents, sha256, report(0))
     p.changed = [i for i in extents if target[i] != image.extents[i]]
     if not p.changed:
       return
 
     # most of it is the same, in the same place. looking for what moved is slow, so only do it for the rest
-    source = self._hash(p.source, image.size, extents, sha256, report(1))
+    source = self._hash(p.source, p.source_offset, image.size, extents, sha256, report(1))
     moved: dict[bytes, int] = {}
-    for i, hashes in self._hash(p.source, image.size, [i for i, h in source.items() if h != image.extents[i]], block_hashes, report(2)).items():
+    different = [i for i, h in source.items() if h != image.extents[i]]
+    for i, hashes in self._hash(p.source, p.source_offset, image.size, different, block_hashes, report(2)).items():
       moved.update((h, i * EXTENT + n * BLOCK) for n, h in enumerate(hashes))
     for i in p.changed:
       if source.get(i) == image.extents[i]:
@@ -259,14 +286,18 @@ class Installer:
     fds: dict[Path, int] = {}
     try:
       for p in self.partitions:
-        fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
+        if p.target not in fds:
+          fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
       self._copy(fds)
       self._download(fds)
-      for p in self.partitions:
+      changed = sum(len(p.changed) for p in self.partitions)
+      for n, p in enumerate(self.partitions):
+        before = sum(len(other.changed) for other in self.partitions[:n])
         # check what's really there, and not what's still in memory
         os.fsync(fds[p.target])
         os.posix_fadvise(fds[p.target], 0, 0, os.POSIX_FADV_DONTNEED)
-        written = self._hash(p.target, p.image.size, p.changed, sha256, functools.partial(self.progress, "verifying"))
+        written = self._hash(p.target, p.target_offset, p.image.size, p.changed, sha256,
+                             lambda done, _, before=before: self.progress("verifying", before + done, changed))
         if any(written[i] != p.image.extents[i] for i in p.changed):
           raise ValueError(f"{p.target.name} is wrong after writing it")
     finally:
@@ -274,22 +305,23 @@ class Installer:
         os.close(fd)
 
   def _copy(self, fds: dict[Path, int]) -> None:
+    done, total = 0, sum(len(p.copies) for p in self.partitions)
     for p in self.partitions:
       with open(p.source, "rb") as source:
-        for n, (src, dst, size) in enumerate(p.copies):
-          os.pwrite(fds[p.target], os.pread(source.fileno(), min(size, p.image.size - dst), src), dst)
-          self.progress("copying", n + 1, len(p.copies))
+        for src, dst, size in p.copies:
+          os.pwrite(fds[p.target], os.pread(source.fileno(), min(size, p.image.size - dst), p.source_offset + src), p.target_offset + dst)
+          self.progress("copying", done := done + 1, total)
       for offset in p.zeros:
-        os.pwrite(fds[p.target], bytes(min(BLOCK, p.image.size - offset)), offset)
+        os.pwrite(fds[p.target], bytes(min(BLOCK, p.image.size - offset)), p.target_offset + offset)
 
   def _download(self, fds: dict[Path, int]) -> None:
     def run(p: Partition, pack: str, start: int, size: int, frames: list[int]) -> int:
-      data = fetch(f"{self.store}/packs/{pack}", start, size)
+      data = fetch(f"{p.store}/packs/{pack}", start, size)
       for frame in frames:
         _, offset, length = p.image.frames[frame]
         blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + length])
         for index, dst in p.downloads[frame]:
-          os.pwrite(fds[p.target], blocks[index * BLOCK:(index + 1) * BLOCK], dst)
+          os.pwrite(fds[p.target], blocks[index * BLOCK:(index + 1) * BLOCK], p.target_offset + dst)
       return size
 
     done = 0
@@ -376,8 +408,8 @@ def source_info(tree: Path, url: str) -> dict:
 
 
 def build(system: Path, tree: Path, progress: Progress) -> None:
-  """Adds openpilot to a system that only has AGNOS. This runs the new version's script."""
-  options = [f"{k}={os.environ[k]}" for k in ("RELEASE", "JOBS", "CERT", "PANDA_DEBUG_BUILD") if k in os.environ]
+  """Puts openpilot after AGNOS. This runs the new version's script."""
+  options = [f"{k}={os.environ[k]}" for k in ("RELEASE", "APP_IMAGE", "JOBS", "CERT", "PANDA_DEBUG_BUILD") if k in os.environ]
   # its mounts are gone when it exits, no matter how. with its own session, it can kill everything it started
   run(["sudo", "unshare", "--mount", "setsid", "--wait", "nice", "-n19", "env", *options,
        str(tree / UPDATED / "build.sh"), "slot", str(system), str(os.getuid()), str(CACHE)], "building", progress)
@@ -386,8 +418,8 @@ def build(system: Path, tree: Path, progress: Progress) -> None:
 def label(system: Path, info: dict) -> None:
   """The last step. An image doesn't know what branch it's for: staging and release can be the same one."""
   (CACHE / "slot").mkdir(exist_ok=True)
-  script = 'set -e; mount -o noatime "$0" "$1"; cat > "$1/openpilot/build.json"; umount "$1"'
-  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(system), str(CACHE / "slot")],
+  script = 'set -e; mount -o "noatime,loop,offset=$2" "$0" "$1"; cat > "$1/build.json"; umount "$1"'
+  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(system), str(CACHE / "slot"), str(openpilot_offset(system))],
                  input=json.dumps(info, indent=2) + "\n", encoding="utf8", check=True)
 
 
@@ -554,6 +586,24 @@ def leave_checkout() -> None:
   """What's in the slot starts after this. Nobody's work gets deleted."""
   CHECKOUT.rename(CHECKOUT.with_name(f"{CHECKOUT.name}-{datetime.datetime.now():%Y-%m-%d--%H-%M-%S}"))
   os.sync()
+
+
+# *** factory reset ***
+
+def factory_reset() -> None:
+  """Only AGNOS is left after this, and it starts setup. If it's interrupted, the next boot asks to reset again."""
+  with contextlib.suppress(OSError):  # /data could be broken, that's also a reason to reset
+    RESET_TRIGGER.touch()
+    os.sync()
+  for slot in "ab":
+    system = partition("system", slot)
+    if (offset := openpilot_offset(system)) is not None:
+      with open(system, "r+b") as f:
+        f.seek(offset)
+        f.write(bytes(EXTENT))  # it doesn't mount without this. the rest makes the next install a small download
+        os.fsync(f.fileno())
+  subprocess.run(["sudo", "umount", str(USERDATA)], check=False)
+  subprocess.run(["sudo", "mkfs.ext4", "-qF", str(USERDATA)], check=True)
 
 
 # *** the process that manager runs while offroad ***

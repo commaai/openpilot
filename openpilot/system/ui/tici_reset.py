@@ -12,8 +12,8 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
+from openpilot.system.updated.updated import factory_reset
 
-USERDATA = "/dev/disk/by-partlabel/userdata"
 TIMEOUT = 3*60
 
 
@@ -48,14 +48,11 @@ class Reset(Widget):
     if PC:
       return
 
-    # Removing data and formatting
-    rm = subprocess.run("sudo rm -rf /data/*", shell=True).returncode
-    subprocess.run(f"sudo umount {USERDATA}", shell=True)
-    fmt = subprocess.run(f"yes | sudo mkfs.ext4 {USERDATA}", shell=True).returncode
-
-    if rm == 0 or fmt == 0:
-      subprocess.run("sudo reboot", shell=True)
-    else:
+    try:
+      factory_reset()
+      self._reboot()
+    except Exception as e:
+      print(f"reset failed: {e!r}")
       self._reset_state = ResetState.FAILED
 
   def _start_reset(self):

@@ -15,7 +15,7 @@ from pathlib import Path
 from openpilot.common.channels import get_device_type
 from openpilot.system.updated import updated
 from openpilot.system.updated.test_updated import Store
-from openpilot.system.updated.updated import PARTITIONS, Target
+from openpilot.system.updated.updated import Target
 from tools.release.release_image import build, publish, show
 from tools.release.update_api import make_server
 
@@ -30,12 +30,11 @@ def main() -> None:
 
   store = args.dir / "store"
   store.mkdir(parents=True, exist_ok=True)
-  info = build(args.dir / "system.img", args.url, args.branch, args.commit)
+  agnos = build(args.dir / "app.img", args.url, args.branch, args.commit)
 
   server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Store, directory=store))
   url = f"http://127.0.0.1:{server.server_port}"
-  images = {name: path for name in PARTITIONS if (path := args.dir / f"{name}.img").exists()}
-  manifest = publish(store, url, info, images, [], level=1)
+  manifest = publish(store, url, agnos["build"], {"app": args.dir / "app.img"}, [], level=1, agnos=agnos)
 
   target = Target.parse("nightly")
   path = store / f"manifests/{target.branch}/{get_device_type()}.json"

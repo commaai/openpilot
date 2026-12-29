@@ -5,7 +5,7 @@
 #   build.sh check      is there nothing left to do? launch_openpilot.sh runs this on every boot
 #   build.sh can_build  can it be done here? if not, openpilot has to be installed again
 #   build.sh image      do it, and get it ready for a read-only image. with RELEASE=1, also remove what isn't needed to run
-#   build.sh slot       check out and build in a slot with AGNOS in it. updated.py runs this
+#   build.sh slot       build in a slot with AGNOS in it. updated.py runs this
 set -e
 
 UPDATED="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
@@ -70,6 +70,11 @@ case "$1" in
   slot)
     # root runs this, with its own mounts and session. the updater that's calling can be older than this file
     DEVICE="$2" USER_ID="$3" CACHE="$4" SLOT="$4/slot"
+    # openpilot goes after AGNOS. a release has its own file for it
+    APP="$DEVICE"
+    OFFSET="$(dumpe2fs -h "$DEVICE" 2>/dev/null | awk '/^Block count:/ {n=$3} /^Block size:/ {printf "%d", n*$3}')"
+    if [ -n "$APP_IMAGE" ]; then APP="$APP_IMAGE" OFFSET=0; fi
+    if [ -b "$APP" ]; then SIZE="$(blockdev --getsize64 "$APP")"; else SIZE="$(stat -c %s "$APP")"; fi
     # stdin closes when the updater is gone. everything in this session stops then
     exec 3<&0
     (read -r <&3 || kill -9 0) &
@@ -77,9 +82,10 @@ case "$1" in
 
     echo "step: copying"
     mkdir -p "$SLOT"
-    mount -o noatime "$DEVICE" "$SLOT"
-    rm -rf "$SLOT/openpilot"
-    mkdir "$SLOT/openpilot"
+    mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -E "nodiscard,offset=$OFFSET" "$APP" "$(((SIZE - OFFSET) / 4096))"
+    mount -o ro,noload "$DEVICE" "$SLOT"
+    mount -o "noatime,loop,offset=$OFFSET" "$APP" "$SLOT/openpilot"
+    rmdir "$SLOT/openpilot/lost+found"
     cp -a "$ROOT/." "$SLOT/openpilot"
     rm -rf "$SLOT/openpilot/.venv"  # it has the path it was made for
 
@@ -105,9 +111,9 @@ case "$1" in
 
     if [ -n "$RELEASE" ]; then
       # deleted files are still in the image, and would be downloaded
-      dd if=/dev/zero of="$SLOT/zero" bs=1M status=none 2>/dev/null || true
-      sync "$SLOT/zero"
-      rm "$SLOT/zero"
+      dd if=/dev/zero of="$SLOT/openpilot/zero" bs=1M status=none 2>/dev/null || true
+      sync "$SLOT/openpilot/zero"
+      rm "$SLOT/openpilot/zero"
     fi
     umount --recursive "$SLOT"
     ;;
