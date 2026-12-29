@@ -1,6 +1,7 @@
 import subprocess
 import time
 import datetime
+from openpilot.common.channels import CHANNELS
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.ui_state import device, ui_state
@@ -106,7 +107,7 @@ class SoftwareLayout(Widget):
     self._download_btn.set_visible(ui_state.is_offroad() and not paused)
 
     updater_state = ui_state.params.get("UpdaterState") or "idle"
-    failed_count = ui_state.params.get("UpdateFailedCount") or 0
+    error = ui_state.params.get("LastUpdateException")
     fetch_available = ui_state.params.get_bool("UpdaterFetchAvailable")
     update_available = ui_state.params.get_bool("UpdateAvailable")
 
@@ -118,8 +119,8 @@ class SoftwareLayout(Widget):
       self._download_btn.action_item.set_enabled(False)
       self._download_btn.action_item.set_value(updater_state)
     else:
-      if failed_count > 0:
-        self._download_btn.action_item.set_value((ui_state.params.get("LastUpdateException") or tr("failed to check for update")).split("\n")[0])
+      if error:
+        self._download_btn.action_item.set_value(error.split("\n")[0])
         self._download_btn.action_item.set_text(tr("CHECK"))
       elif fetch_available:
         self._download_btn.action_item.set_value(tr("update available"))
@@ -196,7 +197,7 @@ class SoftwareLayout(Widget):
 
   def _on_select_branch(self):
     current_target = ui_state.params.get("UpdaterTargetBranch") or ""
-    branches = str(ui_state.params.get("UpdaterAvailableBranches") or "").split(",")
+    branches = [c.shown for c in CHANNELS]
     if current_target not in branches:
       branches.insert(0, current_target)
     other = tr("Other branch...")

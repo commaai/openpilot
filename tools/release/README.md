@@ -109,7 +109,7 @@ Test on both comma 3X and comma four.
 
 ## how devices find a release
 
-A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, until one works:
+A device asks `API` in `updated.py` for its channel's manifest:
 
 | | |
 |---|---|
@@ -119,4 +119,4 @@ A device asks each of `ENDPOINTS` in `updated.py` for its channel's manifest, un
 `update_api.py` is the API, and all it does is send that file. For a rollout, it can send the previous one to some of the devices.
 
 - A device always installs what it's given, also if that's older. To roll back, upload the old manifest again.
-- The mirror is the `manifests` branch. It's only for when the API is gone for good, like if we lose the domain: devices start using it after a week without the API. It doesn't have to follow rollouts, but setup also uses it when the API is down.
+- `MIRROR` is the `manifests` branch. It's only for when the API is gone for good, like if we lose the domain: devices start using it after a week without the API. It doesn't have to follow rollouts, but setup also uses it when the API is down.

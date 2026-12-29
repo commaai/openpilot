@@ -4,6 +4,7 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.common.channels import CHANNELS
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
@@ -112,8 +113,7 @@ class CheckUpdateButton(BigButton):
       return
 
     updater_state = ui_state.params.get("UpdaterState") or "idle"
-    failed_count = ui_state.params.get("UpdateFailedCount") or 0
-    failed = int(failed_count) > 0
+    error = ui_state.params.get("LastUpdateException")
 
     if updater_state != "idle":  # it also updates without a tap
       self._state = UpdaterState.UPDATER_RESPONDING
@@ -146,9 +146,9 @@ class CheckUpdateButton(BigButton):
 
     elif self._state == UpdaterState.IDLE:
       self.set_rotate_icon(False)
-      if failed:
+      if error:
         self.set_enabled(True)  # allow retry when failure came from updater param
-        error = (ui_state.params.get("LastUpdateException") or "failed to update").split("\n")[0]
+        error = error.split("\n")[0]
         if self.get_value() != error:
           self.set_value(error)
           self.set_icon(None)  # it needs the space
@@ -208,7 +208,7 @@ class BranchSelectPage(NavScroller):
 
     params = ui_state.params
     current_target = params.get("UpdaterTargetBranch") or ""
-    branches = (params.get("UpdaterAvailableBranches") or "").split(",")
+    branches = [c.shown for c in CHANNELS]
     if current_target not in branches:
       branches.insert(0, current_target)
 
@@ -248,9 +248,6 @@ class TargetBranchButton(BigButton):
       self.set_value(target)
 
   def _on_click(self):
-    if not ui_state.params.get("UpdaterAvailableBranches"):
-      gui_app.push_widget(BigDialog("", tr("Failed to get available branches. Ensure you're connected to the internet and try again.")))
-      return
     gui_app.push_widget(BranchSelectPage(self._on_select))
 
   def _on_select(self, branch: str):

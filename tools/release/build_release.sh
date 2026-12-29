@@ -34,18 +34,18 @@ function get_manifests() {
   mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
 }
 
-# deltas are from what's released now, and the image is made from the last one
+# the image is made from the last one. updates only download what's different then
 get_manifests
-PARENTS=()
-for parent in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
-  if [ -f "$parent" ]; then PARENTS+=(--parent "$parent"); fi
+PARENT=()
+for manifest in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
+  if [ -f "$manifest" ]; then PARENT=(--parent "$manifest"); fi
 done
 
 echo "[-] building T=$SECONDS"
 if [ -z "$PANDA_DEBUG_BUILD" ]; then
   export CERT=/data/pandaextra/certs/release
 fi
-tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT" "${PARENTS[@]:0:2}"
+tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT" "${PARENT[@]}"
 
 echo "[-] testing T=$SECONDS"
 sudo mkdir -p /tmp/release
@@ -56,7 +56,7 @@ sudo umount /tmp/release
 trap - EXIT
 
 echo "[-] publishing T=$SECONDS"
-tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
+tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL"
 
 # the store goes first, so that what's in a manifest can always be downloaded
 "${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"

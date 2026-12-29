@@ -30,7 +30,7 @@ function is_right_agnos() {
 function limit_memory() {
   # without this, a build that needs too much freezes the whole device. with it, something in the build gets killed instead.
   # openpilot is at -500, and at that score the kernel kills the shell just as likely as a large compiler
-  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {printf \"%dK\", \$2 - 300000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs && echo 0 > "/proc/$0/oom_score_adj"' "$1"
+  sudo sh -c 'cd /sys/fs/cgroup && mkdir -p build && awk "/MemAvailable/ {m = \$2 - 300000; printf \"%dK\", m > 100000 ? m : 100000}" /proc/meminfo > build/memory.max && echo "$0" > build/cgroup.procs && echo 0 > "/proc/$0/oom_score_adj"' "$1"
 }
 
 function build() {
@@ -42,7 +42,7 @@ function build() {
   # losing power leaves empty files in scons's cache, and it would use those, or give up on its lock
   find /data/scons_cache -type f -size 0 -delete 2>/dev/null || true
   # some files need 1 GB to compile. if it was too much, what's done stays done
-  scons -j"${JOBS:-4}" || scons -j2 || scons -j1
+  scons -j4 || scons -j2 || scons -j1
 }
 
 case "$1" in
@@ -80,7 +80,7 @@ case "$1" in
     fi
     # neither can python's caches. checked-hash doesn't depend on timestamps, and notices edits
     find . -name __pycache__ -prune -exec rm -rf {} +
-    python -W ignore -m compileall -qq -j "${JOBS:-6}" --invalidation-mode checked-hash . || true
+    python -W ignore -m compileall -qq -j6 --invalidation-mode checked-hash . || true
     ;;
 
   slot)

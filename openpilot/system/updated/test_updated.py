@@ -22,7 +22,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.system.updated import updated
 from openpilot.system.updated.updated import COMMA, Target, Updater, git, install, partition, staged
 from tools.release import update_api
-from tools.release.release_image import publish
+from tools.release.release_image import publish, put_in_last
 
 MB = 1024 * 1024
 SLOT_SIZE = 48 * MB
@@ -94,8 +94,8 @@ class Store(http.server.SimpleHTTPRequestHandler):
       data = data[:len(data) // 2]
     data = data[:Store.drop_after or len(data)]
     self.wfile.write(data)
-    Store.sent += len(data) if "packs" in self.path else 0
-    Store.sent_raw += len(data) if "raw" in self.path else 0
+    Store.sent += len(data) if ".delta" in self.path else 0
+    Store.sent_raw += len(data) if ".img" in self.path else 0
 
 
 @unittest.skipIf(subprocess.run(["sudo", "-n", "losetup", "-f"], capture_output=True, check=False).returncode != 0, "needs to mount images")
@@ -107,7 +107,7 @@ class TestUpdated(unittest.TestCase):
       (self.tmp / d).mkdir()
     for name, value in {"CACHE": self.tmp / "cache", "SLOTS": self.tmp / "slots", "ABCTL": str(self.tmp / "slots/abctl"), "LOCK": str(self.tmp / "lock"),
                         "CHECKOUT": self.tmp / "openpilot", "BOOT_ID": self.tmp / "slots/boot_id",
-                        "get_device_type": lambda: "mici"}.items():
+                        "get_device_type": lambda: "mici", "online": lambda: True}.items():
       self.enterContext(mock.patch.object(updated, name, value))
     self.enterContext(mock.patch("time.sleep"))
     self.enterContext(OpenpilotPrefix())
@@ -122,8 +122,8 @@ class TestUpdated(unittest.TestCase):
     self.url = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: Store(*args, directory=self.tmp / "store")))
     self.enterContext(mock.patch.object(update_api, "MAX_AGE", -1))
     api = serve(update_api.make_server(f"{self.url}/manifests"))
-    self.enterContext(mock.patch.object(updated, "ENDPOINTS", (f"{api}/v1/updates/{{channel}}?device={{device}}&dongle_id={{dongle_id}}",
-                                                               f"{self.url}/mirror/{{channel}}/{{device}}.json")))
+    self.enterContext(mock.patch.object(updated, "API", f"{api}/v1/updates/{{channel}}?device={{device}}&dongle_id={{dongle_id}}"))
+    self.enterContext(mock.patch.object(updated, "MIRROR", f"{self.url}/mirror/{{channel}}/{{device}}.json"))
 
     # a new device: nothing in the slots
     (self.tmp / "slots/abctl").write_text(ABCTL)
@@ -159,29 +159,32 @@ class TestUpdated(unittest.TestCase):
     return Target(f"file://{remote}", branch)
 
   def make_image(self, name: str, files: dict[str, bytes], size: int) -> Path:
-    root, image = self.tmp / "root", self.tmp / f"{name}.img"
+    root, image, last = self.tmp / "root", self.tmp / f"{name}.img", self.tmp / f"{name}.last"
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir()
     for file, data in files.items():
       (root / file).write_bytes(data)
-    image.unlink(missing_ok=True)
+    if image.exists():
+      image.rename(last)
     subprocess.run(["mkfs.ext4", "-qF", "-b4096", "-O^has_journal", "-d", root, image, f"{size // 1024}k"], check=True)
+    if last.exists() and last.stat().st_size == size:
+      put_in_last(image, last)
     return image
 
   def publish_agnos(self) -> dict:
     if self.built_agnos != (built := (self.files["agnos"], self.agnos_size)):
       self.built_agnos, self.agnos = built, self.make_image("system", {"agnos": self.files["agnos"]}, self.agnos_size)
     (kernel := self.tmp / "boot.img").write_bytes(self.kernel)
-    return publish(self.tmp / "store", self.url, {"agnos": "1"}, {"boot": kernel, "system": self.agnos}, [], level=1)
+    return publish(self.tmp / "store", self.url, {"agnos": "1"}, {"boot": kernel, "system": self.agnos}, level=1)
 
-  def publish(self, parents: tuple[dict, ...] = ()) -> dict:
+  def publish(self) -> dict:
     """Makes a release with self.files."""
     agnos = self.publish_agnos()
     app = self.make_image("app", {k.removeprefix("openpilot/"): v for k, v in self.files.items() if k != "agnos"}, APP_SIZE)
-    return publish(self.tmp / "store", self.url, {"openpilot": OPENPILOT}, {"app": app}, list(parents), level=1, agnos=agnos)
+    return publish(self.tmp / "store", self.url, {"openpilot": OPENPILOT}, {"app": app}, level=1, agnos=agnos)
 
-  def push_release(self, *parents: dict) -> tuple[Target, dict]:
-    manifest = self.publish(parents)
+  def push_release(self) -> tuple[Target, dict]:
+    manifest = self.publish()
     return self.release(manifest), manifest
 
   def release(self, manifest: dict, branch: str = "release", endpoints: tuple[str, ...] = ("manifests", "mirror")) -> Target:
@@ -222,7 +225,7 @@ class TestUpdated(unittest.TestCase):
         self.assertEqual(self.read(slot, name), data)
     self.assertEqual(partition("boot", slot).read_bytes()[:len(self.kernel)], self.kernel)
     info = json.loads(self.read(slot, "openpilot/build.json"))
-    self.assertEqual(info["installed_from"], target.latest().installed_from)
+    self.assertEqual(info["installed_from"], target.latest()[0])
     self.assertEqual(staged(), info)
     # AGNOS is exactly what we published
     agnos, system = self.agnos.read_bytes(), partition("system", slot)
@@ -231,24 +234,25 @@ class TestUpdated(unittest.TestCase):
 
   def test_updates(self):
     # out of the box
-    sizes: dict[str, int] = {}
+    steps: dict[str, list[int]] = {}
     def progress(step: str, done: int, total: int) -> None:
-      sizes[step] = total
-    release, first = self.push_release()
+      steps.setdefault(step, []).append(done * 100 // total if total else 0)
+    release, _ = self.push_release()
     install(release, progress)
     self.assert_installed("b", release)
     self.assertGreater(Store.sent, 12 * MB)
+    for step in "checking", "copying", "downloading":  # it's one bar for all of the images
+      self.assertEqual((steps[step], steps[step][-1]), (sorted(steps[step]), 100))
     self.assertEqual(self.reboot(), "b")
     self.assertIsNone(staged())
 
-    # a small update is a small download, and we know the size of it. files move when another one grows
+    # a small update is a small download
     Store.sent = 0
     self.files["openpilot/code"] = os.urandom(300000)
-    release, second = self.push_release(first)
+    release, _ = self.push_release()
     install(release, progress)
     self.assert_installed("a", release)
     self.assertLess(Store.sent, MB)
-    self.assertEqual(Store.sent, sizes["downloading"])
     self.reboot()
 
     # and the kernel can change. so can anything else that's in both slots
@@ -257,8 +261,8 @@ class TestUpdated(unittest.TestCase):
       (self.tmp / f"slots/modem_{slot}").write_bytes(bytes(2 * MB))
     modem = self.tmp / "modem.img"
     modem.write_bytes(os.urandom(MB))
-    _, manifest = self.push_release(second)
-    manifest["partitions"] += publish(self.tmp / "store", self.url, {}, {"modem": modem}, [], level=1)["partitions"]
+    _, manifest = self.push_release()
+    manifest["partitions"] += publish(self.tmp / "store", self.url, {}, {"modem": modem}, level=1)["partitions"]
     install(self.release(manifest), progress)
     self.assert_installed("b", release)
     self.assertEqual(partition("modem", "b").read_bytes()[:MB], modem.read_bytes())
@@ -278,11 +282,11 @@ class TestUpdated(unittest.TestCase):
     # a normal checkout, to work in
     tree = self.tmp / "cache/source"
     self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
-    self.assertEqual(Target.of(tree), master)
+    self.assertEqual(Target.of(updated.build_info(tree)), master)
 
     # back to a release. it's the same AGNOS, so only openpilot gets downloaded
     Store.sent = 0
-    release, _ = self.push_release(first)
+    release, _ = self.push_release()
     install(release, progress)
     self.assert_installed("a", release)
     self.assertLess(Store.sent, 5 * MB)
@@ -336,8 +340,7 @@ class TestUpdated(unittest.TestCase):
     no_delta = manifest | {"partitions": [{k: v for k, v in p.items() if k != "delta"} for p in manifest["partitions"]]}
     for name, m, corrupt in (("none", no_delta, ""), ("newer", with_delta({"format": 2}), ""), ("missing", with_delta({"format": 1}), ""),
                              ("strange", with_delta(None), ""),
-                             ("wrong image", with_delta(manifest["partitions"][0]["delta"]), ""), ("bad list", manifest, "images"),
-                             ("bad blocks", manifest, "packs")):
+                             ("wrong image", with_delta(manifest["partitions"][0]["delta"]), ""), ("bad delta", manifest, "delta")):
       with self.subTest(name):
         clean()
         Store.corrupt = corrupt
@@ -356,9 +359,9 @@ class TestUpdated(unittest.TestCase):
     self.assert_installed("b", release)
     self.assertLessEqual(Store.sent_raw, APP_SIZE)  # we wrote build.json in that
     release = self.release(manifest)
-    with mock.patch.object(updated, "Image", wraps=updated.Image) as image:
+    with mock.patch.object(updated, "patch", wraps=updated.patch) as patch:
       install(release, lambda *_: None)
-    self.assertEqual(image.call_count, 1)  # and AGNOS didn't need its list of blocks for that
+    self.assertEqual(patch.call_count, 1)  # and AGNOS didn't need its index for that
     release = self.release(no_delta)
 
     # the connection drops all the time, and the server might only be able to start over
@@ -377,28 +380,35 @@ class TestUpdated(unittest.TestCase):
     Store.drop_every, Store.ranges = 0, True
     large = self.tmp / "large.img"
     large.write_bytes(os.urandom(40 * MB))
-    entry = publish(self.tmp / "store", self.url, {}, {"system": large}, [], level=1)["partitions"][0]
-    def new_installer(progress) -> updated.Installer:
-      return updated.Installer({"format": 1, "partitions": [entry | {"delta": {}}]}, lambda n: partition(n, "a"), lambda n: partition(n, "b"), progress)
+    entry = publish(self.tmp / "store", self.url, {}, {"system": large}, level=1)["partitions"][0]
+    def write(progress) -> None:
+      updated.write_images(updated.get_images({"format": 1, "partitions": [entry | {"delta": {}}]}), progress)
     def cut(step: str, done: int, total: int) -> None:
       if step == "downloading" and done >= 36 * MB:
         os.kill(os.getpid(), signal.SIGKILL)
     if (pid := os.fork()) == 0:
       try:
-        new_installer(cut).install()
+        write(cut)
       finally:
         os._exit(0)
     self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
+    saved = (updated.CACHE / "download").read_bytes()
     Store.sent_raw = 0
-    new_installer(lambda *_: None).install()
+    write(lambda *_: None)
     self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
     self.assertEqual(Store.sent_raw, 8 * MB)
+
+    # it only counts if it's still there
+    (updated.CACHE / "download").write_bytes(saved)
+    clean()
+    write(lambda *_: None)
+    self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
+    self.assertEqual(Store.sent_raw, 40 * MB)
 
   def test_network(self):
     release, manifest = self.push_release()
     no_delta = manifest | {"partitions": [p | {"delta": {}} for p in manifest["partitions"]]}
     size = sum(p["size"] for p in manifest["partitions"])
-    sizes: dict[str, int] = {}
 
     def setup(m: dict = manifest, **options: bool | int | str) -> None:
       for name in ("boot", "system"):
@@ -408,20 +418,39 @@ class TestUpdated(unittest.TestCase):
       self.release(m)
 
     def check() -> None:
-      install(release, lambda step, done, total: sizes.update({step: total}))
+      install(release, lambda *_: None)
       self.assert_installed("b", release)
 
-    # every answer breaks, and nothing is downloaded twice. that includes the lists of blocks
+    setup()
+    check()
+    needed = Store.sent
+    self.assertEqual(Store.sent_raw, 0)
+
+    # every answer breaks, and nothing is downloaded twice
     setup(drop_after=20000)
     check()
-    self.assertEqual((Store.sent, Store.sent_raw), (sizes["downloading"], 0))
+    self.assertEqual((Store.sent, Store.sent_raw), (needed, 0))
     setup(no_delta, drop_after=MB)
     check()
     self.assertEqual((Store.sent, Store.sent_raw), (0, size))
 
     setup(redirect=True)
     check()
-    self.assertEqual((Store.sent, Store.sent_raw), (sizes["downloading"], 0))
+    self.assertEqual((Store.sent, Store.sent_raw), (needed, 0))
+
+    # a login page isn't the rest of a download
+    def login(handler: Store) -> None:
+      Store.requests += 1
+      if Store.requests > 1:
+        handler.send_response(200)
+        handler.send_header("Content-Length", "6")
+        handler.end_headers()
+        handler.wfile.write(b"<html>")
+      else:
+        Store.get(handler)
+    setup(drop_after=20000)
+    with mock.patch.object(Store, "do_GET", login), self.assertRaises(ConnectionError):
+      list(updated.fetch(manifest["partitions"][0]["url"]))
 
     # without ranges, there's only the whole image. it gives up if that never gets further
     setup(ranges=False)
@@ -434,7 +463,7 @@ class TestUpdated(unittest.TestCase):
 
     # one bad delta doesn't matter to the others
     boot = manifest["partitions"][0]
-    setup(corrupt=updated.Image((self.tmp / "store/images" / boot["delta"]["image"]).read_bytes()).frames[0][0])
+    setup(corrupt=f"{boot['sha256']}.delta")
     check()
     self.assertEqual(Store.sent_raw, boot["size"])
 
@@ -447,18 +476,19 @@ class TestUpdated(unittest.TestCase):
 
   def test_layout(self):
     """Where openpilot is only depends on AGNOS, and can be different in every slot."""
-    release, first = self.push_release()
+    release, _ = self.push_release()
     install(release, lambda *_: None)
     self.reboot()
     model = self.files["openpilot/model"]
     for slot, size in ("a", 20 * MB), ("b", 12 * MB):
       self.agnos_size = size
-      release, _ = self.push_release(first)
+      release, manifest = self.push_release()
       Store.sent = 0
       install(release, lambda *_: None)
       self.assert_installed(slot, release)
       self.assertEqual(updated.openpilot_offset(partition("system", slot)), size)
-      self.assertLess(Store.sent, MB)  # it moved, but it's not downloaded again
+      agnos = manifest["partitions"][1]["url"].rsplit("/")[-1].replace(".img", ".delta")
+      self.assertLess(Store.sent, (self.tmp / "store" / agnos).stat().st_size + MB)  # openpilot moved, but it's not downloaded again
       self.assertEqual(self.read(slot, "openpilot/model"), model)
       self.reboot()
 
@@ -503,6 +533,30 @@ class TestUpdated(unittest.TestCase):
     self.assert_installed("b" if updated.current_slot() == "a" else "a", release)
     self.assertLess(Store.sent, 2 * MB)
 
+  def test_source_problems(self):
+    """What git has is only thrown away when that can help."""
+    master = self.push_source("x")
+    commit = master.latest()[0]["commit"]
+    marker = updated.checkout(master.url, master.branch, commit, lambda *_: None) / ".git/marker"
+    marker.touch()
+
+    def flaky(fails: int, online: bool = True):
+      """The first downloads fail."""
+      calls = iter(range(100))
+      cmd = lambda args: ["sh", "-c", "echo 'fatal: early EOF'; exit 1"] if next(calls) < fails else args  # noqa: E731
+      run = updated.run
+      return mock.patch.multiple(updated, online=lambda: online, run=lambda args, *rest: run(cmd(args), *rest))
+
+    with flaky(1):
+      updated.checkout(master.url, master.branch, commit, lambda *_: None)
+    self.assertTrue(marker.exists())
+    with flaky(100, online=False), self.assertRaisesRegex(ConnectionError, "early EOF"):
+      updated.checkout(master.url, master.branch, commit, lambda *_: None)
+    self.assertTrue(marker.exists())
+    with flaky(2):  # it could be broken
+      updated.checkout(master.url, master.branch, commit, lambda *_: None)
+    self.assertFalse(marker.exists())
+
   def test_problems(self):
     release, manifest = self.push_release()
     install(release, lambda *_: None)  # so that there's something staged
@@ -529,7 +583,22 @@ class TestUpdated(unittest.TestCase):
       assert_fails("another update")
     self.assertIsNotNone(staged())
 
+    # the daemon doesn't throw it away either while something else is updating
+    params, daemon = Params(), Updater()
+    params.put("UpdaterTargetBranch", "nightly", block=True)
+    with updated.locked(), self.assertRaisesRegex(RuntimeError, "another update"):
+      daemon.update()
+    self.assertIsNotNone(staged())
+
     # these do
+    write_text = Path.write_text
+    def full(path: Path, *args, **kwargs) -> int:
+      if path.name.startswith("staged.json"):
+        raise OSError("disk is full")
+      return write_text(path, *args, **kwargs)
+    with mock.patch.object(Path, "write_text", full):
+      assert_fails("disk is full")
+    self.assert_untouched()
     with mock.patch.object(updated, "label", side_effect=RuntimeError("no label")):
       assert_fails("no label")
     self.assert_untouched()
@@ -537,11 +606,11 @@ class TestUpdated(unittest.TestCase):
     assert_fails("404", self.release(manifest | missing))
     self.assert_untouched()
     release = self.release(manifest)
-    Store.corrupt = "raw|packs"
+    Store.corrupt = "img|delta"
     partition("system", "b").write_bytes(bytes(SLOT_SIZE))
     assert_fails("wrong after writing")
     self.assert_untouched()
-    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503) if "packs" in handler.path else Store.get(handler)):
+    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503) if ".delta" in handler.path else Store.get(handler)):
       Store.corrupt, Store.sent_raw = "", 0
       assert_fails("failed to download")  # this isn't a reason to download everything
     self.assertEqual(Store.sent_raw, 0)
@@ -569,7 +638,7 @@ class TestUpdated(unittest.TestCase):
     updated.start_checkout(lambda *_: None)
     tree = updated.CHECKOUT
     self.assertEqual(git("status", "--short", "--branch", cwd=tree), "## master...origin/master")
-    self.assertEqual(Target.of(tree), master)
+    self.assertEqual(Target.of(updated.build_info(tree)), master)
     self.assertIsNone(staged())
     with self.assertRaisesRegex(RuntimeError, "already exists"):
       updated.start_checkout(lambda *_: None)
@@ -578,7 +647,7 @@ class TestUpdated(unittest.TestCase):
     self.push_source("y")
     with mock.patch.object(updated, "BASEDIR", str(tree)):
       daemon = Updater()
-    daemon.update(True, False)
+    daemon.update(updated.FETCH)
     daemon.write_params()
     self.assertFalse(params.get_bool("UpdaterFetchAvailable") or params.get_bool("UpdateAvailable"))
     self.assertEqual(params.get("UpdaterCurrentDescription").split(" / ")[:2], ["2.0", "master"])
@@ -604,7 +673,7 @@ class TestUpdated(unittest.TestCase):
     self.assertEqual([p.read_text() for p in self.tmp.glob("openpilot-*/code")], ["changed"])
     (slot / "build.json").write_bytes(self.read("a", "openpilot/build.json"))
     daemon = Updater()
-    daemon.update(False, True)
+    daemon.update(updated.CHECK)
     self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
 
   def test_endpoints(self):
@@ -612,34 +681,36 @@ class TestUpdated(unittest.TestCase):
     manifest = self.publish()
     old, new = (manifest | {"build": {"openpilot": OPENPILOT | {"version": v}}} for v in ("old", "new"))
     release = self.release(old)
-    self.assertEqual(release.latest().manifest, old)
+    self.assertEqual(release.latest()[1], old)
 
     # the API doesn't need the store to be up
     with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503)):
-      self.assertEqual(release.latest().manifest, old)
+      self.assertEqual(release.latest()[1], old)
 
     # it decides, also when others already have a newer one
     self.release(new, endpoints=("mirror",))
-    self.assertEqual(release.latest().manifest, old)
+    self.assertEqual(release.latest()[1], old)
 
-    # it's down, or there's a login page in the way
+    # it's down, or there's a login page in the way. that has to be for a while, or it never worked, like in setup
     for page in ("", "<html>", "[]", "{}"):
+      (updated.CACHE / "api_worked").touch()
       (self.tmp / "store/manifests/release/mici.json").write_text(page)
-      self.assertEqual(release.latest().manifest, new)
-
-    # after setup, that has to be for a while
-    params, daemon = Params(), Updater()
-    params.put("UpdaterTargetBranch", "release", block=True)
-    with self.assertRaises(ConnectionError):
-      daemon.update(False, True)
-    os.utime(updated.CACHE / "api_worked", (0, 0))
-    daemon.update(False, True)
-    self.assertTrue(params.get_bool("UpdaterFetchAvailable"))
+      with self.assertRaises(ConnectionError):
+        release.latest()
+      os.utime(updated.CACHE / "api_worked", (0, 0))
+      self.assertEqual(release.latest()[1], new)
+      (updated.CACHE / "api_worked").unlink()
+      self.assertEqual(release.latest()[1], new)
 
     # nothing works
-    (self.tmp / "store/mirror/release/mici.json").unlink()
-    with self.assertRaises(ConnectionError):
-      release.latest()
+    with mock.patch.object(Store, "do_GET", lambda handler: handler.send_error(503)):
+      with self.assertRaises(ConnectionError):
+        release.latest()
+
+    # a channel that's gone isn't a reason to ask for an internet connection
+    (updated.CACHE / "api_worked").touch()
+    with self.assertRaisesRegex(ValueError, "no channel named staging"):
+      Target(COMMA, "staging").latest()
 
   def test_daemon(self):
     """What the UI sees."""
@@ -654,7 +725,7 @@ class TestUpdated(unittest.TestCase):
       states = []
       put = daemon.put
       with mock.patch.object(daemon, "put", side_effect=lambda **kw: (states.append(kw.get("UpdaterState")), put(**kw))):
-        daemon.update(fetch, check)
+        daemon.update(updated.FETCH if fetch else updated.CHECK if check else None)
       daemon.write_params()
       return " ".join({s.split()[0].strip(".") for s in states if s})
 
@@ -756,11 +827,7 @@ class TestUpdated(unittest.TestCase):
       ("commaai/v1.0", COMMA, "v1.0"),
       ("someone/nightly", "https://github.com/someone/openpilot.git", "nightly"),
       ("someone/feature/x", "https://github.com/someone/openpilot.git", "feature/x"),
-      ("https://github.com/someone/repo/tree/feature/x", "https://github.com/someone/repo.git", "feature/x"),
-      ("https://installer.comma.ai/someone/branch", "https://github.com/someone/openpilot.git", "branch"),
-      ("openpilot.comma.ai", COMMA, "release"),
       ("https://gitlab.com/a/b.git#main", "https://gitlab.com/a/b.git", "main"),
-      ("git.example.com/a#v1.0", "https://git.example.com/a", "v1.0"),
     ]:
       with self.subTest(text=text):
         self.assertEqual(Target.parse(text), Target(url, branch))

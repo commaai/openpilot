@@ -39,9 +39,8 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -51,19 +50,16 @@ import zstandard
 
 # NOTE: don't import anything here that needs to be built. setup runs this, without a build
 from openpilot.common.basedir import BASEDIR
-from openpilot.common.channels import CHANNELS, find_channel, get_device_type, shown_name
+from openpilot.common.channels import find_channel, get_device_type, shown_name
 
 COMMA = "https://github.com/commaai/openpilot.git"
 DEFAULT_BRANCH = "release"
 
-# Where a channel's manifest comes from: our API. The others are for when it's gone for good, like if we lose the
-# domain, so they shouldn't have one or a host in common. Whoever has one of these can put anything on a device, so take one out before giving up its domain.
-ENDPOINTS: tuple[str, ...] = (
-  "https://api.comma.ai/v1/updates/{channel}?device={device}&dongle_id={dongle_id}",
-  "https://raw.githubusercontent.com/commaai/openpilot/manifests/{channel}/{device}.json",
-)
-
-API_GONE = 7 * 24 * 3600  # seconds without it. it can have another version than the others, so an outage shouldn't switch to them
+# Where a channel's manifest comes from. The mirror is only for when the API is gone for good, like if we lose the domain.
+# Whoever has one of these can put anything on a device, so take it out before giving up its domain.
+API: str = "https://api.comma.ai/v1/updates/{channel}?device={device}&dongle_id={dongle_id}"
+MIRROR: str = "https://raw.githubusercontent.com/commaai/openpilot/manifests/{channel}/{device}.json"
+API_GONE = 7 * 24 * 3600  # seconds without it. an outage shouldn't switch to the mirror, it can have another version
 
 SLOTS = Path("/dev/disk/by-partlabel")
 ABCTL = "abctl"
@@ -140,308 +136,219 @@ def read_json(path: Path) -> Any:
 
 # *** images ***
 #
-# This is what old versions need to be able to update, so it can never change: the URL in ENDPOINTS, and this manifest.
+# This is what old versions need to be able to update, so it can never change: the URL in API, and this manifest.
 #
 #   {"format": 1, "build": {...}, "partitions": [{"name", "url", "size", "sha256"}, ...]}
 #
-# The url has the image, exactly as it gets written to the partition with that name, in the other slot. "partition" and "offset" are for
-# when it goes somewhere else, like openpilot. Everything else is optional, and "delta" is only there to download less.
-# If there's none, or it's another format, or it doesn't work, the whole image is downloaded instead.
+# The url has the image, exactly as it gets written to the partition with that name, in the other slot. "partition" and
+# "offset" are for when it goes somewhere else, like openpilot. Everything else is optional.
+#
+# "delta" is only there to download less, and can change in any release. It's one file, and the image is cut into chunks:
+#
+#   | index: [[hash, compressed size], ...] | chunk | chunk | ...     all of these are compressed
+#
+# We only get the chunks that are different from what's at the same place on this device. So releases have to keep what
+# didn't change where it is, see release_image.py. Nothing has to trust the delta: what counts is the image's sha256.
 
-BLOCK = 4096
-EXTENT = 256 * BLOCK
-READ = 32 * BLOCK  # when a connection breaks, we lose what we have of this
+DELTA_FORMAT = 1
+CHUNK = 32 * 1024
+READ = 32 * CHUNK
+SAVE_EVERY = 32 * READ  # for downloads of a whole image. losing power loses this much of it
+
+
+@dataclass
+class Image:
+  url: str
+  size: int
+  sha256: str
+  delta: Any
+  target: Path
+  offset: int
+  source: Path  # where the version that's running has it
+  source_offset: int
+
+
+@dataclass
+class Chunk:
+  offset: int
+  hash: str
+  start: int  # in the delta
+  end: int
 
 
 def sha256(data: bytes | memoryview) -> str:
   return hashlib.sha256(data).hexdigest()
 
 
-def read(path: Path, offset: int, size: int, extents: Sequence[int], report: Callable[[int, int], None]) -> Iterator[tuple[int, memoryview]]:
-  """
-  Reads the next extent while this one gets hashed, and its memory is used again after that. O_DIRECT is what's really
-  there, and not what's still in memory. It also takes less CPU, but can only read whole blocks.
-  """
-  buffers = [mmap.mmap(-1, EXTENT) for _ in range(2)]  # aligned, unlike bytes
-  with open(path, "rb", buffering=0, opener=lambda p, flags: os.open(p, flags | os.O_DIRECT)) as f, ThreadPoolExecutor(1) as pool:
-    def read_extent(n: int) -> memoryview:
-      start = extents[n] * EXTENT
-      try:
-        done = os.preadv(f.fileno(), [buffers[n % 2]], offset + start)
-      except OSError:  # what can't be read is wrong too. writing it can repair that
-        done = 0
-      return memoryview(buffers[n % 2])[:min(done, size - start)]
-
-    ahead = pool.submit(read_extent, 0)
-    for n, i in enumerate(extents):
-      data = ahead.result()
-      ahead = pool.submit(read_extent, n + 1)  # fails after the last one, but nobody asks for that
-      yield i, data
-      report(n + 1, len(extents))
-
-
-def request(url: str, byte_range: str = "") -> http.client.HTTPResponse:
-  headers = {"User-Agent": "openpilot-updater"} | ({"Range": f"bytes={byte_range}"} if byte_range else {})
-  return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
-
-
-def backoff(attempt: int) -> None:
-  time.sleep(min(2 ** attempt / 10, 30))
+def chunk_hash(data: bytes | memoryview) -> str:
+  return sha256(data)[:16]  # short, they're most of a small update
 
 
 def fetch(url: str, start: int = 0, end: int | None = None, attempts: int = 10) -> Iterator[bytes]:
   """The only way anything gets downloaded. It continues where it broke, and gives up when nothing new comes in anymore."""
   attempt = 0
-  while attempt < attempts:
+  while attempt < attempts and (end is None or start < end):
+    headers = {"User-Agent": "openpilot-updater", "Range": f"bytes={start}-{'' if end is None else end - 1}"}
     try:
-      with request(url, f"{start}-{'' if end is None else end - 1}" if start or end is not None else "") as r:
-        if r.status != 206:
+      with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+        if r.status != 206:  # this server always starts at the beginning
           if end is not None:
             raise ValueError("this server can't send a part of a file")
           skip = start
-          while skip and (data := r.read(min(READ, skip))):
+          while skip:
+            if not (data := r.read(min(CHUNK, skip))):
+              raise ConnectionError("this is something else, like a login page")
             skip -= len(data)
-        while data := r.read(READ):
+        while data := r.read(CHUNK):
           start, attempt = start + len(data), 0
           yield data
-        if not r.length:
+        if end is None and not r.length:
           return
     except urllib.error.HTTPError as e:
       if e.code in (403, 404, 416):
         raise
     except (OSError, http.client.HTTPException):
       pass
-    backoff(attempt)
+    time.sleep(min(2 ** attempt / 10, 30))
     attempt += 1
-  raise ConnectionError(f"failed to download {url.partition('?')[0]}")
+  if attempt == attempts:
+    raise ConnectionError(f"failed to download {url.partition('?')[0]}")
 
 
-@dataclass
-class Partition:
-  url: str
-  size: int
-  sha256: str
-  target: Path
-  offset: int
-  delta: "Delta | None" = None
-
-
-class Installer:
-  """Writes a manifest's images."""
-
-  def __init__(self, manifest: dict, source: Callable[[str], Path], target: Callable[[str], Path], progress: Progress):
-    """Works out what to do, without writing anything."""
-    if manifest["format"] != 1:
-      raise ValueError("this needs a newer updater")
-    self.progress = progress
-    self.partitions: list[Partition] = []
-    before, total = 0, sum(p["size"] for p in manifest["partitions"])
-    for entry in manifest["partitions"]:
-      name, size, offset = entry.get("partition", entry["name"]), entry["size"], entry.get("offset", 0)
-      p = Partition(entry["url"], size, entry["sha256"], target(name), offset)
-      with open(p.target, "rb") as f:
-        if f.seek(0, os.SEEK_END) < offset + size:
-          raise ValueError("this doesn't fit in the slot")
-
-      def report(step: int, done: int, n: int, before: int = before, size: int = size) -> None:
-        progress("checking", before + size * (step * n + done) // (2 * n), total)
-
-      before += size
-      # AGNOS usually is already there. then we don't need the list of its blocks, that's most of a small update
-      if not offset and self._is_right(p, functools.partial(report, 0)):
-        continue
-      self.partitions.append(p)
-      if isinstance(delta := entry.get("delta"), dict) and delta.get("format") == Delta.FORMAT:
-        try:
-          # what we're running can have openpilot at another offset
-          p.delta = Delta(delta, p, source(name), offset and (openpilot_offset(source(name)) or offset), report)
-        except ConnectionError:
-          raise
-        except Exception as e:
-          print(f"can't use the delta for {name}: {e!r}")
-    self.downloaded, self.download_size = 0, sum(p.delta.download_size if p.delta is not None else p.size for p in self.partitions)
-
-  def _is_right(self, p: Partition, report: Callable[[int, int], None]) -> bool:
-    h = hashlib.sha256()
-    for _, data in read(p.target, p.offset, p.size, range((p.size + EXTENT - 1) // EXTENT), report):
-      h.update(data)
-    return h.hexdigest() == p.sha256
-
-  def _count(self, size: int) -> None:
-    self.downloaded += size
-    self.progress("downloading", self.downloaded, self.download_size)
-
-  def install(self) -> None:
-    resume = read_json(CACHE / "download")
-    (CACHE / "download").unlink(missing_ok=True)  # what's written from here on could be over it
-    fds: dict[Path, int] = {}
-    try:
-      for p in self.partitions:
-        if p.target not in fds:
-          fds[p.target] = os.open(p.target, os.O_RDWR | os.O_EXCL)  # fails if it's mounted anywhere
-      for p in self.partitions:
-        try:
-          if p.delta is not None:
-            p.delta.apply(fds[p.target], self.progress, self._count)
-        except ConnectionError:
-          raise  # it'll work another time, and that's a lot less to download
-        except Exception as e:
-          print(f"delta failed: {e!r}")
-
-      before, total = 0, sum(p.size for p in self.partitions)
-      for p in self.partitions:
-        def verify(done: int, n: int, before: int = before, size: int = p.size) -> None:
-          self.progress("verifying", before + size * done // n, total)
-
-        os.fsync(fds[p.target])
-        if p.delta is None or not self._is_right(p, verify):
-          self._download(p, fds[p.target], resume)
-          os.fsync(fds[p.target])
-          (CACHE / "download").unlink(missing_ok=True)  # it's complete, there's nothing to continue
-          if not self._is_right(p, verify):
-            raise ValueError(f"{p.target.name} is wrong after writing it")
-        before += p.size
-    finally:
-      for fd in fds.values():
-        os.close(fd)
-
-  def _download(self, p: Partition, fd: int, resume: dict | None) -> None:
-    """The whole image. This works with any server, and continues where it was if the server can do that."""
-    key = [str(p.target), p.offset, p.sha256]
-    done, saved = resume["done"] if resume is not None and resume["key"] == key else 0, 0  # saves it again soon
-    if p.delta is not None:
-      self.download_size = self.downloaded + p.size
-    self._count(done)
-    for data in fetch(p.url, done) if done < p.size else ():
-      if done + len(data) > p.size:
-        raise ValueError("this isn't the image, it's too large")
-      os.pwrite(fd, data, p.offset + done)
-      os.posix_fadvise(fd, p.offset + done, len(data), os.POSIX_FADV_DONTNEED)  # starts writing it, so that fsync has less to wait for
-      done += len(data)
-      self._count(len(data))
-      if done - saved >= 32 * EXTENT:
-        os.fsync(fd)
-        (CACHE / "download").write_text(json.dumps({"key": key, "done": (saved := done)}))
-        os.sync()  # it's empty after losing power otherwise
-    if done < p.size:
-      raise ConnectionError("the download ended too early")
-
-
-# *** deltas ***
-#
-# An image is cut into 4K blocks. A block is stored once and shared by all the images that have it, so an update is only
-# the new ones. This can change in any release, with another number in "format".
-#
-#   <store>/packs/<sha256>   zstd frames, each with some blocks
-#   <store>/images/<sha256>  the hash of every block, and what frame it's in
-#
-# Block hashes are short since they're most of a small update. They're only for finding blocks, the result is always
-# checked with the image's sha256.
-
-ENTRY = struct.Struct("<8sIB")  # hash, frame, index in the frame
-
-
-def block_hashes(data: bytes | memoryview) -> list[bytes]:
-  return [hashlib.sha256(data[i:i + BLOCK]).digest()[:8] for i in range(0, len(data), BLOCK)]
-
-
-ZERO_BLOCK, = block_hashes(bytes(BLOCK))
-
-
-class Image:
-  def __init__(self, data: bytes):
-    header, self.entries = zstandard.ZstdDecompressor().decompress(data).split(b"\n", 1)
-    self.size, self.extents, self.frames = (json.loads(header)[k] for k in ("size", "extents", "frames"))  # frames are pack, offset, size
-
-  def blocks(self, extent: int) -> Iterator[tuple[int, bytes, int, int]]:
-    """offset in the image, hash, frame, index in the frame"""
-    n = EXTENT // BLOCK * ENTRY.size
-    for i, entry in enumerate(ENTRY.iter_unpack(self.entries[extent * n:(extent + 1) * n])):
-      yield extent * EXTENT + i * BLOCK, *entry
-
-
-def add_block(runs: list[tuple[int, int, int]], src: int, dst: int) -> None:
-  """Blocks that are next to each other get written together. One by one takes a lot more CPU."""
-  if runs and (runs[-1][0] + runs[-1][2], runs[-1][1] + runs[-1][2]) == (src, dst) and runs[-1][2] < EXTENT:
-    runs[-1] = (*runs[-1][:2], runs[-1][2] + BLOCK)
-  else:
-    runs.append((src, dst, BLOCK))
-
-
-class Delta:
-  """Makes an image from what's already on the device, and a download of the rest."""
-  FORMAT = 1
-
-  def __init__(self, delta: dict, p: Partition, source: Path, source_offset: int, report: Callable[[int, int, int], None]):
-    self.store, self.offset, self.source, self.source_offset = delta["store"], p.offset, source, source_offset
-    if sha256(data := b"".join(fetch(f"{self.store}/images/{delta['image']}"))) != delta["image"]:
-      raise ValueError("corrupt download")
-    self.image = image = Image(data)
-    if image.size != p.size:
-      raise ValueError("this is for another image")
-    self.copies: list[tuple[int, int, int]] = []  # offset in the source, offset in the image, size
-    self.zeros: list[tuple[int, int, int]] = []
-    self.downloads: dict[int, list[tuple[int, int, int]]] = defaultdict(list)  # frame: [(offset in the frame, offset in the image, size)]
-
-    # reading and hashing is most of what an update costs. the other slot usually has almost all of it already,
-    # so only look at the rest in the slot we're running, and only look for what moved where that's different too
-    wrong = [i for i, data in read(p.target, p.offset, p.size, range(len(image.extents)), functools.partial(report, 0)) if sha256(data) != image.extents[i]]
-    moved: dict[bytes, int] = {}
-    rest = []
-    for i, data in read(source, source_offset, p.size, wrong, functools.partial(report, 1)):
-      if sha256(data) == image.extents[i]:
-        self.copies.append((i * EXTENT, i * EXTENT, EXTENT))
-      else:
-        rest.append(i)
-        moved.update((h, i * EXTENT + n * BLOCK) for n, h in enumerate(block_hashes(data)))
-    for i in rest:
-      for offset, h, frame, index in image.blocks(i):
-        if h == ZERO_BLOCK:
-          add_block(self.zeros, offset, offset)
-        elif h in moved:
-          add_block(self.copies, moved[h], offset)
-        else:
-          add_block(self.downloads[frame], index * BLOCK, offset)
-
-    # get frames that are close to each other in one request
-    self.requests: list[tuple[str, int, int, list[int]]] = []  # pack, offset, size, frames in it
-    for frame in sorted(self.downloads, key=lambda i: image.frames[i]):
-      pack, offset, size = image.frames[frame]
-      if self.requests:
-        last_pack, start, length, frames = self.requests[-1]
-        if last_pack == pack and offset - (start + length) < 32 * 1024 and offset + size - start < 4 * EXTENT:
-          self.requests[-1] = (pack, start, offset + size - start, [*frames, frame])
-          continue
-      self.requests.append((pack, offset, size, [frame]))
-    self.download_size = sum(size for _, _, size, _ in self.requests)
-    image.entries = b""  # only needed up to here, and it's 10 MB
-
-  def apply(self, fd: int, progress: Progress, count: Callable[[int], None]) -> None:
-    with open(self.source, "rb") as source:
-      for n, (src, dst, size) in enumerate(self.copies):
-        os.pwrite(fd, os.pread(source.fileno(), min(size, self.image.size - dst), self.source_offset + src), self.offset + dst)
-        if n % 64 == 0:
-          os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)  # starts writing it, so that fsync has less to wait for
-        progress("copying", n + 1, len(self.copies))
-    for _, dst, size in self.zeros:
-      os.pwrite(fd, bytes(min(size, self.image.size - dst)), self.offset + dst)
-
-    def download(pack: str, start: int, length: int, frames: list[int]) -> int:
-      data = b"".join(fetch(f"{self.store}/packs/{pack}", start, start + length))
-      for frame in frames:
-        _, offset, compressed = self.image.frames[frame]
-        blocks = zstandard.ZstdDecompressor().decompress(data[offset - start:offset - start + compressed])
-        for src, dst, size in self.downloads[frame]:
-          os.pwrite(fd, blocks[src:src + size], self.offset + dst)
-      return length
-
-    with ThreadPoolExecutor(4) as pool:
+def read(path: Path, offset: int, size: int) -> Iterator[tuple[int, memoryview]]:
+  """
+  Reads the next part while this one gets hashed, and its memory is used again after that. O_DIRECT is what's really
+  there, and not what's still in memory. It also takes less CPU, but can only read whole blocks.
+  """
+  buffers = [mmap.mmap(-1, READ) for _ in range(2)]  # aligned, unlike bytes
+  with open(path, "rb", buffering=0, opener=lambda p, flags: os.open(p, flags | os.O_DIRECT)) as f, ThreadPoolExecutor(1) as pool:
+    def read_part(start: int) -> memoryview:
+      buffer = buffers[start // READ % 2]
       try:
-        for future in as_completed([pool.submit(download, *r) for r in self.requests]):
-          count(future.result())
-          os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-      finally:
-        pool.shutdown(cancel_futures=True)
+        done = os.preadv(f.fileno(), [buffer], offset + start)
+      except OSError:  # what can't be read is wrong too. writing it can repair that
+        done = 0
+      return memoryview(buffer)[:min(done, max(size - start, 0))]
+
+    ahead = pool.submit(read_part, 0)
+    for start in range(0, size, READ):
+      data = ahead.result()
+      ahead = pool.submit(read_part, start + READ)
+      yield start, data
+
+
+def write_images(images: list[Image], progress: Progress) -> None:
+  """What's wrong gets fixed, and checked again. So it doesn't matter what an earlier attempt left there."""
+  def each(images: list[Image]) -> Iterator[tuple[Image, Progress]]:
+    before, total = 0, sum(image.size for image in images)
+    for image in images:
+      yield image, lambda step, done, n, image=image, before=before: progress(step, before + image.size * done // n, total)
+      before += image.size
+
+  def check(images: list[Image], step: str) -> list[Image]:
+    os.sync()
+    return [image for image, report in each(images) if not is_right(image, functools.partial(report, step))]
+
+  wrong = check(images, "checking")
+  for image, report in each(wrong):
+    try:
+      patch(image, report)
+    except ConnectionError:
+      raise  # it'll work another time, and that's a lot less to download
+    except Exception as e:
+      print(f"can't use the delta for {image.target.name}: {e!r}")
+  wrong = check(wrong, "verifying")
+  for image, report in each(wrong):
+    download(image, report)
+  if wrong := check(wrong, "verifying"):
+    raise ValueError(f"{wrong[0].target.name} is wrong after writing it")
+
+
+def is_right(image: Image, report: Callable[[int, int], None]) -> bool:
+  h = hashlib.sha256()
+  for start, data in read(image.target, image.offset, image.size):
+    h.update(data)
+    report(start + len(data), image.size)
+  return h.hexdigest() == image.sha256
+
+
+def patch(image: Image, progress: Progress) -> None:
+  """Makes it from what's already on the device, and a download of the rest."""
+  if not isinstance(image.delta, dict) or image.delta.get("format") != DELTA_FORMAT:
+    raise ValueError("there's none that this version can use")
+  url, index_size = image.delta["url"], image.delta["index"]
+  index = json.loads(zstandard.ZstdDecompressor().decompress(b"".join(fetch(url, 0, index_size))))
+  if len(index) != len(range(0, image.size, CHUNK)):
+    raise ValueError("this is for another image")
+
+  # they're in the same order as in the image
+  chunks, start = [], index_size
+  for offset, (h, size) in zip(range(0, image.size, CHUNK), index, strict=True):
+    chunks.append(Chunk(offset, h, start, start + size))
+    start += size
+
+  requests: list[list[Chunk]] = []
+  with open(image.target, "r+b", buffering=0) as target, open(image.source, "rb", buffering=0) as source:
+    for part, data in read(image.target, image.offset, image.size):
+      for chunk in chunks[part // CHUNK:(part + READ) // CHUNK]:
+        if chunk_hash(data[chunk.offset - part:chunk.offset - part + CHUNK]) == chunk.hash:
+          continue
+        try:
+          running = os.pread(source.fileno(), min(CHUNK, image.size - chunk.offset), image.source_offset + chunk.offset)
+        except OSError:
+          running = b""
+        if chunk_hash(running) == chunk.hash:
+          os.pwrite(target.fileno(), running, image.offset + chunk.offset)
+        elif requests and chunk.start - requests[-1][-1].end < CHUNK and len(requests[-1]) < 128:
+          requests[-1].append(chunk)  # get what's close to each other in one request
+        else:
+          requests.append([chunk])
+      progress("copying", min(part + READ, image.size), image.size)
+
+    def get(chunks: list[Chunk]) -> int:
+      first, last = chunks[0].start, chunks[-1].end
+      data = b"".join(fetch(url, first, last))
+      for c in chunks:
+        os.pwrite(target.fileno(), zstandard.ZstdDecompressor().decompress(data[c.start - first:c.end - first]), image.offset + c.offset)
+      return last - first
+
+    done, total = 0, sum(chunks[-1].end - chunks[0].start for chunks in requests)
+    pool = ThreadPoolExecutor(4)
+    try:
+      for size in pool.map(get, requests):
+        done += size
+        progress("downloading", done, total)
+    finally:
+      pool.shutdown(cancel_futures=True)
+
+
+def download(image: Image, progress: Progress) -> None:
+  """The whole image. This works with any server, and continues where it was if the server can do that."""
+  h, done, saved_at = hashlib.sha256(), 0, 0
+  partial = CACHE / "download"
+  saved = read_json(partial)
+  if saved is not None and saved["image"] == image.sha256:
+    for _, data in read(image.target, image.offset, saved["done"]):
+      h.update(data)
+    if h.hexdigest() == saved["sha256"]:
+      done = saved["done"]
+    else:  # something else was written there since
+      h = hashlib.sha256()
+  with open(image.target, "r+b", buffering=0) as target:
+    for data in fetch(image.url, done):
+      if done + len(data) > image.size:
+        raise ValueError("this isn't the image, it's too large")
+      os.pwrite(target.fileno(), data, image.offset + done)
+      h.update(data)
+      done += len(data)
+      progress("downloading", done, image.size)
+      if done - saved_at >= SAVE_EVERY and done < image.size:
+        saved_at = done
+        partial.write_text(json.dumps({"image": image.sha256, "done": done, "sha256": h.hexdigest()}))
+        os.sync()
+  if done < image.size:
+    raise ConnectionError("the download ended too early")
+  partial.unlink(missing_ok=True)
 
 
 # *** source ***
@@ -449,11 +356,21 @@ class Delta:
 # no prompts, nothing from the user's config, and old commits don't pile up
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LFS_SKIP_SMUDGE": "1"}
 GIT = ("git", "-c", "safe.directory=*", "-c", "core.logAllRefUpdates=false", "-c", "gc.autoPackLimit=5", "-c", "gc.autoDetach=false",
-       "-c", "gc.pruneExpire=now", "-c", "pack.threads=2", "-c", "pack.windowMemory=100m")
+       "-c", "gc.pruneExpire=now", "-c", "pack.threads=2", "-c", "pack.windowMemory=100m",
+       "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60")  # or it waits forever when a connection dies
 
 
 def git(*args: str, cwd: Path | str = "/") -> str:
   return subprocess.check_output([*GIT, *args], cwd=cwd, env=os.environ | GIT_ENV, stderr=subprocess.PIPE, encoding="utf8").strip()
+
+
+def online() -> bool:
+  """It checks the certificate, so the login page of a Wi-Fi doesn't count."""
+  try:
+    urllib.request.urlopen("https://github.com", timeout=10).close()
+    return True
+  except OSError:
+    return False
 
 
 def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") -> None:
@@ -475,7 +392,7 @@ def run(cmd: list[str], step: str, progress: Progress, cwd: Path | str = "/") ->
         output = [*output[-20:], line]
   if p.returncode != 0:
     error = next((line.strip() for line in output if "error:" in line.lower()), output[-1].strip() if output else "")
-    raise RuntimeError(f"failed while {step}. {error}\n{''.join(output)}")
+    raise (RuntimeError if online() else ConnectionError)(f"failed while {step}. {error}\n{''.join(output)}")
 
 
 def needs_big_model() -> bool:
@@ -487,42 +404,47 @@ def needs_big_model() -> bool:
 
 
 def checkout(url: str, branch: str, commit: str, progress: Progress, big_model: bool = False) -> Path:
-  """
-  A normal checkout. This one stays in the cache, so that updating it is quick.
-  """
+  """A normal checkout. This one stays in the cache, so that updating it is quick."""
   tree = CACHE / "source"
-  try:
-    update_checkout(tree, url, branch, commit, progress, big_model)
-  except Exception as e:  # losing power can break it in many ways
-    if subprocess.run([*GIT, "ls-remote", url, "HEAD"], cwd="/", env=os.environ | GIT_ENV, capture_output=True).returncode != 0:
-      raise ConnectionError(str(e)) from e  # what's there already is fine
-    print(f"starting over: {e}")
-    subprocess.run(["sudo", "rm", "-rf", str(tree)], check=True)
-    update_checkout(tree, url, branch, commit, progress, big_model)
-  return tree
-
-
-def update_checkout(tree: Path, url: str, branch: str, commit: str, progress: Progress, big_model: bool) -> None:
-  git("init", "-q", str(tree))
-  run([*GIT, "fetch", "--progress", "--depth=1", "--no-tags", url, commit], "downloading", progress, tree)
-  git("checkout", "-q", "--force", "-B", branch, commit, cwd=tree)
-  git("clean", "-ffdxq", cwd=tree)
-  for key, value in {"remote.origin.url": url, "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*",
-                     f"branch.{branch}.remote": "origin", f"branch.{branch}.merge": f"refs/heads/{branch}"}.items():
-    git("config", key, value, cwd=tree)
-  git("update-ref", f"refs/remotes/origin/{branch}", commit, cwd=tree)
-  git("submodule", "sync", "-q", cwd=tree)
-  run([*GIT, "submodule", "update", "--progress", "--init", "--force", "--depth=1"], "downloading submodules", progress, tree)
+  for attempt in range(3):
+    try:
+      update_checkout(tree, url, branch, commit, progress)
+      break
+    except ConnectionError:
+      raise  # what's there already is fine
+    except Exception as e:
+      if attempt == 2:
+        raise
+      print(f"trying again: {e}")
+      if attempt == 1:  # losing power can break it in many ways, so start over
+        subprocess.run(["sudo", "rm", "-rf", str(tree)], check=True)
   if (tree / "lfs.py").exists():
     exclude = [] if big_model else ["--exclude", "openpilot/selfdrive/modeld/models/big_*"]
     run(["env", f"OPENPILOT_LFS_STORE={CACHE / 'lfs'}", "./lfs.py", "pull", *exclude], "downloading files", progress, tree)
+  return tree
 
 
-def source_info(tree: Path, url: str) -> dict:
-  return {"openpilot": {
+def update_checkout(tree: Path, url: str, branch: str, commit: str, progress: Progress) -> None:
+  git("init", "-q", str(tree))
+  git("config", "remote.origin.url", url, cwd=tree)
+  git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", cwd=tree)
+  run([*GIT, "fetch", "--progress", "--depth=1", "--no-tags", "origin", f"+{commit}:refs/remotes/origin/{branch}"], "downloading", progress, tree)
+  git("checkout", "-q", "--force", "-B", branch, "--track", f"origin/{branch}", cwd=tree)
+  git("clean", "-ffdxq", cwd=tree)
+  git("submodule", "sync", "-q", cwd=tree)
+  run([*GIT, "submodule", "update", "--progress", "--init", "--force", "--depth=1"], "downloading submodules", progress, tree)
+
+
+def build_info(tree: Path) -> dict:
+  """What's in build.json, and the same for a checkout."""
+  if (info := read_json(tree / "build.json")) is not None:
+    return info
+  url = re.sub(r"^git@([^:]+):", r"https://\1/", git("remote", "get-url", "origin", cwd=tree))
+  branch = git("branch", "--show-current", cwd=tree)
+  return {"channel": branch, "installed_from": {"url": url, "branch": branch}, "openpilot": {
     "version": (tree / "openpilot/common/version.h").read_text().split('"')[1],
     "release_notes": (tree / "RELEASES.md").read_text().split("\n\n", 1)[0],
-    "git_branch": git("branch", "--show-current", cwd=tree),
+    "git_branch": branch,
     "git_commit": git("rev-parse", "HEAD", cwd=tree),
     "git_origin": url,
     "git_commit_date": git("show", "--no-patch", "--format=%ct %ci", cwd=tree),
@@ -532,7 +454,7 @@ def source_info(tree: Path, url: str) -> dict:
 
 def build(system: Path, tree: Path, progress: Progress) -> None:
   """Puts openpilot after AGNOS. This runs the new version's script."""
-  options = [f"{k}={os.environ[k]}" for k in ("RELEASE", "APP_IMAGE", "JOBS", "CERT", "PANDA_DEBUG_BUILD") if k in os.environ]
+  options = [f"{k}={os.environ[k]}" for k in ("RELEASE", "APP_IMAGE", "CERT", "PANDA_DEBUG_BUILD") if k in os.environ]
   # its mounts are gone when it exits, no matter how. with its own session, it can kill everything it started
   run(["sudo", "unshare", "--mount", "setsid", "--wait", "nice", "-n19", "env", *options,
        str(tree / UPDATED / "build.sh"), "slot", str(system), str(os.getuid()), str(CACHE)], "building", progress)
@@ -552,32 +474,35 @@ def api_is_gone() -> bool:
   try:
     return datetime.datetime.now().timestamp() - (CACHE / "api_worked").stat().st_mtime > API_GONE
   except OSError:
-    return True  # it never worked here
+    return True  # it never worked here, like in setup
 
 
-def channel_manifest(channel: str, backup: bool = True) -> dict:
+def channel_manifest(channel: str) -> dict:
   """The API can give every device a different one, like for a rollout."""
-  dongle_id, errors = "", []
+  dongle_id = ""
   with contextlib.suppress(OSError):
     dongle_id = Path("/data/params/d/DongleId").read_text()
-  for i, endpoint in enumerate(ENDPOINTS if backup else ENDPOINTS[:1]):
+
+  def get(endpoint: str) -> dict:
     url = endpoint.format(channel=channel, device=get_device_type(), dongle_id=dongle_id)
     try:
       manifest = json.loads(b"".join(fetch(url, attempts=3)))
-      if manifest["build"]["openpilot"]:
-        if i == 0:
-          CACHE.mkdir(parents=True, exist_ok=True)
-          (CACHE / "api_worked").touch()
-        return manifest
+      manifest["build"]["openpilot"]["git_commit"]
+      return manifest
+    except urllib.error.HTTPError as e:  # it's not the connection, that's a ConnectionError
+      raise ValueError(f"no channel named {channel}") from e
     except (OSError, ValueError, KeyError, TypeError) as e:  # it could be any page
-      errors.append(f"{urlparse(url).netloc}: {e!r}")
-  raise ConnectionError(f"can't get {channel}. {', '.join(errors)}")
+      raise ConnectionError(f"can't get {channel} from {urlparse(url).netloc}: {e!r}") from e
 
-
-@dataclass(frozen=True)
-class Latest:
-  installed_from: dict  # what's in the build.json of a build that's up to date
-  manifest: dict | None = None  # for a channel
+  try:
+    manifest = get(API)
+  except (ConnectionError, ValueError):
+    if not api_is_gone():
+      raise
+    return get(MIRROR)
+  CACHE.mkdir(parents=True, exist_ok=True)
+  (CACHE / "api_worked").touch()
+  return manifest
 
 
 @dataclass(frozen=True)
@@ -587,25 +512,15 @@ class Target:
 
   @staticmethod
   def parse(text: str) -> "Target":
-    """nightly, user/branch, a GitHub or installer.comma.ai link to a branch, or https://any.host/repo.git#branch"""
+    """nightly, user/branch, or https://any.host/repo.git#branch"""
     text = text.strip()
-    if m := re.fullmatch(r"([^#]+)#([\w./-]+)", text):
-      return Target(m[1] if "://" in m[1] else f"https://{m[1]}", m[2])
-    parsed = urlparse(text if "://" in text else f"//{text}")
-    path = parsed.path.strip("/")
-    if parsed.netloc in ("github.com", "www.github.com"):
-      if m := re.fullmatch(r"([\w-]+)/([\w.-]+?)(?:\.git)?/tree/([\w./-]+)", path):
-        return Target(f"https://github.com/{m[1]}/{m[2]}.git", m[3])
-    elif parsed.netloc == "openpilot.comma.ai" and not path:
-      return Target.parse(DEFAULT_BRANCH)
-    else:
-      name = path if parsed.netloc == "installer.comma.ai" else text
-      if m := re.fullmatch(r"([\w-]+)/([\w./-]+)", name):
-        return Target(f"https://github.com/{m[1]}/openpilot.git", m[2])
-      if (channel := find_channel(name)) is not None:
-        return Target(COMMA, channel.name)
-      if re.fullmatch(r"[\w-]+", name):
-        return Target(COMMA, name)
+    if m := re.fullmatch(r"(\w+://[^#]+)#([\w./-]+)", text):
+      return Target(m[1], m[2])
+    if m := re.fullmatch(r"([\w-]+)/([\w./-]+)", text):
+      return Target(f"https://github.com/{m[1]}/openpilot.git", m[2])
+    if re.fullmatch(r"[\w-]+", text):
+      channel = find_channel(text)
+      return Target(COMMA, channel.name if channel is not None else text)
     raise ValueError(f"not a branch: {text}")
 
   @staticmethod
@@ -615,12 +530,9 @@ class Target:
     return False
 
   @staticmethod
-  def of(tree: Path, new: dict | None = None) -> "Target":
-    """Where this openpilot came from, or the one that's going to replace it."""
-    if (info := new or read_json(tree / "build.json")) is not None:
-      return Target(info["installed_from"]["url"], info["installed_from"]["branch"])
-    url = re.sub(r"^git@([^:]+):", r"https://\1/", git("remote", "get-url", "origin", cwd=tree))
-    return Target(url, git("branch", "--show-current", cwd=tree))
+  def of(info: dict) -> "Target":
+    """Where a build came from."""
+    return Target(info["installed_from"]["url"], info["installed_from"]["branch"])
 
   def __str__(self) -> str:
     """What people see, and can type to get here again."""
@@ -630,11 +542,12 @@ class Target:
       return f"{m[1]}/{self.branch}"
     return f"{self.url}#{self.branch}"
 
-  def latest(self, backup: bool = True) -> Latest:
+  def latest(self) -> tuple[dict, dict | None]:
+    """What's in the build.json of a build that's up to date, and the manifest if it's a channel."""
     if self.url == COMMA and find_channel(self.branch) is not None:
-      manifest = channel_manifest(self.branch, backup)
-      return Latest({"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
-                     "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest)
+      manifest = channel_manifest(self.branch)
+      return {"url": self.url, "branch": self.branch, "commit": manifest["build"]["openpilot"]["git_commit"],
+              "manifest": sha256(json.dumps(manifest, sort_keys=True).encode())}, manifest
     try:
       out = git("ls-remote", "--heads", self.url, f"refs/heads/{self.branch}")
     except subprocess.CalledProcessError as e:
@@ -643,7 +556,7 @@ class Target:
     if not out:
       raise ValueError(f"no branch named {self}")
     # with the big model it's another build, so plugging in a chestnut is an update
-    return Latest({"url": self.url, "branch": self.branch, "commit": out.split()[0]} | ({"big_model": True} if needs_big_model() else {}))
+    return {"url": self.url, "branch": self.branch, "commit": out.split()[0]} | ({"big_model": True} if needs_big_model() else {}), None
 
 
 @contextlib.contextmanager
@@ -657,34 +570,52 @@ def locked() -> Generator[None]:
     yield
 
 
-def install(target: Target, progress: Progress, latest: Latest | None = None, tree: Path | None = None) -> dict:
+def get_images(manifest: dict) -> list[Image]:
+  """Checks that they can be written, without writing anything."""
+  if manifest["format"] != 1:
+    raise ValueError("this needs a newer updater")
+  images = []
+  for p in manifest["partitions"]:
+    name, offset = p.get("partition", p["name"]), p.get("offset", 0)
+    source, target = partition(name, current_slot()), partition(name, other_slot())
+    with open(target, "r+b", opener=lambda path, flags: os.open(path, flags | os.O_EXCL)) as f:  # fails if it's mounted anywhere
+      if f.seek(0, os.SEEK_END) < offset + p["size"]:
+        raise ValueError("this doesn't fit in the slot")
+    # what we're running can have openpilot at another offset
+    images.append(Image(p["url"], p["size"], p["sha256"], p.get("delta"), target, offset, source, (openpilot_offset(source) or 0) if offset else 0))
+  return images
+
+
+def install(target: Target, progress: Progress, latest: tuple[dict, dict | None] | None = None, tree: Path | None = None) -> dict:
   """The whole update. Returns the build, which starts on the next boot. With a tree, it's for that and not what's in the branch."""
   with locked():
     if tree is not None:
-      latest = Latest({"url": target.url, "branch": target.branch, "commit": "local"})  # so that the branch is always an update
-    latest = latest or target.latest()
-    manifest = latest.manifest
+      latest = {"url": target.url, "branch": target.branch, "commit": "local"}, None  # so that the branch is always an update
+    installed_from, manifest = latest or target.latest()
     if manifest is None:
-      tree = tree or checkout(**latest.installed_from, progress=progress)
+      tree = tree or checkout(**installed_from, progress=progress)
       manifest = read_json(tree / UPDATED / "os.json")
       if manifest is None or not (tree / UPDATED / "build.sh").exists():
         raise ValueError(f"{target} is too old to install")
-      info = source_info(tree, target.url)
+      info = build_info(tree)
     else:
       info = manifest["build"]
-    info |= {"channel": target.branch, "installed_from": latest.installed_from}
+    info |= {"channel": target.branch, "installed_from": installed_from}
 
-    current, other = current_slot(), other_slot()
-    installer = Installer(manifest, lambda name: partition(name, current), lambda name: partition(name, other), progress)
+    images = get_images(manifest)
     unstage()
-    installer.install()
-    system = partition("system", other)
+    write_images(images, progress)
+    system = partition("system", other_slot())
     if tree is not None:
       build(system, tree, progress)
     label(system, info)
+    # what can fail, like when /data is full, goes before the switch
+    new = CACHE / "staged.json.new"
+    new.write_text(json.dumps({"boot": BOOT_ID.read_text(), "build": info}))
     os.sync()
-    boot_from(other)
-    (CACHE / "staged.json").write_text(json.dumps({"slot": other, "boot": BOOT_ID.read_text(), "build": info}))
+    boot_from(other_slot())
+    new.rename(CACHE / "staged.json")
+    os.sync()
     return info
 
 
@@ -699,7 +630,7 @@ def finish(tree: Path, progress: Progress) -> bool:
   if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
     run([str(tree / UPDATED / "build.sh")], "building", progress)
     return False
-  install(Target.of(tree), progress, tree=tree if tree == CHECKOUT else None)
+  install(Target.of(build_info(tree)), progress, tree=tree if tree == CHECKOUT else None)
   return True
 
 
@@ -735,7 +666,7 @@ def factory_reset() -> None:
     if (offset := openpilot_offset(system)) is not None:
       with open(system, "r+b") as f:
         f.seek(offset)
-        f.write(bytes(EXTENT))  # it doesn't mount without this. the rest makes the next install a small download
+        f.write(bytes(READ))  # it doesn't mount without this. the rest makes the next install a small download
         os.fsync(f.fileno())
   subprocess.run(["sudo", "umount", str(USERDATA)], check=False)
   subprocess.run(["sudo", "mkfs.ext4", "-qF", str(USERDATA)], check=True)
@@ -748,6 +679,8 @@ HOURS_MAX, ROUTES_MAX = 27, 84
 HOURS_PROMPT, ROUTES_PROMPT = 23, 80
 METERED_INTERVAL = datetime.timedelta(days=3)
 
+FETCH, CHECK = signal.SIGHUP, signal.SIGUSR1  # the UI sends these
+
 
 class Updater:
   def __init__(self) -> None:
@@ -755,8 +688,7 @@ class Updater:
     self.params = Params()
     self.failed_count = 0
     self.last_progress = 0.
-    tree = Path(BASEDIR)
-    self.current: dict[str, Any] = read_json(tree / "build.json") or source_info(tree, Target.of(tree).url) | {"channel": Target.of(tree).branch}
+    self.current = build_info(Path(BASEDIR))
 
   def put(self, **params: Any) -> None:
     for k, v in params.items():
@@ -775,26 +707,27 @@ class Updater:
         date = datetime.datetime.fromtimestamp(int(op.get("git_commit_date", "0").split()[0])).strftime("%b %d")
         self.put(**{f"Updater{name}Description": f"{op.get('version')} / {shown_name(info['channel'])} / {op['git_commit'][:7]} / {date}",  # split by the UI
                     f"Updater{name}ReleaseNotes": parse_markdown(op.get("release_notes", "")).encode()})
-    self.put(UpdateAvailable=staged() is not None, UpdaterAvailableBranches=",".join(c.shown for c in CHANNELS), UpdateFailedCount=self.failed_count)
+    self.put(UpdateAvailable=staged() is not None)
 
-  def update(self, fetch_requested: bool, check_requested: bool) -> None:
-    """One check for an update. Installs it if there is one."""
+  def update(self, requested: int | None = None) -> None:
+    """One check for an update. Installs it if there is one, except if the UI only asked for a check."""
     if CHECKOUT.exists():  # paused
       self.put(UpdaterFetchAvailable=False)
       return
     self.put(UpdaterState="checking...")
     target = Target.parse(self.params.get("UpdaterTargetBranch"))
-    if (new := staged()) is not None and Target.of(Path(BASEDIR), new) != target:
-      unstage()  # they switched to another branch after it was installed
-    latest = target.latest(backup=api_is_gone())
-    available = latest.installed_from != (staged() or self.current).get("installed_from")
+    if (new := staged()) is not None and Target.of(new) != target:
+      with locked():
+        unstage()  # they switched to another branch after it was installed
+    latest = installed_from, _ = target.latest()
+    available = installed_from != (staged() or self.current)["installed_from"]
     self.put(UpdaterFetchAvailable=available)
 
     last = self.params.get("UpdaterLastFetchTime")
     wait_for_wifi = self.params.get_bool("NetworkMetered") and last is not None and self.now() - last < METERED_INTERVAL
     tried = read_json(CACHE / "staged.json")  # we're not running this, so if it's from another boot it didn't work
-    didnt_work = tried is not None and tried["build"]["installed_from"] == latest.installed_from
-    if available and (fetch_requested or not (check_requested or wait_for_wifi or didnt_work)):
+    didnt_work = tried is not None and tried["build"]["installed_from"] == installed_from
+    if available and (requested == FETCH or not (requested == CHECK or wait_for_wifi or didnt_work)):
       self.put(UpdateAvailable=False)  # this replaces what's ready
       install(target, self.progress, latest)
       self.put(UpdaterFetchAvailable=False, UpdaterLastFetchTime=self.now())
@@ -827,25 +760,24 @@ class Updater:
     from openpilot.common.swaglog import cloudlog
     from openpilot.common.time_helpers import system_time_valid
 
-    fetch, check = signal.SIGHUP, signal.SIGUSR1  # the UI sends these. they wait until we ask for them
-    signal.pthread_sigmask(signal.SIG_BLOCK, (fetch, check))
+    signal.pthread_sigmask(signal.SIG_BLOCK, (FETCH, CHECK))  # they wait until we ask for them
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # stopping halfway is fine
 
     if not self.params.get("InstallDate"):
       self.put(InstallDate=self.now())
     if not self.params.get("UpdaterTargetBranch"):
-      self.put(UpdaterTargetBranch=str(Target.of(Path(BASEDIR), staged())))
+      self.put(UpdaterTargetBranch=str(Target.of(staged() or self.current)))
     self.put(UpdaterState="idle")
     self.write_params()
 
     minutes = 1  # let the device settle, and get the time
     while True:
-      requested = info.si_signo if (info := signal.sigtimedwait((fetch, check), minutes * 60)) is not None else None
+      requested = info.si_signo if (info := signal.sigtimedwait((FETCH, CHECK), minutes * 60)) is not None else None
       if not system_time_valid():
         continue
       error, minutes = None, 90
       try:
-        self.update(requested == fetch, requested == check)
+        self.update(requested)
         self.failed_count = 0
       except Exception as e:
         cloudlog.exception("update failed")
@@ -870,8 +802,7 @@ if __name__ == "__main__":
   parser.add_argument("branch", nargs="?", default=DEFAULT_BRANCH)
 
   def show(step: str, done: int, total: int) -> None:
-    size = f" of {total / 1e6:.1f} MB" if step == "downloading" and total > 100 else ""
-    print(f"\r\033[K{step} {done * 100 // total}%{size}" if total else f"\r\033[K{step}...", end="", flush=True)
+    print(f"\r\033[K{step} {done * 100 // total}%" if total else f"\r\033[K{step}...", end="", flush=True)
 
   signal.signal(signal.SIGINT, signal.SIG_DFL)
   args = parser.parse_args()

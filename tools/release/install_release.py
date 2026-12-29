@@ -34,7 +34,7 @@ def main() -> None:
 
   server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Store, directory=store))
   url = f"http://127.0.0.1:{server.server_port}"
-  manifest = publish(store, url, agnos["build"], {"app": args.dir / "app.img"}, [], level=1, agnos=agnos)
+  manifest = publish(store, url, agnos["build"], {"app": args.dir / "app.img"}, level=1, agnos=agnos)
 
   target = Target.parse("nightly")
   path = store / f"manifests/{target.branch}/{get_device_type()}.json"
@@ -43,7 +43,7 @@ def main() -> None:
   api = make_server(f"{url}/manifests")
   for s in (server, api):
     threading.Thread(target=s.serve_forever, daemon=True).start()
-  updated.ENDPOINTS = (f"http://127.0.0.1:{api.server_port}/v1/updates/{{channel}}?device={{device}}",)
+  updated.API = f"http://127.0.0.1:{api.server_port}/v1/updates/{{channel}}?device={{device}}"
   installed = updated.install(target, show)
   print(f"\n{installed['openpilot']['version']} ({installed['openpilot']['git_commit']}) is ready, reboot to start it")
 

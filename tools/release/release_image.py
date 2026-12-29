@@ -6,32 +6,48 @@ the same one that os.json has.
   # build it, the same way a device does when it installs a source branch
   release_image.py build app.img https://github.com/commaai/openpilot.git zerotentwo
 
-  # add it to the store. for AGNOS, that's every image in the folder. only the blocks that aren't in the parents are new
-  release_image.py publish app.img OUT --url https://... --parent old_manifest.json
+  # add it to the store
+  release_image.py publish app.img OUT --url https://...
 
-OUT/store has the files to upload: the whole image, and what's needed for deltas. And OUT/manifest.json is what devices look for.
-AGNOS is published the same way, with --agnos VERSION instead of a build. Its manifest is os.json.
+  # AGNOS is published the same way, with every image in the folder. Its manifest is os.json
+  release_image.py publish system.img OUT --url https://... --agnos VERSION --parent old_os.json
+
+OUT/store has the files to upload: the whole images, and deltas. And OUT/manifest.json is what devices look for.
+
+Devices only download what's different from the same place in the image they have. So both have to be made from the last
+one, with --parent. It always works without that, but then everything moves, and it's a large update for everyone.
 """
 import argparse
-import functools
 import hashlib
 import json
 import os
 import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import zstandard
 
 from openpilot.system.updated import updated
-from openpilot.system.updated.updated import BLOCK, ENTRY, EXTENT, ZERO_BLOCK, Delta, Image, Installer, block_hashes, fetch, openpilot_offset, sha256
+from openpilot.system.updated.updated import CHUNK, DELTA_FORMAT, Image, chunk_hash, openpilot_offset, write_images
 
 APP_SIZE = 4 * 1024**3  # while building, there's no free space in the release
-FRAME = 64  # blocks
 
 
 def show(step: str, done: int, total: int) -> None:
   print(f"\r\033[K{step} {done * 100 // total}%" if total else f"\r\033[K{step}...", end="", flush=True)
+
+
+def download(manifest: dict | None, name: str, path: Path) -> bool:
+  """An image that was published before."""
+  p = next((p for p in (manifest or {"partitions": []})["partitions"] if p["name"] == name), None)
+  path.unlink(missing_ok=True)  # the build made the last one as root
+  if p is None:
+    return False
+  with open(path, "wb") as f:
+    f.truncate(p["size"])
+  write_images([Image(p["url"], p["size"], p["sha256"], p.get("delta"), path, 0, path, 0)], show)
+  return True
 
 
 def build(app: Path, url: str, branch: str, commit: str | None, parent: dict | None = None) -> dict:
@@ -40,38 +56,40 @@ def build(app: Path, url: str, branch: str, commit: str | None, parent: dict | N
   if not os.getenv("CERT") and not os.getenv("PANDA_DEBUG_BUILD"):
     raise ValueError("set CERT to the panda release key, or PANDA_DEBUG_BUILD=1")
   updated.CACHE.mkdir(parents=True, exist_ok=True)
-  tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest().installed_from["commit"], show,
+  tree = updated.checkout(url, branch, commit or updated.Target(url, branch).latest()[0]["commit"], show,
                           big_model=bool(os.getenv("INCLUDE_BIG_MODEL")))
   manifest = json.loads((tree / updated.UPDATED / "os.json").read_text())
-  agnos, = (p for p in manifest["partitions"] if p["name"] == "system")
-  # build.sh puts the new files in the last release
-  last = [p | {"partition": "last", "offset": 0} for p in (parent or {"partitions": []})["partitions"] if p["name"] == "app"]
-  system, new = app.with_name("system.img"), Path(f"{app}.new")
-  for path, size in ((system, agnos["size"]), (app, APP_SIZE), (new, sum(p["size"] for p in last))):
-    path.unlink(missing_ok=True)  # the build made the last one as root
-    with open(path, "wb") as f:
-      f.truncate(size)
-  files = {"system": system, "last": new}
-  Installer(manifest | {"partitions": [agnos, *last]}, files.__getitem__, files.__getitem__, show).install()
+  system = app.with_name("system.img")
+  if not download(manifest, "system", system):
+    raise ValueError("there's no AGNOS in os.json")
+  download(parent, "app", Path(f"{app}.new"))  # build.sh puts the new files in this
+  app.unlink(missing_ok=True)
+  with open(app, "wb") as f:
+    f.truncate(APP_SIZE)
   os.environ["APP_IMAGE"] = str(app.resolve())
   updated.build(system, tree, show)
-  return manifest | {"build": updated.source_info(tree, url)}
+  return manifest | {"build": updated.build_info(tree)}
 
 
-def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents: list[dict], level: int = 19, agnos: dict | None = None) -> dict:
-  """Returns the manifest. The store is a folder, which gets the files that are new. With agnos, the image is an app for it."""
-  for kind in ("raw", "packs", "images"):
-    (store / kind).mkdir(parents=True, exist_ok=True)
+def put_in_last(image: Path, last: Path) -> None:
+  """Moves AGNOS's files to its last image, like build.sh does for openpilot."""
+  script = """set -e
+    tune2fs -O ^has_journal "$1"
+    mkdir -p /tmp/new /tmp/last
+    mount -o ro,noload,loop "$0" /tmp/new
+    mount -o noatime,loop "$1" /tmp/last
+    rsync -aHAX --checksum --inplace --no-whole-file --delete-before --exclude=/lost+found /tmp/new/ /tmp/last"""
+  subprocess.run(["sudo", "unshare", "--mount", "sh", "-c", script, str(image), str(last)], check=True)
+  subprocess.run(["e2fsck", "-fn", str(last)], check=True)
+  os.replace(last, image)
 
-  known: dict[bytes, tuple[str, int, int, int]] = {ZERO_BLOCK: ("", 0, 0, 0)}  # pack, offset, size, index in the frame
-  for parent in parents:
-    for p in parent["partitions"]:
-      if (delta := p.get("delta", {})).get("format") != Delta.FORMAT or delta["store"] != url:
-        continue
-      image = Image(b"".join(fetch(f"{url}/images/{delta['image']}")))
-      for i in range(len(image.extents)):
-        for _, h, frame, index in image.blocks(i):
-          known.setdefault(h, (*image.frames[frame], index))
+
+def publish(store: Path, url: str, info: dict, images: dict[str, Path], level: int = 19, agnos: dict | None = None) -> dict:
+  """Returns the manifest. The store is a folder, which gets the files. With agnos, the image is an app for it."""
+  store.mkdir(parents=True, exist_ok=True)
+
+  def compress(data: bytes) -> bytes:
+    return zstandard.ZstdCompressor(level=level).compress(data)
 
   partitions: list[dict] = []
   where = {}
@@ -79,45 +97,23 @@ def publish(store: Path, url: str, info: dict, images: dict[str, Path], parents:
     partitions = list(agnos["partitions"])
     where = {"partition": "system", "offset": next(p["size"] for p in partitions if p["name"] == "system")}
   for name, path in images.items():
-    # put the new blocks in a pack
-    extents: list[str] = []
-    blocks: list[bytes] = []
-    new: dict[bytes, int] = {}
-    whole = hashlib.sha256()
+    size = path.stat().st_size
     with open(path, "rb") as f:
-      while extent := f.read(EXTENT):
-        for n, h in enumerate(block_hashes(extent)):
-          blocks.append(h)
-          if h not in known and h not in new:
-            new[h] = len(extents) * EXTENT + n * BLOCK
-        whole.update(extent)
-        extents.append(sha256(extent))
-      new_blocks = list(new.items())
-      new_frames = [new_blocks[i:i + FRAME] for i in range(0, len(new_blocks), FRAME)]
+      sha256 = hashlib.file_digest(f, "sha256").hexdigest()
 
-      def compress(fd: int, frame: list[tuple[bytes, int]]) -> bytes:
-        return zstandard.ZstdCompressor(level=level).compress(b"".join(os.pread(fd, BLOCK, offset) for _, offset in frame))
-      with ThreadPoolExecutor(int(os.getenv("JOBS", os.cpu_count() or 1))) as pool:
-        compressed = list(pool.map(functools.partial(compress, f.fileno()), new_frames))
-    pack, offset = sha256(b"".join(compressed)), 0
-    if new:
-      (store / "packs" / pack).write_bytes(b"".join(compressed))
-    for new_frame, data in zip(new_frames, compressed, strict=True):
-      known |= {h: (pack, offset, len(data), i) for i, (h, _) in enumerate(new_frame)}
-      offset += len(data)
-
-    # and say where all of them are
-    frames: dict[tuple[str, int, int], int] = {}
-    entries = b"".join(ENTRY.pack(h, frames.setdefault(known[h][:3], len(frames)), known[h][3]) for h in blocks)
-    header = json.dumps({"size": path.stat().st_size, "extents": extents, "frames": list(frames)}).encode()
-    data = zstandard.ZstdCompressor(level=level).compress(header + b"\n" + entries)
-    (store / "images" / sha256(data)).write_bytes(data)
-    raw = f"raw/{whole.hexdigest()}"
-    shutil.copyfile(path, store / raw)
-    partitions.append({"name": name, **where, "url": f"{url}/{raw}", "size": path.stat().st_size, "sha256": whole.hexdigest(),
-                       "delta": {"format": Delta.FORMAT, "store": url, "image": sha256(data)}})
-    print(f"{name}: {offset / 1e6:.1f} MB of new blocks, {len(data) / 1e6:.1f} MB to list them all, " +
-          f"{sum(size for _, _, size in frames) / 1e6:.1f} MB for a fresh install, {path.stat().st_size / 1e6:.1f} MB without deltas", flush=True)
+      def make_chunk(offset: int, fd: int = f.fileno()) -> tuple[str, bytes]:
+        data = os.pread(fd, CHUNK, offset)
+        return chunk_hash(data), compress(data)
+      with ThreadPoolExecutor(os.cpu_count()) as pool:
+        chunks = list(pool.map(make_chunk, range(0, size, CHUNK)))
+    index = compress(json.dumps([(h, len(data)) for h, data in chunks]).encode())
+    delta = store / f"{sha256}.delta"
+    with open(delta, "wb") as f:
+      f.writelines([index, *(data for _, data in chunks)])
+    shutil.copyfile(path, store / f"{sha256}.img")
+    partitions.append({"name": name, **where, "url": f"{url}/{sha256}.img", "size": size, "sha256": sha256,
+                       "delta": {"format": DELTA_FORMAT, "url": f"{url}/{sha256}.delta", "index": len(index)}})
+    print(f"{name}: {size / 1e6:.1f} MB, {delta.stat().st_size / 1e6:.1f} MB compressed, {len(index) / 1e6:.2f} MB of that is the index", flush=True)
   return {"format": 1, "build": info, "partitions": partitions}
 
 
@@ -135,21 +131,24 @@ if __name__ == "__main__":
   cmd.add_argument("out", type=Path)
   cmd.add_argument("--url", required=True, help="where OUT/store is served from")
   cmd.add_argument("--agnos", help="this is just AGNOS, and not a release")
-  cmd.add_argument("--parent", type=Path, action="append", default=[], help="manifest to reuse blocks from")
+  cmd.add_argument("--parent", type=Path, help="with --agnos, os.json of the last one")
   cmd.add_argument("--level", type=int, default=19)
   args = parser.parse_args()
 
+  parent = json.loads(args.parent.read_text()) if args.parent else None
   if args.cmd == "build":
-    parent = json.loads(args.parent.read_text()) if args.parent else None
     args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit, parent), indent=2) + "\n")
   else:
     if args.agnos:
       if openpilot_offset(args.image) != args.image.stat().st_size:
         raise ValueError("the filesystem isn't as large as the image, and its size says where openpilot starts")
+      last = args.image.with_suffix(".last")  # not an .img, those all get published
+      if download(parent, "system", last) and last.stat().st_size == args.image.stat().st_size:
+        put_in_last(args.image, last)
       agnos, info = None, {"agnos": args.agnos}
       images = {path.stem: path for path in sorted(args.image.parent.glob("*.img"))}
     else:
       agnos = json.loads(args.image.with_suffix(".json").read_text())
       info, images = agnos["build"], {"app": args.image}
-    manifest = publish(args.out / "store", args.url, info, images, [json.loads(p.read_text()) for p in args.parent], args.level, agnos)
+    manifest = publish(args.out / "store", args.url, info, images, args.level, agnos)
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

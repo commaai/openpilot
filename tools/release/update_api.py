@@ -5,7 +5,7 @@ The API that devices get their manifest from. It only needs python.
   PYTHONPATH=. tools/release/update_api.py https://.../manifests          # where build_release.sh uploads them
   curl "localhost:8080/v1/updates/release?device=mici"
 
-This doesn't have to be up for updates to work, see ENDPOINTS in updated.py.
+This doesn't have to be up for updates to work, see MIRROR in updated.py.
 """
 import argparse
 import http.server
