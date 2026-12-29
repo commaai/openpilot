@@ -42,9 +42,27 @@ def fill_xyvat(builder, t, x, y, v, a, x_std=None, y_std=None, v_std=None, a_std
   if a_std is not None:
     builder.aStd = a_std
 
+class PolyFit:
+  """np.polynomial.polynomial.polyfit(x, y, deg) for a fixed x: the same lstsq call on the same matrix, which is built once"""
+  def __init__(self, x, degree):
+    x = np.asarray(x) + 0.0
+    lhs = np.polynomial.polynomial.polyvander(x, degree).T
+    self.scl = np.sqrt(np.square(lhs).sum(1))
+    self.scl[self.scl == 0] = 1
+    self.lhs = lhs.T / self.scl
+    self.rcond = len(x) * np.finfo(x.dtype).eps
+
+  def fit(self, y):
+    c = np.linalg.lstsq(self.lhs, y, self.rcond)[0]
+    return (c.T / self.scl).T
+
+_poly_fits: dict[int, PolyFit] = {}
+
 def fill_xyz_poly(builder, degree, x, y, z):
   xyz = np.stack([x, y, z], axis=1)
-  coeffs = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, xyz, deg=degree)
+  if degree not in _poly_fits:
+    _poly_fits[degree] = PolyFit(ModelConstants.T_IDXS, degree)
+  coeffs = _poly_fits[degree].fit(xyz)
   builder.xCoefficients = coeffs[:, 0]
   builder.yCoefficients = coeffs[:, 1]
   builder.zCoefficients = coeffs[:, 2]
@@ -103,7 +121,7 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
   modelV2.init('laneLines', 4)
   for i in range(4):
     lane_line = modelV2.laneLines[i]
-    fill_xyzt(lane_line, LINE_T_IDXS, np.array(ModelConstants.X_IDXS), net_output_data['lane_lines'][0,i,:,0], net_output_data['lane_lines'][0,i,:,1])
+    fill_xyzt(lane_line, LINE_T_IDXS, ModelConstants.X_IDXS, net_output_data['lane_lines'][0,i,:,0], net_output_data['lane_lines'][0,i,:,1])
   modelV2.laneLineStds = net_output_data['lane_lines_stds'][0,:,0,0]
   modelV2.laneLineProbs = net_output_data['lane_lines_prob'][0,1::2]
 
@@ -111,7 +129,7 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
   modelV2.init('roadEdges', 2)
   for i in range(2):
     road_edge = modelV2.roadEdges[i]
-    fill_xyzt(road_edge, LINE_T_IDXS, np.array(ModelConstants.X_IDXS), net_output_data['road_edges'][0,i,:,0], net_output_data['road_edges'][0,i,:,1])
+    fill_xyzt(road_edge, LINE_T_IDXS, ModelConstants.X_IDXS, net_output_data['road_edges'][0,i,:,0], net_output_data['road_edges'][0,i,:,1])
   modelV2.roadEdgeStds = net_output_data['road_edges_stds'][0,:,0,0]
 
   # leads

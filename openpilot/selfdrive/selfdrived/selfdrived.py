@@ -126,6 +126,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
+    self.not_running: set[str] = set()
     self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.recalibrating_seen = False
     self.startup_cruise_checked = False
@@ -359,7 +360,7 @@ class SelfdriveD:
     if self.big_model_active and big_failed:
       self.events.add(EventName.bigModelFailed)
 
-    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
+    not_running = self.not_running
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
@@ -479,6 +480,8 @@ class SelfdriveD:
     CS = _car_state.carState if _car_state else self.CS_prev
 
     self.sm.update(0)
+    if self.sm.updated['managerState']:
+      self.not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
 
     if not self.initialized:
       all_valid = CS.canValid and self.sm.all_checks()

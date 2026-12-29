@@ -109,6 +109,18 @@ class TestSubMaster(OpenpilotTestCase):
     sm.update(1000)
     assert sm[sock].vEgo == n
 
+  def test_ignore_lists_can_change(self):
+    # selfdrived ignores missing cameras once it knows which ones are there
+    sm = messaging.SubMaster(["carState", "modelV2"])
+    for i in range(200):
+      sm.update_msgs(100. + i * 0.01, [messaging.new_message("carState", valid=True)])
+    assert not sm.all_alive()
+    assert not sm.all_valid()
+    sm.ignore_alive.append("modelV2")
+    sm.ignore_valid.append("modelV2")
+    assert sm.all_alive()
+    assert sm.all_valid()
+
 
 class TestPubMaster(OpenpilotTestCase):
 
