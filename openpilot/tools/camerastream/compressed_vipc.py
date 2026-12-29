@@ -112,14 +112,16 @@ class CompressedVipc:
     for vst in vision_streams:
       ed = sm[ENCODE_SOCKETS[vst]]
       self.vipc_server.create_buffers(vst, 4, ed.width, ed.height)
-    self.vipc_server.start_listener()
 
+    # the decoders inherit the server and its buffers, so they have to be forked
+    fork_ctx = multiprocessing.get_context("fork")
     self.procs = []
     for vst in vision_streams:
       ed = sm[ENCODE_SOCKETS[vst]]
-      p = multiprocessing.Process(target=decoder, args=(self.vipc_server, vst, ed.width, ed.height, debug))
+      p = fork_ctx.Process(target=decoder, args=(self.vipc_server, vst, ed.width, ed.height, debug))
       p.start()
       self.procs.append(p)
+    self.vipc_server.start_listener()  # starts a thread, only do that once we're done forking
 
   def join(self):
     for p in self.procs:
