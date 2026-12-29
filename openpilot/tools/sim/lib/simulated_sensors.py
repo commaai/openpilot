@@ -5,10 +5,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.common.realtime import DT_DMON
 from openpilot.tools.sim.lib.camerad import Camerad
-
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-  from openpilot.tools.sim.lib.common import World, SimulatorState
+from openpilot.tools.sim.lib.common import World, SimulatorState
 
 
 class SimulatedSensors:
@@ -20,7 +17,7 @@ class SimulatedSensors:
     self.last_perp_update = 0
     self.last_dmon_update = 0
 
-  def send_imu_message(self, simulator_state: 'SimulatorState'):
+  def send_imu_message(self, simulator_state: SimulatorState):
     for _ in range(5):
       dat = messaging.new_message('accelerometer', valid=True)
       dat.accelerometer.timestamp = dat.logMonoTime  # TODO: use the IMU timestamp
@@ -34,7 +31,7 @@ class SimulatedSensors:
       dat.gyroscope.gyroUncalibrated.v = [simulator_state.imu.gyroscope.x, simulator_state.imu.gyroscope.y, simulator_state.imu.gyroscope.z]
       self.pm.send('gyroscope', dat)
 
-  def send_gps_message(self, simulator_state: 'SimulatorState'):
+  def send_gps_message(self, simulator_state: SimulatorState):
     if not simulator_state.valid:
       return
 
@@ -95,7 +92,7 @@ class SimulatedSensors:
     dm.visionPolicyState.awarenessPercent = 100
     self.pm.send('driverMonitoringState', dat)
 
-  def send_camera_images(self, world: 'World'):
+  def send_camera_images(self, world: World):
     world.image_lock.acquire()
     yuv = self.camerad.rgb_to_yuv(world.road_image)
     self.camerad.cam_send_yuv_road(yuv)
@@ -104,7 +101,7 @@ class SimulatedSensors:
       yuv = self.camerad.rgb_to_yuv(world.wide_road_image)
       self.camerad.cam_send_yuv_wide_road(yuv)
 
-  def update(self, simulator_state: 'SimulatorState', world: 'World'):
+  def update(self, simulator_state: SimulatorState, world: World):
     now = time.monotonic()
     self.send_imu_message(simulator_state)
     self.send_gps_message(simulator_state)

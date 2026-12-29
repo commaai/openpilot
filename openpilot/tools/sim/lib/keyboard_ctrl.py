@@ -2,7 +2,7 @@ import sys
 import termios
 import time
 
-from multiprocessing import Queue
+from multiprocessing.queues import Queue
 from termios import (BRKINT, CS8, CSIZE, ECHO, ICANON, ICRNL, IEXTEN, INPCK,
                      ISTRIP, IXON, PARENB, VMIN, VTIME)
 from typing import NoReturn
@@ -55,7 +55,7 @@ def getch() -> str:
 def print_keyboard_help():
   print(f"Keyboard Commands:\n{KEYBOARD_HELP}")
 
-def keyboard_poll_thread(q: 'Queue[QueueMessage]'):
+def keyboard_poll_thread(q: Queue[QueueMessage]):
   print_keyboard_help()
 
   while True:
@@ -88,15 +88,15 @@ def keyboard_poll_thread(q: 'Queue[QueueMessage]'):
     else:
       print_keyboard_help()
 
-def test(q: 'Queue[str]') -> NoReturn:
+def test(q: Queue[str]) -> NoReturn:
   while True:
     print([q.get_nowait() for _ in range(q.qsize())] or None)
     time.sleep(0.25)
 
 if __name__ == '__main__':
-  from multiprocessing import Process, Queue
-  q: 'Queue[QueueMessage]' = Queue()
-  p = Process(target=test, args=(q,))
+  import multiprocessing
+  q: Queue[QueueMessage] = multiprocessing.Queue()
+  p = multiprocessing.Process(target=test, args=(q,))
   p.daemon = True
   p.start()
 

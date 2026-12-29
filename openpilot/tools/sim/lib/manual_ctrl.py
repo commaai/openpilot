@@ -4,6 +4,7 @@ import array
 import os
 import struct
 from fcntl import ioctl
+from multiprocessing.queues import Queue
 from typing import NoReturn
 
 from openpilot.tools.sim.bridge.common import control_cmd_gen
@@ -93,7 +94,7 @@ button_names = {
 axis_name_list: list[str] = []
 button_name_list: list[str] = []
 
-def wheel_poll_thread(q: 'Queue[str]') -> NoReturn:
+def wheel_poll_thread(q: Queue[str]) -> NoReturn:
   # Open the joystick device.
   fn = '/dev/input/js0'
   print(f'Opening {fn}...')
@@ -184,7 +185,7 @@ def wheel_poll_thread(q: 'Queue[str]') -> NoReturn:
           q.put(control_cmd_gen("reverse_switch"))
 
 if __name__ == '__main__':
-  from multiprocessing import Process, Queue
-  q: 'Queue[str]' = Queue()
-  p = Process(target=wheel_poll_thread, args=(q,))
+  import multiprocessing
+  q: Queue[str] = multiprocessing.Queue()
+  p = multiprocessing.Process(target=wheel_poll_thread, args=(q,))
   p.start()

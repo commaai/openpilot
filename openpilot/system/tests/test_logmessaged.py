@@ -48,11 +48,11 @@ class TestLogmessaged(OpenpilotTestCase):
     return m
 
   def _drain(self):
-    # logmessaged handles logs in order, so everything logged before the sentinel is received before it
-    sentinel = f"sentinel {uuid.uuid4()}"
-    cloudlog.debug(sentinel)
+    # logmessaged handles logs in order, so everything logged before the end marker is received before it
+    end = f"end {uuid.uuid4()}"
+    cloudlog.debug(end)
     msgs = []
-    while sentinel not in (m := self._recv_one()).logMessage:
+    while end not in (m := self._recv_one()).logMessage:
       msgs.append(m)
     return msgs
 

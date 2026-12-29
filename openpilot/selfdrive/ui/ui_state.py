@@ -3,6 +3,7 @@ import time
 import threading
 from collections.abc import Callable
 from enum import Enum
+from typing import Self
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -40,7 +41,7 @@ class ChestnutState(Enum):
 
 
 class UIState:
-  _instance: 'UIState | None' = None
+  _instance: Self | None = None
 
   def __new__(cls):
     if cls._instance is None:

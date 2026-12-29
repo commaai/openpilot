@@ -306,17 +306,6 @@ class SegmentName:
     return SegmentName(dongle_id + "|" + route_name + "--" + segment_num)
 
 
-@cache
-def get_max_seg_number_cached(sr: 'SegmentRange') -> int:
-  try:
-    api = CommaApi(get_token())
-    max_seg_number = api.get("/v1/route/" + sr.route_name.replace("/", "|"))["maxqlog"]
-    assert isinstance(max_seg_number, int)
-    return max_seg_number
-  except Exception as e:
-    raise Exception("unable to get max_segment_number. ensure you have access to this route or the route is public.") from e
-
-
 class SegmentRange:
   def __init__(self, segment_range: str):
     m = re.fullmatch(RE.SEGMENT_RANGE, segment_range)
@@ -367,3 +356,14 @@ class SegmentRange:
 
   def __repr__(self) -> str:
     return self.__str__()
+
+
+@cache
+def get_max_seg_number_cached(sr: SegmentRange) -> int:
+  try:
+    api = CommaApi(get_token())
+    max_seg_number = api.get("/v1/route/" + sr.route_name.replace("/", "|"))["maxqlog"]
+    assert isinstance(max_seg_number, int)
+    return max_seg_number
+  except Exception as e:
+    raise Exception("unable to get max_segment_number. ensure you have access to this route or the route is public.") from e

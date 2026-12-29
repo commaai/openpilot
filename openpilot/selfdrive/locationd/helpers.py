@@ -1,6 +1,6 @@
 import numpy as np
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Self
 from functools import cache
 
 from openpilot.cereal import log
@@ -130,7 +130,7 @@ class Measurement:
     self.xyz_std: np.ndarray = xyz_std
 
   @classmethod
-  def from_measurement_xyz(cls, measurement: log.DeviceMotion.XYZMeasurement) -> 'Measurement':
+  def from_measurement_xyz(cls, measurement: log.DeviceMotion.XYZMeasurement) -> Self:
     return cls(
       xyz=np.array([measurement.x, measurement.y, measurement.z]),
       xyz_std=np.array([measurement.xStd, measurement.yStd, measurement.zStd])
@@ -145,8 +145,8 @@ class Pose:
     self.angular_velocity = angular_velocity
 
   @classmethod
-  def from_device_motion(cls, device_motion: log.DeviceMotion) -> 'Pose':
-    return Pose(
+  def from_device_motion(cls, device_motion: log.DeviceMotion) -> Self:
+    return cls(
       orientation=Measurement.from_measurement_xyz(device_motion.orientationNED),
       velocity=Measurement.from_measurement_xyz(device_motion.velocityDevice),
       acceleration=Measurement.from_measurement_xyz(device_motion.accelerationDevice),

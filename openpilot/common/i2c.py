@@ -1,6 +1,7 @@
 import os
 import fcntl
 import ctypes
+from typing import Self
 
 # I2C constants from /usr/include/linux/i2c-dev.h
 I2C_SLAVE = 0x0703
@@ -37,7 +38,7 @@ class SMBus:
   def __init__(self, bus: int):
     self._fd = os.open(f'/dev/i2c-{bus}', os.O_RDWR)
 
-  def __enter__(self) -> 'SMBus':
+  def __enter__(self) -> Self:
     return self
 
   def __exit__(self, *args) -> None:

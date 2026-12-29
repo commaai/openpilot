@@ -52,7 +52,7 @@ class StreamingDecompressor:
     return result
 
 
-def unsparsify(f: StreamingDecompressor) -> Generator[bytes, None, None]:
+def unsparsify(f: StreamingDecompressor) -> Generator[bytes]:
   # https://source.android.com/devices/bootloader/images#sparse-format
   magic = struct.unpack("I", f.read(4))[0]
   assert(magic == 0xed26ff3a)
@@ -87,7 +87,7 @@ def unsparsify(f: StreamingDecompressor) -> Generator[bytes, None, None]:
 
 
 # noop wrapper with same API as unsparsify() for non sparse images
-def noop(f: StreamingDecompressor) -> Generator[bytes, None, None]:
+def noop(f: StreamingDecompressor) -> Generator[bytes]:
   while len(chunk := f.read(1024 * 1024)) > 0:
     yield chunk
 
