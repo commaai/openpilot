@@ -128,14 +128,23 @@ case "$1" in
     while pkill -9 --cgroup /build --uid "$USER_ID"; do sleep 0.1; done
 
     if [ -n "$APP_IMAGE" ]; then
-      # just the files, without what got deleted and all the free space
-      MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
-      # always the same UUID. it's in the checksum of every folder, so a random one makes all of them new in every update
-      # and a multiple of 128 MB (ext4's block group). otherwise, 1 MB more or less can move almost every file
-      mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$(((MB + 200) / 128 * 128))M"
+      # just the files, without what got deleted. they go into a copy of the last release, so what's the same in this one
+      # stays where it is, and updates don't have to write it again
+      NEW="$SLOT/tmp/new"
+      mkdir "$NEW"
+      if ! mount -o loop,noatime "$APP_IMAGE.new" "$NEW" ||
+         ! rsync -rlpgoD --checksum --inplace --delete-before --exclude=/lost+found "$SLOT/openpilot/" "$NEW"; then
+        echo "making a new filesystem"  # it's the first one, or it doesn't fit
+        umount "$NEW" || true
+        rm -f "$APP_IMAGE.new"
+        MB="$(du -sm "$SLOT/openpilot" | cut -f1)"
+        # always the same UUID. it's in the checksum of every folder, so a random one makes all of them new in every update
+        # and a multiple of 128 MB (ext4's block group). otherwise, 1 MB more or less can move almost every file
+        mkfs.ext4 -qF -b 4096 -m 0 -O ^has_journal -U 6f70656e-7069-4c6f-9400-000000000000 -d "$SLOT/openpilot" "$APP_IMAGE.new" "$(((MB + 200) / 128 * 128))M"
+      fi
     fi
     umount --recursive "$SLOT"
-    if [ -n "$APP_IMAGE" ]; then mv "$APP_IMAGE.new" "$APP_IMAGE"; fi
+    if [ -n "$APP_IMAGE" ]; then e2fsck -fn "$APP_IMAGE.new"; mv "$APP_IMAGE.new" "$APP_IMAGE"; fi
     ;;
 
   *) echo "unknown command: $1"; exit 1 ;;

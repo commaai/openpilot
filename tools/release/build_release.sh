@@ -25,11 +25,27 @@ for policy in /sys/devices/system/cpu/cpufreq/policy*; do
   echo "$hardware_max" | sudo tee "$policy/scaling_max_freq" >/dev/null
 done
 
+# the API serves manifests/<channel>/<device>.json from the store. this branch has the same files, for when it's down
+source "$DIR/identity.sh"
+MANIFESTS="$OUT/api/manifests"
+function get_manifests() {
+  rm -rf "$MANIFESTS"
+  git clone --depth=1 --branch manifests "$URL" "$MANIFESTS" || git init -b manifests "$MANIFESTS"
+  mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
+}
+
+# deltas are from what's released now, and the image is made from the last one
+get_manifests
+PARENTS=()
+for parent in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
+  if [ -f "$parent" ]; then PARENTS+=(--parent "$parent"); fi
+done
+
 echo "[-] building T=$SECONDS"
 if [ -z "$PANDA_DEBUG_BUILD" ]; then
   export CERT=/data/pandaextra/certs/release
 fi
-tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT"
+tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git rev-parse --abbrev-ref HEAD)}" "$COMMIT" "${PARENTS[@]:0:2}"
 
 echo "[-] testing T=$SECONDS"
 sudo mkdir -p /tmp/release
@@ -40,21 +56,6 @@ sudo umount /tmp/release
 trap - EXIT
 
 echo "[-] publishing T=$SECONDS"
-# the API serves manifests/<channel>/<device>.json from the store. this branch has the same files, for when it's down
-source "$DIR/identity.sh"
-MANIFESTS="$OUT/api/manifests"
-function get_manifests() {
-  rm -rf "$MANIFESTS"
-  git clone --depth=1 --branch manifests "$URL" "$MANIFESTS" || git init -b manifests "$MANIFESTS"
-  mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
-}
-
-# deltas are from what's released now
-get_manifests
-PARENTS=()
-for parent in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
-  if [ -f "$parent" ]; then PARENTS+=(--parent "$parent"); fi
-done
 tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL" "${PARENTS[@]}"
 
 # the store goes first, so that what's in a manifest can always be downloaded

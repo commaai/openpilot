@@ -34,7 +34,7 @@ def show(step: str, done: int, total: int) -> None:
   print(f"\r\033[K{step} {done * 100 // total}%" if total else f"\r\033[K{step}...", end="", flush=True)
 
 
-def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
+def build(app: Path, url: str, branch: str, commit: str | None, parent: dict | None = None) -> dict:
   """Returns the manifest, without the app."""
   os.environ["RELEASE"] = "1"
   if not os.getenv("CERT") and not os.getenv("PANDA_DEBUG_BUILD"):
@@ -44,12 +44,14 @@ def build(app: Path, url: str, branch: str, commit: str | None) -> dict:
                           big_model=bool(os.getenv("INCLUDE_BIG_MODEL")))
   manifest = json.loads((tree / updated.UPDATED / "os.json").read_text())
   agnos, = (p for p in manifest["partitions"] if p["name"] == "system")
-  system = app.with_name("system.img")
-  for path, size in ((system, agnos["size"]), (app, APP_SIZE)):
+  # build.sh puts the new files in the last release
+  last = [p | {"partition": "last", "offset": 0} for p in (parent or {"partitions": []})["partitions"] if p["name"] == "app"]
+  system, new = app.with_name("system.img"), Path(f"{app}.new")
+  for path, size in ((system, agnos["size"]), (app, APP_SIZE), (new, sum(p["size"] for p in last))):
     path.unlink(missing_ok=True)  # the build made the last one as root
     with open(path, "wb") as f:
       f.truncate(size)
-  Installer(manifest | {"partitions": [agnos]}, lambda _: Path("/dev/null"), lambda _: system, show).install()
+  Installer(manifest | {"partitions": [agnos, *last]}, lambda _: Path("/dev/null"), {"system": system, "last": new}.__getitem__, show).install()
   os.environ["APP_IMAGE"] = str(app.resolve())
   updated.build(system, tree, show)
   return manifest | {"build": updated.source_info(tree, url)}
@@ -126,6 +128,7 @@ if __name__ == "__main__":
   cmd.add_argument("source", help="git url")
   cmd.add_argument("branch")
   cmd.add_argument("commit", nargs="?")
+  cmd.add_argument("--parent", type=Path, help="manifest of the last release. what didn't change stays where it is in the image")
   cmd = sub.add_parser("publish")
   cmd.add_argument("image", type=Path)
   cmd.add_argument("out", type=Path)
@@ -136,7 +139,8 @@ if __name__ == "__main__":
   args = parser.parse_args()
 
   if args.cmd == "build":
-    args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit), indent=2) + "\n")
+    parent = json.loads(args.parent.read_text()) if args.parent else None
+    args.image.with_suffix(".json").write_text(json.dumps(build(args.image, args.source, args.branch, args.commit, parent), indent=2) + "\n")
   else:
     if args.agnos:
       if openpilot_offset(args.image) != args.image.stat().st_size:
