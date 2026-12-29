@@ -1,6 +1,10 @@
 version = 1
 revision = 5
 requires-python = ">=3.12.3, <3.13"
+resolution-markers = [
+    "platform_machine == 'aarch64'",
+    "platform_machine != 'aarch64'",
+]
 
 [manifest]
 overrides = [{ name = "opendbc", editable = "opendbc_repo" }]
@@ -659,6 +663,7 @@ submodules = [
     { name = "rednose" },
     { name = "teleoprtc" },
     { name = "tinygrad" },
+    { name = "tinygrad", extra = ["mesa"], marker = "platform_machine == 'aarch64'" },
 ]
 testing = [
     { name = "codespell" },
@@ -713,6 +718,7 @@ requires-dist = [
     { name = "sounddevice" },
     { name = "teleoprtc", marker = "extra == 'submodules'", editable = "teleoprtc_repo" },
     { name = "tinygrad", marker = "extra == 'submodules'", editable = "tinygrad_repo" },
+    { name = "tinygrad", extras = ["mesa"], marker = "platform_machine == 'aarch64' and extra == 'submodules'", editable = "tinygrad_repo" },
     { name = "tqdm" },
     { name = "ty", marker = "extra == 'testing'" },
     { name = "websocket-client" },
@@ -1027,6 +1033,11 @@ name = "tinygrad"
 version = "0.14.0"
 source = { editable = "tinygrad_repo" }
 
+[package.optional-dependencies]
+mesa = [
+    { name = "tinymesa" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "black", marker = "extra == 'docs'" },
@@ -1081,6 +1092,14 @@ requires-dist = [
     { name = "z3-solver", marker = "extra == 'testing-minimal'", specifier = "==5.1.0.0" },
 ]
 provides-extras = ["linting", "testing-minimal", "testing-unit", "testing", "docs", "mesa", "autogen"]
+
+[[package]]
+name = "tinymesa"
+version = "25.2.7.2"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/ef/3e0fa4662ba3cc27d5d58669f048625f9f9267933db0ba64cf0094f38376/tinymesa-25.2.7.2-py3-none-manylinux_2_32_aarch64.whl", hash = "sha256:778104a1372229778eed33c271249484733837fdfe662b43c228fef2a5ce1fa3", size = 40832772, upload-time = "2026-07-02T21:51:13.073Z" },
+]
 
 [[package]]
 name = "tqdm"

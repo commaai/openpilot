@@ -79,6 +79,7 @@ submodules = [
   "rednose",
   "teleoprtc",
   "tinygrad",
+  "tinygrad[mesa] ; platform_machine == 'aarch64'",  # compiles the models for the device's GPU
 ]
 
 [project.urls]
