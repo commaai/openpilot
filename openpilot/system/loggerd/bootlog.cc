@@ -28,7 +28,7 @@ static kj::Array<capnp::word> build_boot_log() {
 
   // Gather output of commands
   std::vector<std::string> bootlog_commands = {
-    "[ -x \"$(command -v journalctl)\" ] && journalctl -b -n 2000 -o short-monotonic --no-pager",
+    "cat /var/log/messages.1 /var/log/messages 2>/dev/null | tail -n 2000",
   };
 
 
