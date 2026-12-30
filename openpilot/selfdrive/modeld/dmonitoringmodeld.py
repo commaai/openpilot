@@ -31,15 +31,17 @@ class ModelState:
     self.input_shapes = jits['metadata']['input_shapes']
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
 
+    self.numpy_inputs = {
+      'calib': np.zeros(self.input_shapes['calib'], dtype=np.float32),
+    }
+
     self.warp_inputs_np = {'transform': np.zeros((3,3), dtype=np.float32)}
     self.warp_inputs = {k: Tensor(v, device='NPY') for k,v in self.warp_inputs_np.items()}
-    stride, _, _, _ = get_nv12_info(cam_w, cam_h)
-    self.frame = Tensor(np.zeros(stride * cam_h, dtype=np.uint8), device=self.DEV).realize()
-    self.tensor_inputs = {'calib': Tensor(np.zeros(self.input_shapes['calib'], dtype=np.float32), device=self.DEV).realize()}
-    # write straight to the GPU's memory, copy_from takes 1.5 ms per call
-    self.frame_np = np.frombuffer(self.frame._buffer().as_memoryview(allow_zero_copy=True), dtype=np.uint8)
-    self.numpy_inputs = {k: np.frombuffer(v._buffer().as_memoryview(allow_zero_copy=True), dtype=np.float32).reshape(v.shape)
-                         for k,v in self.tensor_inputs.items()}
+    self.frame = Tensor(np.zeros(get_nv12_info(cam_w, cam_h)[3], dtype=np.uint8), device=self.DEV).realize()
+    self.tensor_inputs = {k: Tensor(v, device=self.DEV).realize() for k,v in self.numpy_inputs.items()}
+    # write straight to the GPU's memory, tinygrad's copy_from takes 1.5 ms per call
+    self.calib_np, self.frame_np = (np.frombuffer(t._buffer().as_memoryview(allow_zero_copy=True), dtype=np.uint8)
+                                    for t in (self.tensor_inputs['calib'], self.frame))
     self.model_run = jits['run']
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     self.image_warp = load_model(f'dm_warp_{cam_w}x{cam_h}')['run']
@@ -48,7 +50,8 @@ class ModelState:
     self.numpy_inputs['calib'][0,:] = calib
 
     t1 = time.perf_counter()
-    np.copyto(self.frame_np, np.frombuffer(buf.data, dtype=np.uint8, count=self.frame_np.size))
+    self.calib_np[:] = self.numpy_inputs['calib'].view(np.uint8).ravel()
+    self.frame_np[:] = np.frombuffer(buf.data, dtype=np.uint8, count=self.frame_np.size)
     self.warp_inputs_np['transform'][:] = transform[:]
     self.tensor_inputs['input_img'] = self.image_warp(input_frame=self.frame, M_inv=self.warp_inputs['transform'])
 
