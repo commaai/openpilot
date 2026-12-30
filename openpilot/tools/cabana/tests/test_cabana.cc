@@ -168,6 +168,33 @@ CM_ SG_ 162 signal_1 "signal comment with \"escaped quotes\"";
   REQUIRE(msg->sigs[0]->comment == "signal comment with \"escaped quotes\"");
 }
 
+void test_64_bit_signals() {
+  const std::string content = R"(BO_ 160 message: 8 XXX
+ SG_ unsigned_le : 0|64@1+ (1,0) [0|0] "" XXX
+ SG_ unsigned_be : 7|64@0+ (1,0) [0|0] "" XXX
+ SG_ signed_le : 0|64@1- (1,0) [0|0] "" XXX
+ SG_ signed_be : 7|64@0- (1,0) [0|0] "" XXX
+)";
+  DBCFile dbc("", content);
+  auto value = [&](const std::string &name, const std::vector<uint8_t> &data) {
+    double val = 0;
+    REQUIRE(dbc.signal(160, name)->getValue(data.data(), data.size(), &val));
+    return val;
+  };
+
+  const std::vector<uint8_t> top_bit_le = {0, 0, 0, 0, 0, 0, 0, 0x80};
+  const std::vector<uint8_t> top_bit_be = {0x80, 0, 0, 0, 0, 0, 0, 0};
+  REQUIRE(value("unsigned_le", top_bit_le) == 0x1p63);
+  REQUIRE(value("unsigned_be", top_bit_be) == 0x1p63);
+  REQUIRE(value("signed_le", top_bit_le) == -0x1p63);
+  REQUIRE(value("signed_be", top_bit_be) == -0x1p63);
+
+  const std::vector<uint8_t> minus_two_le = {0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  const std::vector<uint8_t> minus_two_be = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe};
+  REQUIRE(value("signed_le", minus_two_le) == -2);
+  REQUIRE(value("signed_be", minus_two_be) == -2);
+}
+
 void test_parse_opendbc() {
   std::vector<std::string> errors;
   for (const auto &entry : std::filesystem::directory_iterator(OPENDBC_FILE_PATH)) {
@@ -448,6 +475,7 @@ void test_cabana_core() {
   test_preserve_original_header();
   test_escaped_quotes();
   test_parse_dbc();
+  test_64_bit_signals();
   test_parse_opendbc();
   test_dbc_manager();
   test_route_timestamps();
