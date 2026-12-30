@@ -4,7 +4,7 @@ import numpy as np
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized_class
 from openpilot.cereal import log
-from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_INITIAL, IMPERIAL_INCREMENT
+from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_INITIAL, V_CRUISE_UNSET, IMPERIAL_INCREMENT, CRUISE_LONG_PRESS
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
@@ -131,12 +131,10 @@ class TestVCruiseHelper(OpenpilotTestCase):
       expected_v_cruise_kph = float(np.clip(round(expected_v_cruise_kph, 1), V_CRUISE_MIN, V_CRUISE_MAX))
 
       CS = car.CarState(vEgo=float(v_ego), gasPressed=True, cruiseState={"available": True})
-      CS.buttonEvents = [ButtonEvent(type=ButtonType.decelCruise, pressed=False)]
-      self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=False)
+      for pressed in (True, False):
+        CS.buttonEvents = [ButtonEvent(type=ButtonType.decelCruise, pressed=pressed)]
+        self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=False)
 
-      # TODO: fix skipping first run due to enabled on rising edge exception
-      if v_ego == 0.0:
-        continue
       assert expected_v_cruise_kph == self.v_cruise_helper.v_cruise_kph
 
   def test_initialize_v_cruise(self):
@@ -151,3 +149,46 @@ class TestVCruiseHelper(OpenpilotTestCase):
       self.enable(float(v_ego))
       assert V_CRUISE_INITIAL <= self.v_cruise_helper.v_cruise_kph <= V_CRUISE_MAX
       assert self.v_cruise_helper.v_cruise_initialized
+
+  def test_button_hold_across_unavailability(self):
+    button = ButtonType.accelCruise
+    for released in (False, True):
+      with self.subTest(released=released):
+        cruise = VCruiseHelper(self.CP)
+        CS = car.CarState(cruiseState={"available": True})
+        cruise.initialize_v_cruise(CS, V_CRUISE_INITIAL)
+        CS.buttonEvents = [ButtonEvent(type=button, pressed=True)]
+        cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+        CS.buttonEvents = []
+        for _ in range(CRUISE_LONG_PRESS - 2):
+          cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+
+        release = ButtonEvent(type=button, pressed=False)
+        CS.cruiseState.available = False
+        CS.buttonEvents = [release] if released else []
+        cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+        assert cruise.button_timers[button] == 0
+
+        # Availability can return before card receives enabled=False.
+        CS.cruiseState.available = True
+        CS.buttonEvents = []
+        cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+        assert cruise.v_cruise_kph == cruise.v_cruise_cluster_kph == V_CRUISE_UNSET
+
+        cruise.update_v_cruise(CS, enabled=False, is_metric=True)
+        cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+        cruise.initialize_v_cruise(CS, V_CRUISE_INITIAL)
+        for _ in range(CRUISE_LONG_PRESS):
+          cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+
+        if not released:
+          CS.buttonEvents = [release]
+          cruise.update_v_cruise(CS, enabled=True, is_metric=True)
+        assert cruise.v_cruise_kph == cruise.v_cruise_cluster_kph == V_CRUISE_INITIAL
+
+  def test_uninitialized_cruise_ignores_button_release(self):
+    CS = car.CarState(cruiseState={"available": True})
+    for pressed in (True, False):
+      CS.buttonEvents = [ButtonEvent(type=ButtonType.accelCruise, pressed=pressed)]
+      self.v_cruise_helper.update_v_cruise(CS, enabled=True, is_metric=True)
+    assert self.v_cruise_helper.v_cruise_kph == self.v_cruise_helper.v_cruise_cluster_kph == V_CRUISE_UNSET

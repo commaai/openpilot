@@ -61,11 +61,14 @@ class VCruiseHelper:
     else:
       self.v_cruise_kph = V_CRUISE_UNSET
       self.v_cruise_cluster_kph = V_CRUISE_UNSET
+      if not self.CP.pcmCruise:
+        for button in self.button_timers:
+          self.button_timers[button] = 0
 
   def _update_v_cruise_non_pcm(self, CS, enabled, is_metric):
     # handle button presses. TODO: this should be in state_control, but a decelCruise press
     # would have the effect of both enabling and changing speed is checked after the state transition
-    if not enabled:
+    if not enabled or not self.v_cruise_initialized:
       return
 
     long_press = False
@@ -74,7 +77,7 @@ class VCruiseHelper:
     v_cruise_delta = 1. if is_metric else IMPERIAL_INCREMENT
 
     for b in CS.buttonEvents:
-      if b.type.raw in self.button_timers and not b.pressed:
+      if not b.pressed and self.button_timers.get(b.type.raw, 0):
         if self.button_timers[b.type.raw] > CRUISE_LONG_PRESS:
           return  # end long press
         button_type = b.type.raw
