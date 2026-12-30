@@ -44,7 +44,7 @@ for app in $APPS; do
   MAINS+=("--main=openpilot/system/ui/$app.py")
 done
 DATA=("--include-package-data=fastcapnp:*.capnp")
-for ext in png ttf otf fnt json capnp mo po; do
+for ext in png ttf otf fnt json capnp mo po npz; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
 done
 
