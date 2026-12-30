@@ -16,6 +16,7 @@ import re
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -963,8 +964,9 @@ def ws_proxy_recv(ws: WebSocket, local_sock: socket.socket, ssock: socket.socket
       sock = ws.sock
       if sock is None:
         return
-      r = select.select((sock,), (), (), 30)
-      if r[0]:
+      # select doesn't see messages that TLS already read from the socket
+      pending = isinstance(sock, ssl.SSLSocket) and sock.pending()
+      if pending or select.select((sock,), (), (), 30)[0]:
         data = ws.recv()
         if isinstance(data, str):
           data = data.encode("utf-8")

@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import requests
 import shutil
+import socket
 import time
 import threading
 import queue
@@ -11,7 +12,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from unittest import mock
 
-from websocket import ABNF
+from websocket import ABNF, WebSocket
 from websocket._exceptions import WebSocketConnectionClosedException
 
 from openpilot.common.parameterized import parameterized
@@ -22,7 +23,7 @@ from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
 from openpilot.system.athena import athenad
 from openpilot.system.athena.athenad import MAX_RETRY_COUNT, UPLOAD_SESS, dispatcher
-from openpilot.system.athena.tests.helpers import HTTPRequestHandler, MockWebsocket, MockApi, EchoSocket
+from openpilot.system.athena.tests.helpers import HTTPRequestHandler, MockWebsocket, MockApi, EchoSocket, tls_socketpair
 from openpilot.selfdrive.test.helpers import http_server_context
 from openpilot.common.hardware.hw import Paths
 
@@ -510,6 +511,28 @@ class TestAthenadMethods(OpenpilotTestCase):
       # signal websocket close to athenad.ws_proxy_recv
       ws_recv.put_nowait(WebSocketConnectionClosedException())
       socket_thread.join()
+
+  def test_ws_proxy_recv_messages_in_one_tls_record(self):
+    ws = WebSocket(enable_multithread=True)
+    ws.sock, server = tls_socketpair()
+    local_sock, sshd = socket.socketpair()
+    end_event = threading.Event()
+    thread = threading.Thread(target=athenad.ws_proxy_recv, args=(ws, local_sock, mock.Mock(), end_event))
+
+    # one write is one TLS record, so reading the first message takes the second off the socket too
+    server.sendall(b''.join(ABNF.create_frame(data, ABNF.OPCODE_BINARY).format() for data in (b'first', b'second')))
+    thread.start()
+    try:
+      sshd.settimeout(5)
+      received = b''
+      while len(received) < len(b'firstsecond'):
+        received += sshd.recv(4096)
+      assert received == b'firstsecond'
+    finally:
+      server.close()  # ends ws_proxy_recv
+      thread.join(timeout=5)
+      sshd.close()
+    assert end_event.is_set()
 
   def test_get_ssh_authorized_keys(self):
     keys = dispatcher["getSshAuthorizedKeys"]()
