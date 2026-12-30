@@ -322,6 +322,9 @@ class HardwareComma(HardwareBase):
 
     # *** IRQ config ***
 
+    # display
+    affine_irq(5, "msm_mdss")
+
     # GPU, modeld core
     affine_irq(7, "gpu-irq")
 
@@ -347,7 +350,7 @@ class HardwareComma(HardwareBase):
     affine_irq(2, "msm_vidc")  # encoders
     for i2c in ("890000.i2c", "894000.i2c", "a88000.i2c"):  # sensors, touch, amplifier
       affine_irq(2, i2c)
-    # touch. the display IRQ is chained in the MDSS, so it can't be moved
+    # touch
     affine_irq(5, "ft3168" if self.get_device_type() == "mici" else "s6sy761_irq")
 
     # *** GPU config ***
