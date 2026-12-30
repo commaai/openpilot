@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from functools import wraps
 from typing import Any, TypeVar
 
-import capnp
+import fastcapnp as capnp
 
 
 T = TypeVar("T")
@@ -194,7 +194,7 @@ def fuzzy_test(max_examples: int) -> Callable[[Callable[..., None]], Callable[..
 
 
 def capnp_random_dict(fuzzy: Fuzzy, schema: Any, event: str | None = None, *, real_floats: bool = False) -> dict[str, Any]:
-  """Generate a dictionary accepted by a pycapnp struct constructor."""
+  """Generate a dictionary accepted by a capnp struct constructor."""
 
   def native(type_name: str) -> bool | int | float | str | bytes:
     if type_name == "bool":

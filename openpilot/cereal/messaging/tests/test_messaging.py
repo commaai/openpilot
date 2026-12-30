@@ -1,4 +1,4 @@
-import capnp
+import fastcapnp as capnp
 import gc
 import multiprocessing
 import numbers

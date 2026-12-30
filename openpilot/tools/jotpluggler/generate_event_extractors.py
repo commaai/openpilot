@@ -1,5 +1,5 @@
 import sys
-import capnp
+import fastcapnp as capnp
 from pathlib import Path
 
 NO_DISCRIMINANT = 65535
