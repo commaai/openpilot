@@ -84,7 +84,7 @@ def run_scenarios(scenario):
   elif scenario == Scenario.GYRO_SPIKE_MIDWAY or scenario == Scenario.GYRO_CONSISTENT_SPIKES:
     def gyro_spike(msg):
       msg.gyroscope.gyroUncalibrated.v[0] += 3.0
-    count = 1 if scenario == Scenario.GYRO_SPIKE_MIDWAY else CONSISTENT_SPIKES_COUNT
+    count = 1 if scenario == Scenario.GYRO_SPIKE_MIDWAY else 2 * CONSISTENT_SPIKES_COUNT
     logs = modify_logs_midway(logs, 'gyroscope', count, gyro_spike)
 
   elif scenario == Scenario.ACCEL_OFF:
@@ -154,12 +154,12 @@ class TestLocationdScenarios(OpenpilotTestCase):
 
   def test_consistent_gyro_spikes(self):
     """
-    Test: consistent timing spikes for N gyroscope messages in the middle of the segment
-    Expected Result: inputsOK becomes False after N of bad measurements
+    Test: consistent timing spikes for 2N gyroscope messages in the middle of the segment
+    Expected Result: inputsOK becomes False after N of bad measurements, and recovers as fast as it does after only N
     """
     _, replayed_data = run_scenarios(Scenario.GYRO_CONSISTENT_SPIKES)
     assert np.diff(replayed_data['inputs_flag'])[509] == -1.0
-    assert np.diff(replayed_data['inputs_flag'])[716] == 1.0
+    assert np.diff(replayed_data['inputs_flag'])[727] == 1.0
 
   def test_accel_off(self):
     """
