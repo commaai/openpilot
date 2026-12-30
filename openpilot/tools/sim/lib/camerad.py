@@ -19,10 +19,10 @@ def rgb_to_nv12(rgb):
   y = (((b * 13 + g * 65 + r * 33) + 64) >> 7) + 16
   y = np.clip(y, 0, 255).astype(np.uint8)
 
-  # Subsample RGB for UV (2x2 box filter)
-  r_sub = (r[0::2, 0::2] + r[0::2, 1::2] + r[1::2, 0::2] + r[1::2, 1::2] + 2) >> 2
-  g_sub = (g[0::2, 0::2] + g[0::2, 1::2] + g[1::2, 0::2] + g[1::2, 1::2] + 2) >> 2
-  b_sub = (b[0::2, 0::2] + b[0::2, 1::2] + b[1::2, 0::2] + b[1::2, 1::2] + 2) >> 2
+  # Keep one fractional bit in each 2x2 average for the UV coefficients below.
+  r_sub = (r[0::2, 0::2] + r[0::2, 1::2] + r[1::2, 0::2] + r[1::2, 1::2] + 1) >> 1
+  g_sub = (g[0::2, 0::2] + g[0::2, 1::2] + g[1::2, 0::2] + g[1::2, 1::2] + 1) >> 1
+  b_sub = (b[0::2, 0::2] + b[0::2, 1::2] + b[1::2, 0::2] + b[1::2, 1::2] + 1) >> 1
 
   # Interleave U and V planes for NV12 format
   u = np.clip((b_sub * 56 - g_sub * 37 - r_sub * 19 + 0x8080) >> 8, 0, 255).astype(np.uint8)
