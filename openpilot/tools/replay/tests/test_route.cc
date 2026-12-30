@@ -1,6 +1,28 @@
+#include <algorithm>
+
 #include "common/tests/native_test.h"
 #include "tools/replay/replay.h"
 #include "tools/replay/route.h"
+
+void test_migrated_event_size() {
+  MessageBuilder msg;
+  auto event = msg.initEvent();
+  event.setLogMonoTime(123);
+  event.initControlsState().getDeprecated().setEnabled(true);
+  const auto bytes = msg.toBytes();
+
+  LogReader log;
+  REQUIRE(log.load(reinterpret_cast<const char *>(bytes.begin()), bytes.size()));
+  const auto it = std::find_if(log.events.begin(), log.events.end(), [](const Event &e) {
+    return e.which == cereal::Event::SELFDRIVE_STATE;
+  });
+  REQUIRE(it != log.events.end());
+  capnp::FlatArrayMessageReader reader(it->data);
+  auto migrated = reader.getRoot<cereal::Event>();
+  CHECK(migrated.getLogMonoTime() == 123);
+  CHECK(migrated.getSelfdriveState().getEnabled());
+  CHECK(reader.getEnd() == it->data.end());
+}
 
 void test_route_ranges() {
   struct Range {
@@ -33,5 +55,8 @@ void test_route_ranges() {
 }
 
 int main() {
-  return run_native_test(test_route_ranges);
+  return run_native_test([]() {
+    test_route_ranges();
+    test_migrated_event_size();
+  });
 }

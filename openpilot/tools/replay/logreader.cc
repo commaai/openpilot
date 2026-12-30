@@ -150,8 +150,8 @@ void LogReader::migrateOldEvents() {
       auto buf = buffer_.allocate(buf_size);
       msg.serializeToBuffer(reinterpret_cast<unsigned char *>(buf), buf_size);
 
-      // Store the migrated event in the events list
-      auto event_data = kj::arrayPtr(reinterpret_cast<const capnp::word *>(buf), buf_size);
+      // getSerializedSize() counts bytes, but the event spans capnp::word elements.
+      auto event_data = kj::arrayPtr(reinterpret_cast<const capnp::word *>(buf), buf_size / sizeof(capnp::word));
       events.emplace_back(new_evt.which(), new_evt.getLogMonoTime(), event_data);
     }
   }
