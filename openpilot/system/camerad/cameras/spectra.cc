@@ -221,7 +221,7 @@ void SpectraMaster::init() {
   LOG("-- Subscribing");
   struct v4l2_event_subscription sub = {0};
   sub.type = V4L_EVENT_CAM_REQ_MGR_EVENT;
-  sub.id = V4L_EVENT_CAM_REQ_MGR_SOF_BOOT_TS;
+  sub.id = V4L_EVENT_CAM_REQ_MGR_SOF;
   ret = HANDLE_EINTR(ioctl(video0_fd, VIDIOC_SUBSCRIBE_EVENT, &sub));
   LOGD("req mgr subscribe: %d", ret);
 
@@ -1391,6 +1391,28 @@ void SpectraCamera::camera_close() {
   LOGD("destroyed session %d: %d", cc.camera_num, ret);
 }
 
+// The SOF_BOOT_TS event has the time the kernel's SOF tasklet ran instead, which waits for any realtime process on our core.
+static uint64_t qtimer_to_boottime(uint64_t qtimer_ns) {
+  auto qtimer_now = []() {
+    uint64_t ticks;
+    asm volatile("isb; mrs %0, cntvct_el0" : "=r"(ticks));
+    return ticks * 10000 / 192;  // 19.2 MHz, same conversion as the kernel
+  };
+
+  // read both clocks at the same time, try again if we got preempted in between
+  uint64_t best = UINT64_MAX, offset = 0;
+  for (int i = 0; i < 10 && best > 20000; i++) {
+    uint64_t before = qtimer_now();
+    uint64_t boottime = nanos_since_boot();
+    uint64_t dt = qtimer_now() - before;
+    if (dt < best) {
+      best = dt;
+      offset = boottime - before;
+    }
+  }
+  return qtimer_ns + offset;
+}
+
 bool SpectraCamera::handle_camera_event(const cam_req_mgr_message *event_data) {
   /*
     Handles camera SOF event. Returns true if the frame is valid for publishing.
@@ -1398,7 +1420,7 @@ bool SpectraCamera::handle_camera_event(const cam_req_mgr_message *event_data) {
 
   uint64_t request_id = event_data->u.frame_msg.request_id;  // ID from the camera request manager
   uint64_t ife_frame_id = event_data->u.frame_msg.frame_id;  // kernel counter incremented on each IFE SOF event
-  uint64_t timestamp = event_data->u.frame_msg.timestamp;    // timestamped in the kernel's SOF IRQ callback
+  uint64_t timestamp = qtimer_to_boottime(event_data->u.frame_msg.timestamp);  // latched by the CSID at SOF
   //LOGD("handle cam %d ts %lu req id %lu frame id %lu", cc.camera_num, timestamp, request_id, ife_frame_id);
 
   // if there's a lag, some more frames could have already come in before
