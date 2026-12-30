@@ -45,7 +45,7 @@ if __name__ == "__main__":
     with log.Event.from_bytes(msg) as evt:
       if not args.no_print:
         if args.pipe:
-          sys.stdout.write(str(msg))
+          sys.stdout.buffer.write(msg)
           sys.stdout.flush()
         elif args.raw:
           hexdump(msg)
