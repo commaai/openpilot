@@ -15,6 +15,7 @@ from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.scroll_panel2 import MIN_DRAG_PIXELS
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
@@ -69,8 +70,22 @@ class BookmarkIcon(Widget):
     self._swipe_expired = False
 
   def is_swiping_left(self) -> bool:
-    """Check if currently swiping left (for scroller to disable)."""
-    return self._is_swiping_left
+    """Claim a left drag before the parent scrolls, even with several touch samples in one frame."""
+    start = self._swipe_start_x if self._is_swiping else None
+    if start is not None and start - self._swipe_current_x > MIN_DRAG_PIXELS:
+      return True
+
+    # The bookmark handles these events after layout. Preview only the primary touch without consuming it.
+    for event in gui_app.mouse_events:
+      if event.slot != 0:
+        continue
+      if event.left_pressed:
+        start = event.pos.x if rl.check_collision_point_rec(rl.Vector2(*event.pos), self._hit_rect) else None
+      elif event.left_released:
+        start = None
+      elif event.left_down and start is not None and abs(start - event.pos.x) > MIN_DRAG_PIXELS:
+        return event.pos.x < start
+    return False
 
   def interacting(self):
     interacting, self._interacting = self._interacting, False
@@ -195,7 +210,7 @@ class AugmentedRoadView(CameraView):
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
-    return self._bookmark_icon.is_swiping_left()
+    return ui_state.started and self.is_visible and self._hit_rect.width > 0 and self._bookmark_icon.is_swiping_left()
 
   def _update_state(self):
     super()._update_state()
