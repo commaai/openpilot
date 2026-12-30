@@ -1,37 +1,34 @@
 #!/usr/bin/env python3
+import datetime
 import json
+import re
 import subprocess
 
 import openpilot.cereal.messaging as messaging
-from openpilot.common.swaglog import cloudlog
+
+# written by rsyslog, see its config in AGNOS: <time> <severity> <tag>[<pid>]: <message>
+LINE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+[+-]\d\d:\d\d) (\d) (\S*?)(?:\[(\d{1,7})\])?:? (.*)")
 
 
 def main():
   pm = messaging.PubMaster(['operatingSystemLog'])
-  cmd = ['journalctl', '-f', '-o', 'json']
-  proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+  proc = subprocess.Popen(['tail', '-F', '/var/log/messages'], stdout=subprocess.PIPE, text=True, errors='replace')
   assert proc.stdout is not None
   try:
     for line in proc.stdout:
-      line = line.strip()
-      if not line:
+      m = LINE.match(line)
+      if m is None:
         continue
-      try:
-        kv = json.loads(line)
-      except json.JSONDecodeError:
-        cloudlog.exception("failed to parse journalctl output")
-        continue
+      time, priority, tag, pid, message = m.groups()
 
       msg = messaging.new_message('operatingSystemLog')
       entry = msg.operatingSystemLog
-      entry.ts = int(kv.get('__REALTIME_TIMESTAMP', 0))
-      entry.message = json.dumps(kv)
-      if '_PID' in kv:
-        entry.pid = int(kv['_PID'])
-      if 'PRIORITY' in kv:
-        entry.priority = int(kv['PRIORITY'])
-      if 'SYSLOG_IDENTIFIER' in kv:
-        entry.tag = kv['SYSLOG_IDENTIFIER']
+      entry.ts = int(datetime.datetime.fromisoformat(time).timestamp() * 1e6)
+      entry.message = json.dumps({"MESSAGE": message, "SYSLOG_IDENTIFIER": tag})
+      entry.priority = int(priority)
+      entry.tag = tag
+      if pid is not None:
+        entry.pid = int(pid)
 
       pm.send('operatingSystemLog', msg)
   finally:

@@ -43,7 +43,7 @@ MAINS=()
 for app in $APPS; do
   MAINS+=("--main=openpilot/system/ui/$app.py")
 done
-DATA=()
+DATA=("--include-package-data=fastcapnp:*.capnp")
 for ext in png ttf otf fnt json capnp mo po; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
 done
@@ -51,10 +51,9 @@ done
 # nuitka's zstd takes ~1GB per job, and comma devices have ~4GB
 JOBS=$(awk -v cpus="$(nproc)" '/MemAvailable/ { jobs = int($2 / 1500000); print (jobs < 1 ? 1 : (jobs > cpus ? cpus : jobs)) }' /proc/meminfo)
 
-# pycapnp's compiled extension imports asyncio, which nuitka can't see
 # each launch unpacks separately in /data; AGNOS's /home and /tmp are too small
 python -m nuitka --onefile '--onefile-tempdir-spec=/data/tmp/agnos-apps_{PID}_{TIME_US}_{RANDOM}' "${MAINS[@]}" \
-  --jobs="$JOBS" --lto=no --python-flag=isolated "${BACKENDS[@]}" --include-module=asyncio \
+  --jobs="$JOBS" --lto=no --python-flag=isolated "${BACKENDS[@]}" \
   "${DATA[@]}" \
   --output-dir="$SRC/build" --output-filename=agnos-apps
 

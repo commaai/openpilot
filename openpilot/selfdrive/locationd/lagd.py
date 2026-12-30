@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
 import numpy as np
-import capnp
+import fastcapnp as capnp
 from collections import deque
 from functools import partial
 

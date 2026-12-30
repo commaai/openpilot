@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from functools import wraps
 from typing import Any, TypeVar
 
-import capnp
+import fastcapnp as capnp
 
 
 T = TypeVar("T")
