@@ -1,5 +1,5 @@
 import os
-import capnp
+import fastcapnp as capnp
 from importlib.resources import as_file, files
 
 capnp.remove_import_hook()

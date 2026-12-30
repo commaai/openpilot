@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import numpy as np
-import capnp
+import fastcapnp as capnp
 from collections import defaultdict
 
 from openpilot.cereal.messaging import SubMaster

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
 import numpy as np
-import capnp
+import fastcapnp as capnp
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
