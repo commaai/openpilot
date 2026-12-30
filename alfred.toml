@@ -38,10 +38,16 @@ uses = "build"
 name = "Check dirty"
 run = "tools/release/check-dirty.sh"
 
+# its own step, so a slow network doesn't use up the test's time
+[[jobs.onroad.steps]]
+name = "Download the CAN route"
+run = "openpilot/tools/replay/can_replay.py --save /data/tmp/can_replay.zst"
+timeout-minutes = 5
+
 # the UP replays the CAN until the step ends
 [[jobs.onroad.steps]]
 name = "Onroad tests"
-run = "openpilot/tools/replay/can_replay.py && ./openpilot/selfdrive/test/test_onroad.py TestOnroad"
+run = "openpilot/tools/replay/can_replay.py /data/tmp/can_replay.zst && ./openpilot/selfdrive/test/test_onroad.py TestOnroad"
 timeout-minutes = 1.5
 
 [jobs.safety]
