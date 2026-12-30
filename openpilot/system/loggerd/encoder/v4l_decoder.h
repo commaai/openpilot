@@ -54,6 +54,8 @@ public:
 
   V4LDecoder() = default;
   ~V4LDecoder();
+  V4LDecoder(const V4LDecoder &) = delete;
+  V4LDecoder &operator=(const V4LDecoder &) = delete;
 
   bool init(const char* dev, size_t width, size_t height, uint64_t codec,
             bool direct_mode = false, uint32_t capture_fourcc = V4L2_PIX_FMT_NV12);
@@ -67,7 +69,7 @@ public:
   size_t maxPacketSize() const { return out_buf_size; }
 
   AVFormatContext* avctx = nullptr;
-  int fd = 0;
+  int fd = -1;
 
 private:
   bool initialized = false;

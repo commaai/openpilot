@@ -33,8 +33,13 @@ static void request_buffers(int fd, v4l2_buf_type buf_type, unsigned int count) 
 }
 
 V4LDecoder::~V4LDecoder() {
-  if (fd > 0) {
-    close(fd);
+  // Stop the driver from using the buffers before unmapping them, including after partial setup.
+  if (fd >= 0) close(fd);
+  for (auto &buf : out_bufs) {
+    if (buf.addr) buf.free();
+  }
+  for (auto &buf : cap_bufs) {
+    if (buf.addr) buf.free();
   }
 }
 
