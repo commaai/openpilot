@@ -67,8 +67,8 @@ for cam_w, cam_h in camera_configs:
 dm_w, dm_h = DM_INPUT_SIZE
 for cam_w, cam_h in camera_configs:
   dm_path = File(f"models/dm_warp_{cam_w}x{cam_h}_tinygrad.safetensors").abspath
-  stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+  stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
   cmd = (f'{tg_flags} {mac_brew_string} python3 "{compiler}/compile_warp.py" '
-         f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size} --warp-to {dm_w}x{dm_h} '
+         f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * cam_h} --warp-to {dm_w}x{dm_h} '
          f'--layout luma --border-fill 16 --transform-device NPY --output {dm_path}')
   lenv.Command(dm_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
