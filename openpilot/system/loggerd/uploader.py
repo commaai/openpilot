@@ -22,6 +22,7 @@ from openpilot.common.swaglog import cloudlog
 NetworkType = log.DeviceState.NetworkType
 UPLOAD_ATTR_NAME = 'user.upload'
 UPLOAD_ATTR_VALUE = b'1'
+UPLOAD_ACK_RETRY_DELAY = 60  # seconds
 
 MAX_UPLOAD_SIZES = {
   "qlog": 25*1e6,  # can't be too restrictive here since we use qlogs to find
@@ -76,6 +77,7 @@ class Uploader:
     self.dongle_id = dongle_id
     self.api = Api(dongle_id)
     self.root = root
+    self._retry_after: dict[str, float] = {}
 
     self.params = Params()
 
@@ -86,6 +88,10 @@ class Uploader:
     self.immediate_priority = {"qlog": 0, "qlog.zst": 0, "qcamera.ts": 1}
 
   def list_upload_files(self, metered: bool) -> Iterator[tuple[str, str, str]]:
+    if self._retry_after:
+      now = time.monotonic()
+      self._retry_after = {fn: deadline for fn, deadline in self._retry_after.items() if deadline > now}
+
     r = self.params.get("AthenadRecentlyViewedRoutes")
     requested_routes = [] if r is None else [route for route in r.split(",") if route]
 
@@ -102,6 +108,8 @@ class Uploader:
       for name in sorted(names, key=lambda n: self.immediate_priority.get(n, 1000)):
         key = os.path.join(logdir, name)
         fn = os.path.join(path, name)
+        if fn in self._retry_after:
+          continue
         # skip files already uploaded
         try:
           ctime = os.path.getctime(fn)
@@ -156,6 +164,11 @@ class Uploader:
       stream, _ = get_upload_stream(fn, compress)
       response = requests.put(url, data=stream, headers=headers, timeout=10)
       return response
+    except requests.exceptions.ReadTimeout:
+      # The store may have received the body. Let other files progress while the
+      # upload URL endpoint catches up and can return 412 on the next attempt.
+      self._retry_after[fn] = time.monotonic() + UPLOAD_ACK_RETRY_DELAY
+      raise
     finally:
       if stream:
         stream.close()
