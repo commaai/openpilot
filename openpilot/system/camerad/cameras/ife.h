@@ -20,17 +20,18 @@ int build_common_ife_bps(uint8_t *dst, const CameraConfig cam, const SensorInfo 
   */
 
   // YUV
+  const bool cabin = cam.stream_type == VISION_STREAM_CABIN;  // cabin cam has no IR filter: keep Y and remap UV
   dst += write_cont(dst, ife ? 0xf30 : 0x3468, {
     0x00680208,
     0x00000108,
     0x00400000,
     0x03ff0000,
-    0x01c01ed8,
-    0x00001f68,
+    cabin ? 0x01c31f62u : 0x01c01ed8u,
+    cabin ? 0x00001edbu : 0x00001f68u,
     0x02000000,
     0x03ff0000,
-    0x1fb81e88,
-    0x000001c0,
+    cabin ? 0x1f211f4eu : 0x1fb81e88u,
+    cabin ? 0x0000013du : 0x000001c0u,
     0x02000000,
     0x03ff0000,
   });
