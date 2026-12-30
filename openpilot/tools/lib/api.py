@@ -17,11 +17,11 @@ class CommaApi:
 
   def request(self, method, endpoint, **kwargs):
     with self.session.request(method, API_HOST + '/' + endpoint, **kwargs) as resp:
+      if resp.status_code in (401, 403):
+        raise UnauthorizedError('Unauthorized. Authenticate with op auth')
+
       resp_json = resp.json()
       if isinstance(resp_json, dict) and resp_json.get('error'):
-        if resp.status_code in [401, 403]:
-          raise UnauthorizedError('Unauthorized. Authenticate with op auth')
-
         e = APIError(str(resp.status_code) + ":" + resp_json.get('description', str(resp_json['error'])))
         e.status_code = resp.status_code
         raise e
