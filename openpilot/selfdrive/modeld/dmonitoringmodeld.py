@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 import os
-import base64
+from openpilot.selfdrive.modeld.output_slices import model_output_slices
 from openpilot.selfdrive.modeld.helpers import load_model
 from tinygrad.tensor import Tensor
 import time
-import pickle
 import numpy as np
 
 from openpilot.cereal import messaging
@@ -29,7 +28,7 @@ class ModelState:
     jits = load_model('dmonitoring_model')
     self.DEV = jits['input_specs']['input_img'][2]
     self.input_shapes = jits['metadata']['input_shapes']
-    self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    self.output_slices = model_output_slices(jits)
 
     self.numpy_inputs = {
       'calib': np.zeros(self.input_shapes['calib'], dtype=np.float32),
