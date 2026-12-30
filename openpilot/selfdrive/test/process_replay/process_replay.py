@@ -22,7 +22,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.car_helpers import get_car, interfaces
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.common.timeout import Timeout
+from openpilot.common.timeout import Timeout, TimeoutException
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
 from openpilot.system.manager.process import NativeProcess, PythonProcess
@@ -53,6 +53,7 @@ class ReplayContext:
     self.pubs = cfg.pubs
     self.main_pub = cfg.main_pub
     self.main_pub_drained = cfg.main_pub_drained
+    self.timeout = cfg.timeout
     assert len(self.pubs) != 0 or self.main_pub is not None
 
   def __enter__(self):
@@ -88,8 +89,14 @@ class ReplayContext:
   def all_recv_ready_events(self):
     return [man.recv_ready_event for man in self.events.values()]
 
+  def wait_for_one_event(self, events):
+    try:
+      return messaging.wait_for_one_event(events, self.timeout)
+    except RuntimeError as e:
+      raise TimeoutException(f"timed out testing process {repr(self.proc_name)}") from e
+
   def send_sync(self, pm, endpoint, dat):
-    self.events[endpoint].recv_called_event.wait()
+    self.wait_for_one_event([self.events[endpoint].recv_called_event])
     self.events[endpoint].recv_called_event.clear()
     pm.send(endpoint, dat)
     self.events[endpoint].recv_ready_event.set()
@@ -97,20 +104,20 @@ class ReplayContext:
   def unlock_sockets(self):
     expected_sets = len(self.events)
     while expected_sets > 0:
-      index = messaging.wait_for_one_event(self.all_recv_called_events)
+      index = self.wait_for_one_event(self.all_recv_called_events)
       self.all_recv_called_events[index].clear()
       self.all_recv_ready_events[index].set()
       expected_sets -= 1
 
   def wait_for_recv_called(self):
-    messaging.wait_for_one_event(self.all_recv_called_events)
+    self.wait_for_one_event(self.all_recv_called_events)
 
   def wait_for_next_recv(self, trigger_empty_recv):
-    index = messaging.wait_for_one_event(self.all_recv_called_events)
+    index = self.wait_for_one_event(self.all_recv_called_events)
     if self.main_pub is not None and self.main_pub_drained and trigger_empty_recv:
       self.all_recv_called_events[index].clear()
       self.all_recv_ready_events[index].set()
-      self.all_recv_called_events[index].wait()
+      self.wait_for_one_event([self.all_recv_called_events[index]])
 
 
 @dataclass
