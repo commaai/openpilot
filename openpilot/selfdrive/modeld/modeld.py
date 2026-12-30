@@ -181,11 +181,21 @@ class ModelState:
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
                                    if name not in self.state_pairs and name != 'new_img'}
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
-    self.input_host = Tensor(self.packed_input, device='NPY')
-    self.input_device = self.input_host.to(self.model_device)
-    self.copy_inputs = compile_copy(self.input_device)
-    self.copy_inputs()
+    size = npy_size + 2 * self.frame_copy_size
+    if self.model_device == 'QCOM':
+      # The QCOM input buffer is host-mapped. The blocking output copy finishes each frame before we reuse it.
+      self.input_device = Tensor.empty(size, dtype=dtypes.uint8, device=self.model_device).realize()
+      host = self.input_device._buffer().get_storage().host
+      assert host is not None
+      self.packed_input = np.frombuffer(host.mv, dtype=np.uint8, count=size)
+      self.packed_input.fill(0)
+      self.copy_inputs = None
+    else:
+      self.packed_input = np.zeros(size, dtype=np.uint8)
+      self.input_host = Tensor(self.packed_input, device='NPY')
+      self.input_device = self.input_host.to(self.model_device)
+      self.copy_inputs = compile_copy(self.input_device)
+      self.copy_inputs()
     self.npy = {}
     offset = 0
     for name, shape in shapes.items():
@@ -212,7 +222,8 @@ class ModelState:
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
-    self.copy_inputs()
+    if self.copy_inputs is not None:
+      self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
