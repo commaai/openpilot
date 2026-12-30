@@ -79,10 +79,6 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
-    # AGNOS before 21 has no networkd, and the updater's Wi-Fi needs it. systemd-cat: errors go to the journal
-    if [ ! -e /usr/comma/networkd.py ]; then
-      until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &
-    fi
     agnos_init
   fi
 
