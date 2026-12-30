@@ -539,9 +539,12 @@ def _binarize(gray: np.ndarray) -> np.ndarray:
 
 
 class _Runs:
-  """Run-length table of a padded, flattened binary image with a per-pixel run index."""
+  """Run-length table of a padded, flattened binary image with a per-pixel run index.
+  merged: match a 5-run finder by (ring + gap):center:(gap + ring) = 2:3:2, for stylized codes that draw
+  finders as a thin ring with a wide gap around a dot."""
 
-  def __init__(self, padded: np.ndarray):
+  def __init__(self, padded: np.ndarray, merged: bool = False):
+    self.merged = merged
     self.flat = padded.ravel()
     self.lines, self.stride = padded.shape
     change = self.flat[1:] != self.flat[:-1]
@@ -553,8 +556,11 @@ class _Runs:
     return np.searchsorted(self.starts, line * self.stride + pos + 1, side="right") - 1
 
   @staticmethod
-  def _match(lengths: list[np.ndarray], ratios: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+  def _match(lengths: list[np.ndarray], ratios: tuple[int, ...], merged: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Checks windows of runs against the ratios, given the length of each run. Returns (ok, module size)."""
+    if merged and len(ratios) == 5:
+      lengths = [lengths[0] + lengths[1], lengths[2], lengths[3] + lengths[4]]
+      ratios = (ratios[0] + ratios[1], ratios[2], ratios[3] + ratios[4])
     S = sum(ratios)
     total = sum(lengths[1:], start=lengths[0])
     ok = total >= 2 * S  # modules need to be at least 2 px
@@ -568,7 +574,7 @@ class _Runs:
     N = len(self.lengths) - n + 1
     if N <= 0:
       return np.zeros(0, dtype=int)
-    ok, _ = self._match([self.lengths[k:N + k] for k in range(n)], ratios)
+    ok, _ = self._match([self.lengths[k:N + k] for k in range(n)], ratios, self.merged)
     ok &= self.flat[self.starts[:N]]
     first = np.flatnonzero(ok)
     return first[self.starts[first] // self.stride == self.starts[first + n - 1] // self.stride]
@@ -578,18 +584,18 @@ class _Runs:
     n, half = len(ratios), len(ratios) // 2
     ok = (first >= 0) & (first + n <= len(self.starts))
     idx = np.clip(first[:, None] + np.arange(n), 0, len(self.starts) - 1)
-    matched, module = self._match([self.lengths[idx[:, k]] for k in range(n)], ratios)
+    matched, module = self._match([self.lengths[idx[:, k]] for k in range(n)], ratios, self.merged)
     ok &= matched & self.flat[self.starts[idx[:, 0]]]
     ok &= self.starts[idx[:, 0]] // self.stride == self.starts[idx[:, -1]] // self.stride
     center = self.starts[idx[:, half]] % self.stride - 1 + self.lengths[idx[:, half]] / 2
     return ok, center, module
 
 
-def _find_patterns(binary: np.ndarray, ratios: tuple[int, ...]) -> list[tuple[float, float, float]]:
+def _find_patterns(binary: np.ndarray, ratios: tuple[int, ...], merged: bool = False) -> list[tuple[float, float, float]]:
   """Finds dark/light run patterns with the given module ratios. Returns (x, y, module size)."""
   half = len(ratios) // 2
   step = 2  # the center rows of a 2 px finder pattern still get scanned twice
-  rows_t = _Runs(np.pad(binary[::step], ((0, 0), (1, 1))))
+  rows_t = _Runs(np.pad(binary[::step], ((0, 0), (1, 1))), merged)
   first = rows_t.scan(ratios)
   if len(first) == 0:
     return []
@@ -598,7 +604,7 @@ def _find_patterns(binary: np.ndarray, ratios: tuple[int, ...]) -> list[tuple[fl
 
   xi = cx.astype(int)
   xs, col = np.unique(xi, return_inverse=True)
-  cols_t = _Runs(np.pad(binary[:, xs].T, ((0, 0), (1, 1))))
+  cols_t = _Runs(np.pad(binary[:, xs].T, ((0, 0), (1, 1))), merged)
   ok, cy, vmod = cols_t.check(cols_t.run_at(col, row) - half, ratios)
   ok &= (0.5 <= vmod / hmod) & (vmod / hmod <= 2)
   line = np.clip(np.rint(cy / step), 0, rows_t.lines - 1).astype(int)
@@ -695,7 +701,9 @@ def _locate_alignment(binary: np.ndarray, H: np.ndarray, center: float, module: 
   return None
 
 
-def _sample(binary: np.ndarray, tl: np.ndarray, tr: np.ndarray, bl: np.ndarray, module: float, dim: int, use_alignment: bool) -> np.ndarray:
+def _module_centers(binary: np.ndarray, tl: np.ndarray, tr: np.ndarray, bl: np.ndarray, module: float, dim: int,
+                    use_alignment: bool) -> np.ndarray:
+  """Image positions (dim * dim, 2) of the module centers, row by row."""
   src = np.array([(3.5, 3.5), (dim - 3.5, 3.5), (3.5, dim - 3.5), (dim - 3.5, dim - 3.5)])
   dst = np.array([tl, tr, bl, tr + bl - tl])
   H = _perspective(src, dst)
@@ -711,7 +719,41 @@ def _sample(binary: np.ndarray, tl: np.ndarray, tr: np.ndarray, bl: np.ndarray, 
   h, w = binary.shape
   if (xy < 0).any() or (xy[:, 0] >= w).any() or (xy[:, 1] >= h).any():
     raise QRError("code extends outside image")
+  return pts
+
+
+def _sample(binary: np.ndarray, pts: np.ndarray, dim: int) -> np.ndarray:
+  xy = np.rint(pts).astype(int)
   return binary[xy[:, 1], xy[:, 0]].reshape(dim, dim)
+
+
+def _bilinear(g: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+  h, w = g.shape
+  x, y = np.clip(x, 0, w - 1.001), np.clip(y, 0, h - 1.001)
+  x0, y0 = x.astype(int), y.astype(int)
+  fx, fy = x - x0, y - y0
+  return (g[y0, x0] * (1 - fx) * (1 - fy) + g[y0, x0 + 1] * fx * (1 - fy) +
+          g[y0 + 1, x0] * (1 - fx) * fy + g[y0 + 1, x0 + 1] * fx * fy)
+
+
+def _otsu(values: np.ndarray) -> float:
+  hist = np.bincount(np.clip(values, 0, 255).astype(np.uint8), minlength=256).astype(float)
+  levels = np.arange(256)
+  n0, s0 = np.cumsum(hist), np.cumsum(hist * levels)
+  n1, s1 = n0[-1] - n0, s0[-1] - s0
+  with np.errstate(divide="ignore", invalid="ignore"):
+    between = n0 * n1 * (s0 / n0 - s1 / n1) ** 2
+  return float(np.argmax(np.nan_to_num(between)))
+
+
+def _sample_darkest(gray: np.ndarray, pts: np.ndarray, module: float, dim: int) -> np.ndarray:
+  """Each module by the darkest point within a quarter module of its center, against one threshold for the
+  whole code. Stylized codes draw dark modules as dots and pills smaller than the module, with faint dots on
+  light ones: blurred by a camera, their centers alone don't separate."""
+  r = 0.25 * module
+  g = gray.astype(np.float32)
+  vals = np.min([_bilinear(g, pts[:, 0] + dx, pts[:, 1] + dy) for dx in (-r, 0, r) for dy in (-r, 0, r)], axis=0)
+  return (vals <= _otsu(vals)).reshape(dim, dim)
 
 
 def decode(gray: np.ndarray) -> str | None:
@@ -719,17 +761,29 @@ def decode(gray: np.ndarray) -> str | None:
   Returns None if nothing could be decoded."""
   try:
     binary = _binarize(gray)
-    tl, tr, bl, module = _pick_finders(_find_patterns(binary, (1, 1, 3, 1, 1)))
   except QRError:
     return None
 
-  d = (np.linalg.norm(tr - tl) + np.linalg.norm(bl - tl)) / 2
-  dim = int(round((d / module + 7 - 17) / 4)) * 4 + 17
-  dims = [cand for cand in (dim, dim - 4, dim + 4) if 21 <= cand <= 177]
-  for cand, use_alignment, transpose in itertools.product(dims, (True, False), (False, True)):
+  # standard finders first; then the looser stylized match, which only runs when that fails
+  for merged in (False, True):
     try:
-      m = _sample(binary, tl, tr, bl, module, cand, use_alignment)
-      return decode_matrix(m.T if transpose else m)
+      tl, tr, bl, module = _pick_finders(_find_patterns(binary, (1, 1, 3, 1, 1), merged))
     except QRError:
-      pass
+      continue
+
+    d = (np.linalg.norm(tr - tl) + np.linalg.norm(bl - tl)) / 2
+    dim = int(round((d / module + 7 - 17) / 4)) * 4 + 17
+    dims = [cand for cand in (dim, dim - 4, dim + 4) if 21 <= cand <= 177]
+    # the binary sampling first; the darkest-point one only when that fails
+    for darkest, cand, use_alignment in itertools.product((False, True), dims, (True, False)):
+      try:
+        pts = _module_centers(binary, tl, tr, bl, module, cand, use_alignment)
+      except QRError:
+        continue
+      m = _sample_darkest(gray, pts, module, cand) if darkest else _sample(binary, pts, cand)
+      for transpose in (False, True):
+        try:
+          return decode_matrix(m.T if transpose else m)
+        except QRError:
+          pass
   return None
