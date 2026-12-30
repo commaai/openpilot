@@ -411,7 +411,10 @@ class TestAthenadMethods(OpenpilotTestCase):
     athenad.upload_queue.put_nowait(item)
     athenad.UploadQueueCache.cache(athenad.upload_queue)
     self._wait_for_upload()
-    time.sleep(0.1)
+
+    now = time.monotonic()
+    while time.monotonic() - now < 5 and self.params.get("AthenadUploadQueue") != []:
+      time.sleep(0.01)
 
     assert athenad.upload_queue.qsize() == 0
     assert self.params.get("AthenadUploadQueue") == []  # not restored by the next session
