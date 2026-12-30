@@ -7,7 +7,7 @@ and the image input into the neural network is not corrected for roll.
 '''
 
 import os
-import capnp
+import fastcapnp as capnp
 import numpy as np
 from typing import NoReturn
 

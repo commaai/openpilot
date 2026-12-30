@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Any
 
-import capnp
+import fastcapnp as capnp
 
 from openpilot.cereal import messaging
 

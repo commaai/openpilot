@@ -1,6 +1,6 @@
-import capnp
+import fastcapnp as capnp
 import numpy as np
-from capnp.lib.capnp import _DynamicEnum
+from fastcapnp.lib.capnp import _DynamicEnum
 
 
 def _list_to_python(value):

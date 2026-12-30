@@ -1,4 +1,4 @@
-import capnp
+import fastcapnp as capnp
 from typing import Any
 
 

@@ -1,4 +1,4 @@
-import capnp
+import fastcapnp as capnp
 import contextlib
 import io
 import shutil
