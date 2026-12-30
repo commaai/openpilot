@@ -56,28 +56,28 @@
   },
   {
     "name": "boot",
-    "url": "https://commadist.azureedge.net/agnosupdate-staging/boot-2f96e6e1c3f2be1da73d87b7ce8ed3a0482613562132ef39fc135a1f3d840edb.img.xz",
-    "hash": "2f96e6e1c3f2be1da73d87b7ce8ed3a0482613562132ef39fc135a1f3d840edb",
-    "hash_raw": "2f96e6e1c3f2be1da73d87b7ce8ed3a0482613562132ef39fc135a1f3d840edb",
+    "url": "https://commadist.azureedge.net/agnosupdate-staging/boot-5eba80644ff9b25027ccfc4b614d7741f722074d4cfb6732305f018251f07f80.img.xz",
+    "hash": "5eba80644ff9b25027ccfc4b614d7741f722074d4cfb6732305f018251f07f80",
+    "hash_raw": "5eba80644ff9b25027ccfc4b614d7741f722074d4cfb6732305f018251f07f80",
     "size": 22951936,
     "sparse": false,
     "full_check": true,
     "has_ab": true,
-    "ondevice_hash": "0db35dde6c439cc596cd7060a89b3e87d170632e6fa59790789027bf7f4c51a3"
+    "ondevice_hash": "4503264f13504fbe51290381706755217648b62371dc587a4d461c3cdfcb31c6"
   },
   {
     "name": "system",
-    "url": "https://commadist.azureedge.net/agnosupdate-staging/system-b385102b37f3c01c45f1e8aa0fe254e8b8d46df88701747a76c30d5dcbd731cf.img.xz",
-    "hash": "d39ac070fa957ccd3d6cff803beecf32933f8a93b95df4ecda72d7509cc02d75",
-    "hash_raw": "b385102b37f3c01c45f1e8aa0fe254e8b8d46df88701747a76c30d5dcbd731cf",
+    "url": "https://commadist.azureedge.net/agnosupdate-staging/system-bd1776e9b3bd3fb8d4c031f7eaa6353c0467dbab279ae4c0dbd717e5037b2b11.img.xz",
+    "hash": "edcf108079d3cbb886462598bc36f7913cc4b636cdf352a102fc4be3c2fb0b70",
+    "hash_raw": "bd1776e9b3bd3fb8d4c031f7eaa6353c0467dbab279ae4c0dbd717e5037b2b11",
     "size": 2147483648,
     "sparse": true,
     "full_check": false,
     "has_ab": true,
-    "ondevice_hash": "dc6007e66127b7a53fb64a6412ed083867545076ab9e83de29688b7f44231748",
+    "ondevice_hash": "a3caa91d4e9e626fdaeb72c94cb3db4f6f4fb4a5a2c1880167e5f440cf91dd11",
     "alt": {
-      "hash": "b385102b37f3c01c45f1e8aa0fe254e8b8d46df88701747a76c30d5dcbd731cf",
-      "url": "https://commadist.azureedge.net/agnosupdate-staging/system-b385102b37f3c01c45f1e8aa0fe254e8b8d46df88701747a76c30d5dcbd731cf.img",
+      "hash": "bd1776e9b3bd3fb8d4c031f7eaa6353c0467dbab279ae4c0dbd717e5037b2b11",
+      "url": "https://commadist.azureedge.net/agnosupdate-staging/system-bd1776e9b3bd3fb8d4c031f7eaa6353c0467dbab279ae4c0dbd717e5037b2b11.img",
       "size": 2147483648
     }
   }
