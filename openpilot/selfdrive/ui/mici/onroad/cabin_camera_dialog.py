@@ -288,7 +288,7 @@ class BaseCabinCameraDialog(Widget):
   def _draw_face_detection(self, rect: rl.Rectangle):
     dm_state = ui_state.sm["driverMonitoringState"]
     driver_data = self.driver_state_renderer.get_driver_data()
-    if not dm_state.visionPolicyState.faceDetected:
+    if not dm_state.visionPolicyState.faceDetected or len(driver_data.facePosition) != 2 or len(driver_data.faceOrientationStd) < 2:
       return
 
     # fade out as the face orientation gets uncertain

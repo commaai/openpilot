@@ -125,6 +125,8 @@ class DriverStateRenderer(Widget):
     driverstate = sm["driverStateV2"]
     driver_data = driverstate.rightDriverData if self.is_rhd else driverstate.leftDriverData
     driver_orient = driver_data.faceOrientation
+    if len(driver_orient) != 3:
+      return
 
     # Update pose values with scaling and smoothing
     driver_orient = np.array(driver_orient)
