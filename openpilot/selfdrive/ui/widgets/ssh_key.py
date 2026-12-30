@@ -1,5 +1,4 @@
 import raylib_nb as rl
-import requests
 import threading
 from collections.abc import Callable
 from enum import Enum
@@ -50,6 +49,7 @@ class SshKeyFetcher:
     self._params.remove("GithubSshKeys")
 
   def _fetch_thread(self, username: str):
+    import requests
     try:
       response = requests.get(f"https://github.com/{username}.keys", timeout=self.HTTP_TIMEOUT)
       response.raise_for_status()

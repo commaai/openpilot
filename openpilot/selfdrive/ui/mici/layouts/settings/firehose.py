@@ -1,6 +1,8 @@
-import requests
+from __future__ import annotations
 import threading
 import time
+from functools import cached_property
+from typing import TYPE_CHECKING
 import raylib_nb as rl
 
 from openpilot.common.api import api_get
@@ -15,6 +17,9 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignme
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import NavScroller
+
+if TYPE_CHECKING:
+  import requests
 
 CARDS = [
   tr_noop("openpilot learns to drive by watching humans, like you, drive."),
@@ -33,10 +38,14 @@ class FirehoseLayoutBase(Widget):
   LIGHT_GRAY = rl.Color(228, 228, 228, 255)
   UPDATE_INTERVAL = 30  # seconds
 
+  @cached_property
+  def _session(self) -> requests.Session:
+    import requests  # made on first use by the worker thread, importing requests takes ~100 ms
+    return requests.Session()  # reuse session to reduce SSL handshake overhead
+
   def __init__(self):
     super().__init__()
     self._params = Params()
-    self._session = requests.Session()  # reuse session to reduce SSL handshake overhead
     self._segment_count = self._get_segment_count()
 
     self._running = True
