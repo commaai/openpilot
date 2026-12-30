@@ -1,12 +1,13 @@
 import json
 import re
 import string
+import tempfile
 from pathlib import Path
 
 
 from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.ui.translations.potools import parse_po
+from openpilot.selfdrive.ui.translations.potools import extract_strings, parse_po
 from openpilot.system.ui.lib.multilang import LANGUAGES_FILE, TRANSLATIONS_DIR
 
 PERCENT_PLACEHOLDER_RE = re.compile(r"%(?:n|\d+)")
@@ -103,3 +104,9 @@ class TestTranslations(OpenpilotTestCase):
     assert not matches, (
       f"{po_path.name}: found '@...;' entity typo(s): {', '.join(sorted(set(matches)))}"
     )
+
+  def test_extract_strings_joins_concatenated_literals(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      Path(tmp, "strings.py").write_text('tr("one " + "two " + "three")\ntrn("%n file " + "here", "%n files " + "here", n)')
+      entries = extract_strings(["strings.py"], tmp)
+    assert [(entry.msgid, entry.msgid_plural) for entry in entries] == [("one two three", ""), ("%n file here", "%n files here")]
