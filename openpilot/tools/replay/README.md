@@ -11,6 +11,8 @@ To access routes from your comma account on the server, authenticate first using
 python3 openpilot/tools/lib/auth.py
 ```
 
+On a comma device, replay uses a private directory under `/data` for downloads and decompressed logs. It removes this directory on normal exit. Set `COMMA_CACHE` to a writable directory to reuse cached files across runs. With `--no-cache`, replay releases each temporary download after opening the video or reading the log.
+
 ## Replay a Remote Route
 You can replay a route from your comma account by specifying the route name.
 
