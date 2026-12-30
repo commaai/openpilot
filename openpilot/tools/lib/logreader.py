@@ -82,7 +82,7 @@ class CachedEventReader:
 
   def __getattr__(self, name: str):
     if name.startswith("__") and name.endswith("__"):
-      return getattr(self, name)
+      raise AttributeError(name)
     return getattr(self._evt, name)
 
 
