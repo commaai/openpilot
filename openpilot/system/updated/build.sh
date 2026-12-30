@@ -90,7 +90,7 @@ case "$1" in
       sync_venv
       # debug info is a quarter of what's left. strip breaks what's in numpy.libs, and that doesn't have any
       grep -rlZzxF --include='*.so*' --exclude-dir='*.libs' .debug_info .venv | xargs -0 -r llvm-strip --strip-debug
-      python -c "import numpy, capnp, raylib_nb, zstandard"
+      python -c "import numpy, fastcapnp, raylib_nb, zstandard"
     else
       git config core.checkStat minimal  # the copy has new inodes. git would read it all, and store the LFS files again
       git status >/dev/null  # refreshes the index. it's slow without this, and can't be written later

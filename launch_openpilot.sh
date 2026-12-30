@@ -27,7 +27,6 @@ if [ -f /AGNOS ]; then
   fi
 
   source "$DIR/.venv/bin/activate"
-  until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &
 
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log

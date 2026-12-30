@@ -101,7 +101,8 @@ name = "Reboot"
 run = """
 rm /data/openpilot  # the link to the tree. it would run instead of the release
 # the next step connects again. it can't while this is still shutting down, so sshd goes first
-setsid sh -c 'sleep 0.3; sudo systemctl stop ssh.socket ssh; sudo pkill -KILL sshd; sudo reboot' >/dev/null 2>&1 < /dev/null &
+# stopping it also kills what's in its cgroup, so this leaves that
+setsid sudo sh -c 'echo $$ > /sys/fs/cgroup/cgroup.procs; sleep 0.3; sv stop ssh; reboot' >/dev/null 2>&1 < /dev/null &
 """
 timeout-minutes = 1
 
@@ -117,7 +118,7 @@ timeout-minutes = 2
 [[jobs.release.steps]]
 name = "Onroad tests"
 run = """
-sudo systemctl stop comma
+sudo sv stop comma
 cd /app
 source .venv/bin/activate
 export PYTHONPATH="$PWD:$PYTHONPATH" RELEASE=1

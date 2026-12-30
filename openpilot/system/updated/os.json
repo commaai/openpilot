@@ -2,7 +2,7 @@
   "format": 1,
   "store": "http://127.0.0.1:8099",
   "build": {
-    "agnos": "20.8"
+    "agnos": "21"
   },
   "partitions": [
     {
