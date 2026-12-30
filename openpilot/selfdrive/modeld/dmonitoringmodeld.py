@@ -5,6 +5,7 @@ from openpilot.selfdrive.modeld.helpers import load_model
 from tinygrad.tensor import Tensor
 import time
 import pickle
+import signal
 import numpy as np
 
 from openpilot.cereal import messaging
@@ -107,6 +108,15 @@ def get_driverstate_packet(model_output, frame_id: int, location_ts: int, exec_t
 
 
 def main():
+  # python drops exceptions raised in a __del__, and tinygrad frees something every frame,
+  # so a KeyboardInterrupt alone doesn't always stop us
+  do_exit = False
+  def signal_handler(signum, frame):
+    nonlocal do_exit
+    do_exit = True
+    raise KeyboardInterrupt
+  signal.signal(signal.SIGINT, signal_handler)
+
   config_realtime_process(7, 5)
 
   cloudlog.warning("connecting to cabin stream")
@@ -127,7 +137,7 @@ def main():
   calib = np.zeros(model.numpy_inputs['calib'].size, dtype=np.float32)
   model_transform = None
 
-  while True:
+  while not do_exit:
     buf = vipc_client.recv()
     if buf is None:
       continue

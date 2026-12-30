@@ -18,6 +18,7 @@ if TYPE_CHECKING:
   from tinygrad.runtime.ops_amd import AMDDevice
 import math
 import pickle
+import signal
 import threading
 import time
 import numpy as np
@@ -246,6 +247,15 @@ class ModelState:
 def main(demo=False):
   cloudlog.warning("modeld init")
 
+  # python drops exceptions raised in a __del__, and tinygrad frees something every frame,
+  # so a KeyboardInterrupt alone doesn't always stop us
+  do_exit = False
+  def signal_handler(signum, frame):
+    nonlocal do_exit
+    do_exit = True
+    raise KeyboardInterrupt
+  signal.signal(signal.SIGINT, signal_handler)
+
   # a cable is a chestnut on its way, unless a USB host is on it
   CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
   if CHESTNUT:
@@ -340,6 +350,10 @@ def main(demo=False):
   meta_main = FrameMeta()
   meta_extra = FrameMeta()
 
+  # card doesn't write CarParams anymore once it's stopped
+  if do_exit:
+    return
+
   if demo:
     CP = get_demo_car_params()
   else:
@@ -353,7 +367,7 @@ def main(demo=False):
 
   DH = DesireHelper()
 
-  while True:
+  while not do_exit:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
     while meta_main.timestamp_sof < meta_extra.timestamp_sof + 25000000:
       buf_main = vipc_client_main.recv()
