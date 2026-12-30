@@ -11,7 +11,7 @@ import traceback
 import unittest
 import warnings
 
-import openpilot  # noqa: F401  # sets the multiprocessing start method
+import openpilot.common.fork  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 IGNORED = (

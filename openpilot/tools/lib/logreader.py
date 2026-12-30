@@ -15,6 +15,7 @@ import zstandard as zstd
 from collections.abc import Iterable, Iterator
 from urllib.parse import parse_qs, urlparse
 
+import openpilot.common.fork  # noqa: F401
 from openpilot.cereal import log as capnp_log
 from openpilot.common.swaglog import cloudlog
 from openpilot.tools.lib.filereader import FileReader

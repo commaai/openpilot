@@ -9,6 +9,7 @@ from multiprocessing import Process
 
 from setproctitle import setproctitle
 
+import openpilot.common.fork  # noqa: F401
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.common.basedir import BASEDIR

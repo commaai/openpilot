@@ -6,6 +6,7 @@ import signal
 from collections import deque
 
 
+import openpilot.common.fork  # noqa: F401
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcServer
