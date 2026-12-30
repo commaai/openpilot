@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import math
-import capnp
+import fastcapnp as capnp
 import numbers
 from collections import Counter
 

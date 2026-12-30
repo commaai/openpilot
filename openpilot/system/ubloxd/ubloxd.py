@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import math
 import time
-import capnp
+import fastcapnp as capnp
 import calendar
 import numpy as np
 from collections import defaultdict

@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Callable
 from typing import cast
-import capnp
+import fastcapnp as capnp
 import functools
 import traceback
 import sys

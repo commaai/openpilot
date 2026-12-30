@@ -1,5 +1,5 @@
 import os
-import capnp
+import fastcapnp as capnp
 import numpy as np
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta

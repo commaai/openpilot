@@ -2,7 +2,7 @@ import asyncio
 import json
 import time
 
-import capnp
+import fastcapnp as capnp
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import messaging, log
 from teleoprtc.tracks import VIDEO_CLOCK_RATE
