@@ -22,11 +22,10 @@ dependencies = [
 
   # core
   "scons",
-  "comma-deps-fastcapnp",
   "numpy >=2.0",
 
   # vendored native dependencies
-  "comma-deps-capnproto",
+  "comma-deps-fastcapnp",
   "comma-deps-acados",
   "Cython",  # acados solver python bindings
   "comma-deps-ffmpeg",
