@@ -218,7 +218,7 @@ void handle_preserve_segment(LoggerdState *s) {
   prev_segment = s->logger.segment();
 }
 
-void loggerd_thread() {
+static void loggerd_run() {
   // setup messaging
   struct ServiceState {
     std::string name;
@@ -331,14 +331,18 @@ void loggerd_thread() {
   LOGW("closing logger");
   s.logger.setExitSignal(do_exit.signal);
 
+  // messaging cleanup
+  for (auto &[sock, service] : service_state) delete sock;
+}
+
+void loggerd_thread() {
+  loggerd_run();
+
   if (do_exit.power_failure) {
     LOGE("power failure");
     sync();
     LOGE("sync done");
   }
-
-  // messaging cleanup
-  for (auto &[sock, service] : service_state) delete sock;
 }
 
 int main(int argc, char** argv) {
