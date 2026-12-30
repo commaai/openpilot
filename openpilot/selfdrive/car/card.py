@@ -73,6 +73,8 @@ class Car:
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
     self.initialized_prev = False
+    self.ecu_teardown_requested = False
+    self.ecu_teardown_started = False
 
     self.last_actuators_output = structs.CarControl.Actuators()
 
@@ -231,7 +233,7 @@ class Car:
       # TODO: this can make us miss at least a few cycles when doing an ECU knockout
       self.CI.init(self.CP, *self.can_callbacks)
       # signal pandad to switch to car safety mode
-      self.params.put_bool("ControlsReady", True)
+      self.params.put_bool("ControlsReady", True, block=True)
 
     if self.sm.all_alive(['carControl']):
       # send car controls over can
@@ -241,6 +243,26 @@ class Car:
 
       self.CC_prev = CC
 
+  def deinit_ecus(self):
+    can_recv, can_send = self.can_callbacks
+    sent = False
+
+    def send(msgs: list[CanData]) -> None:
+      nonlocal sent
+      can_send(msgs)
+      sent |= bool(msgs)
+
+    try:
+      if not self.CP.passive:
+        self.CI.deinit(self.CP, can_recv, send)
+    except Exception:
+      cloudlog.exception("ECU teardown failed")
+    finally:
+      # sendcan is asynchronous. Allow time for the last diagnostic message to reach Panda.
+      if sent:
+        time.sleep(0.1)
+      self.params.put_bool("ControlsReady", False, block=True)
+
   def step(self):
     CS, RD = self.state_update()
 
@@ -248,7 +270,11 @@ class Car:
 
     initialized = (not any(e.name == EventName.selfdriveInitializing for e in self.sm['onroadEvents']) and
                    self.sm.seen['onroadEvents'])
-    if not self.CP.passive and initialized:
+    if self.ecu_teardown_requested and not self.ecu_teardown_started:
+      self.ecu_teardown_started = True
+      self.last_actuators_output = structs.CarControl.Actuators()
+      self.deinit_ecus()
+    elif not self.ecu_teardown_started and not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'])
 
     self.initialized_prev = initialized
@@ -258,6 +284,7 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+      self.ecu_teardown_requested = self.params.get_bool("CarEcuTeardownRequested")
       time.sleep(0.1)
 
   def card_thread(self):

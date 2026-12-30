@@ -38,6 +38,21 @@ TEMP_TAU = 5.   # 5s time constant
 DISCONNECT_TIMEOUT = 5.  # wait 5 seconds before going offroad after disconnect so you get an alert
 PANDA_STATES_TIMEOUT = round(1000 / SERVICE_LIST['pandaStates'].frequency * 1.5)  # 1.5x the expected pandaState frequency
 ONROAD_CYCLE_TIME = 1  # seconds to wait offroad after requesting an onroad cycle
+ECU_TEARDOWN_TIMEOUT = 2.0
+
+
+def check_offroad_teardown(params: Params, should_start: bool, ignition: bool, deadline: float | None) -> tuple[bool, float | None]:
+  if not ignition:
+    return False, None
+  if deadline is None and not should_start and params.get_bool("ControlsReady"):
+    params.put_bool("CarEcuTeardownRequested", True, block=True)
+    deadline = time.monotonic() + ECU_TEARDOWN_TIMEOUT
+  if deadline is not None:
+    # Keep card and Panda onroad until card finishes teardown or the deadline expires.
+    waiting = params.get_bool("ControlsReady") and time.monotonic() < deadline
+    return waiting, deadline if waiting else None
+  return should_start, None
+
 
 class Chestnut:
   # flash before going onroad, modeld ignores chestnut until the product string matches
@@ -237,6 +252,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   pwrsave = False
   network_metered_prev: bool | None = None
   offroad_cycle_count = 0
+  ecu_teardown_deadline: float | None = None
 
   params = Params()
   power_monitor = PowerMonitoring()
@@ -281,7 +297,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     # Run at 2Hz, plus either edge of ignition
     ign_edge = (started_ts is not None) != all(onroad_conditions.values())
-    if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge:
+    if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge and ecu_teardown_deadline is None:
       continue
 
     msg = messaging.new_message('deviceState', valid=True)
@@ -385,6 +401,12 @@ def hardware_thread(end_event, hw_queue) -> None:
     should_start = all(onroad_conditions.values())
     if started_ts is None:
       should_start = should_start and all(startup_conditions.values())
+    else:
+      teardown_pending = ecu_teardown_deadline is not None
+      should_start, ecu_teardown_deadline = check_offroad_teardown(params, should_start, onroad_conditions["ignition"], ecu_teardown_deadline)
+      if teardown_pending and not should_start:
+        # Count the offroad interval from the actual transition.
+        offroad_cycle_count = sm.frame
 
     if should_start != should_start_prev or (count == 0):
       params.put_bool("IsEngaged", False, block=True)
