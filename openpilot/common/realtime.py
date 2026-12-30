@@ -18,14 +18,18 @@ DT_DMON = 0.05  # driver monitoring
 
 
 class Priority:
-  # CORE 2
-  # - modeld = 55
-  # - camerad = 54
+  # CORE 6
+  # - camerad, not realtime
   CTRL_LOW = 51 # plannerd & radard
 
+  # CORE 7
+  # - modeld = 54
+
   # CORE 3
-  # - pandad = 55
-  CTRL_HIGH = 53
+  # - pandad = 54
+
+  # CORE 4
+  CTRL_HIGH = 53 # card, controlsd & selfdrived
 
 
 def drop_realtime() -> None:
