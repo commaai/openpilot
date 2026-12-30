@@ -106,7 +106,7 @@ class TestLoggerd(OpenpilotTestCase):
 
     return sent_msgs
 
-  def _publish_camera_and_audio_messages(self, num_segs=1, segment_length=5):
+  def _publish_camera_and_audio_messages(self, num_segs=1, segment_length=5, wide_dropout=range(0)):
     # Use small frame sizes for testing (width, height, size, stride, uv_offset)
     # NV12 format: size = stride * height * 1.5, uv_offset = stride * height
     w, h = 320, 240
@@ -136,6 +136,9 @@ class TestLoggerd(OpenpilotTestCase):
     for n in range(1, int(num_segs * segment_length * fps) + 1):
       # send video
       for stream_type, frame_spec, state in streams:
+        if stream_type == VisionStreamType.VISION_STREAM_WIDE_ROAD and n in wide_dropout:
+          continue
+
         dat = np.empty(frame_spec[2], dtype=np.uint8)
         vipc_server.send(stream_type, dat[:].flatten().tobytes(), n, int(n / fps * 1e9), int(n / fps * 1e9))
 
@@ -213,6 +216,14 @@ class TestLoggerd(OpenpilotTestCase):
       logged = {f.name for f in p.iterdir() if f.is_file()}
       diff = logged ^ expected_files
       assert len(diff) == 0, f"didn't get all expected files. seg={n} {route_path=}, {diff=}\n{logged=} {expected_files=}"
+
+  def test_rotation_camera_starts_late(self):
+    # the others start after 4 seconds, and wide joins near the end of their second segment, once qcam's lookahead is through
+    self._publish_camera_and_audio_messages(num_segs=5, wide_dropout=range(265))
+
+    log_dir = self._get_latest_log_dir()
+    assert log_dir.name.endswith("--3"), f"the others lost video, {log_dir=}"
+    assert (log_dir / "ecamera.hevc").is_file(), "the late camera isn't in step"
 
   def test_bootlog(self):
     # generate bootlog with fake launch log
