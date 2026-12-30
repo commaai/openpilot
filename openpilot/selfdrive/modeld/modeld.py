@@ -186,6 +186,8 @@ class ModelState:
     self.input_device = self.input_host.to(self.model_device)
     self.copy_inputs = compile_copy(self.input_device)
     self.copy_inputs()
+    if not self.chestnut:  # write straight to the GPU's memory
+      self.packed_input = np.frombuffer(self.input_device._buffer().as_memoryview(allow_zero_copy=True), dtype=np.uint8)
     self.npy = {}
     offset = 0
     for name, shape in shapes.items():
@@ -212,7 +214,8 @@ class ModelState:
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
-    self.copy_inputs()
+    if self.chestnut:
+      self.copy_inputs()
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
