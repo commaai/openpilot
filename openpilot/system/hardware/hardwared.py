@@ -128,7 +128,14 @@ def touch_thread(end_event):
   event_size = struct.calcsize(event_format)
   event_frame = []
 
-  with open("/dev/input/by-path/platform-894000.i2c-event", "rb") as event_file:
+  try:
+    event_file = open("/dev/input/by-path/platform-894000.i2c-event", "rb")
+  except OSError:  # it drives without touch too
+    cloudlog.exception("no touch input device")
+    end_event.wait()
+    return
+
+  with event_file:
     fcntl.fcntl(event_file, fcntl.F_SETFL, os.O_NONBLOCK)
     while not end_event.is_set():
       if (count % int(1. / DT_HW)) == 0:
