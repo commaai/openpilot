@@ -59,9 +59,25 @@ class TestDeleter(UploaderTestCase):
     self.assertDeleteOrder([
       self.make_file_with_data(self.seg_format.format(1), self.f_type),
       self.make_file_with_data(self.seg_format2.format(0), self.f_type),
+      self.make_file_with_data("clips", "clip.mp4"),
       self.make_file_with_data(self.seg_format.format(0), self.f_type, preserve_xattr=deleter.PRESERVE_ATTR_VALUE),
       self.make_file_with_data("boot", self.seg_format[:-4]),
       self.make_file_with_data("crash", self.seg_format2[:-4]),
+    ])
+
+  def test_delete_clips_after_routes(self):
+    # route names sort after "clips" from route 3328 (0xd00) on
+    self.assertDeleteOrder([
+      self.make_file_with_data("00000cff--4c4e99b08b--0", self.f_type),
+      self.make_file_with_data("00000d00--0ac3964c96--0", self.f_type),
+      self.make_file_with_data("clips", "clip.mp4"),
+    ])
+
+  def test_delete_dir_named_preserved(self):
+    # sorted by name like any other directory, not as a preserved segment
+    self.assertDeleteOrder([
+      self.make_file_with_data("preserved", self.f_type),
+      self.make_file_with_data("recordings", self.f_type),
     ])
 
   def test_no_delete_when_available_space(self):
