@@ -1,8 +1,8 @@
 {
-  "name": "V4.4.6",
-  "id": "b339df9b9a14",
-  "date": "2026-12-29",
-  "summary": "V4.4.5 trained a third longer on the same practice. To go back: V4.4.5",
+  "name": "V4.4.7",
+  "id": "f31145631241",
+  "date": "2026-12-30",
+  "summary": "New simulator practice, counted in full, wider mistakes in turns. To go back: V4.4.6",
   "sections": [
     {
       "title": "watch for",
