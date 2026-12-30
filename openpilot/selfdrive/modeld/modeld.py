@@ -224,10 +224,11 @@ class ModelState:
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    # Sliced heads are views. The parser normalizes logits in place.
+    raw_pred = model_output.copy() if SEND_RAW_PRED else None
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
-
-    if SEND_RAW_PRED:
-      outputs_dict['raw_pred'] = model_output.copy()
+    if raw_pred is not None:
+      outputs_dict['raw_pred'] = raw_pred
     return outputs_dict
 
   def warmup(self) -> None:
