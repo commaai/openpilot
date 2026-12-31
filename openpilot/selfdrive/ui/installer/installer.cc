@@ -1,9 +1,9 @@
 #include <array>
 #include <cassert>
+#include <csignal>
+#include <cstdlib>
 #include <fstream>
 #include <map>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "common/swaglog.h"
 #include "common/util.h"
@@ -248,19 +248,17 @@ void cloneFinished(int exitCode) {
   finishInstall();
 }
 
-// returns in a child process, the parent reboots once the install is done or failed
+void reboot() {
+  std::system("sudo reboot");
+}
+
 void takeDisplayFromWeston() {
+  // also when the install fails, setup can't draw without Weston
+  std::atexit(reboot);
+  std::signal(SIGABRT, [](int) { reboot(); });
+
   run("sudo systemctl stop weston");
   setenv("NO_MASTER", "1", 1);  // there's no magic to get the display from
-
-  pid_t pid = fork();
-  assert(pid >= 0);
-  if (pid > 0) {
-    waitpid(pid, NULL, 0);
-    sync();
-    run("sudo reboot");
-    while (true) pause();
-  }
 }
 
 int main(int argc, char *argv[]) {
