@@ -84,7 +84,13 @@ timeout-minutes = 20
 
 [[jobs.install.steps]]
 name = "Build installers"
-run = "scons --installers openpilot/selfdrive/ui/installer/installers"
+run = '''
+data=$(mktemp -d /data/pack.XXXXXX)
+trap 'sudo rm -rf "$data"' EXIT  # uv runs as root
+mkdir -p "$data/tmp" "$data/cache/Nuitka"
+TMPDIR="$data/tmp" XDG_CACHE_HOME="$data/cache" UV_PYTHON_INSTALL_DIR="$data/python" UV_PYTHON_PREFERENCE=managed tools/release/pack.sh "$data/out" installers
+'''
+timeout-minutes = 20
 
 [jobs.replay]
 runs-on = "up-mici"

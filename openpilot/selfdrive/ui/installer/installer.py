@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -84,9 +85,12 @@ def migrate_branch(branch: str, device_type: str) -> str:
 
 
 def system_time_valid() -> bool:
-  # the default time is the systemd build time
-  min_date = datetime.datetime.fromtimestamp(os.stat("/lib/systemd/systemd").st_mtime) + datetime.timedelta(days=1)
-  return datetime.datetime.now() > max(min_date, datetime.datetime(2024, 8, 26))
+  min_date = datetime.datetime(2024, 8, 26)
+  # the default time is the systemd build time, on AGNOS versions with systemd
+  systemd = Path("/lib/systemd/systemd")
+  if systemd.exists():
+    min_date = max(min_date, datetime.datetime.fromtimestamp(systemd.stat().st_mtime) + datetime.timedelta(days=1))
+  return datetime.datetime.now() > min_date
 
 
 class UI:
@@ -137,6 +141,16 @@ class UI:
     else:
       self._text(self.font_display, text, 12, 0, 77, 0.9)
     rl.end_drawing()
+
+
+def take_display_from_weston() -> bool:
+  """AGNOS before 14 shows apps with Weston. Returns whether it was running, a reboot brings it back."""
+  # newer AGNOS doesn't have systemd
+  if shutil.which("systemctl") is None or subprocess.run(["systemctl", "is-active", "--quiet", "weston"]).returncode != 0:
+    return False
+  run("sudo", "systemctl", "stop", "weston")
+  os.environ["NO_MASTER"] = "1"  # there's no magic to get the display from
+  return True
 
 
 def run(*cmd: str | Path, cwd: Path | None = None) -> None:
@@ -270,12 +284,8 @@ def write_continue() -> None:
   tmp.replace(CONTINUE_PATH)
 
 
-def main() -> None:
-  if sys.argv[1:2] == ["--agnos"]:
-    logging.basicConfig(level=logging.INFO)
-    agnos.flash_and_swap(sys.argv[2], agnos.get_target_slot_number(), logging.getLogger("agnos"))
-    return
-
+def install() -> bool:
+  """Returns whether to reboot into a new AGNOS."""
   git_url, branch, internal = read_config(Path(sys.argv[0]))
 
   # git shouldn't fetch LFS files during the checkout
@@ -288,11 +298,26 @@ def main() -> None:
 
   if CONTINUE_PATH.exists():
     ui.message(finishing)
-  else:
-    install_openpilot(ui, git_url, migrate_branch(branch, device_type), internal)
-    reboot = update_agnos(ui)
-    ui.message(finishing)
-    write_continue()
+    return False
+
+  install_openpilot(ui, git_url, migrate_branch(branch, device_type), internal)
+  reboot = update_agnos(ui)
+  ui.message(finishing)
+  write_continue()
+  return reboot
+
+
+def main() -> None:
+  if sys.argv[1:2] == ["--agnos"]:
+    logging.basicConfig(level=logging.INFO)
+    agnos.flash_and_swap(sys.argv[2], agnos.get_target_slot_number(), logging.getLogger("agnos"))
+    return
+
+  reboot = take_display_from_weston()
+  try:
+    reboot = install() or reboot
+  finally:
+    # also when the install fails, setup can't draw without Weston
     if reboot:
       os.sync()
       run("sudo", "reboot")
