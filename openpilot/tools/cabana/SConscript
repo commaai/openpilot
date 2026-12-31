@@ -60,7 +60,9 @@ if arch == "Darwin":
   ui_env['FRAMEWORKS'] = ['OpenGL', 'Cocoa', 'IOKit', 'CoreFoundation', 'CoreVideo', 'CoreMedia', 'Security', 'VideoToolbox']
 else:
   ui_libs += ['GL', 'dl']
-cabana_ui = ui_env.Program('cabana', ui_objs, LIBS=ui_libs)
+Import('plot_objects', 'generated_dbc_stamp')
+cabana_ui = ui_env.Program('cabana', ui_objs + plot_objects, LIBS=ui_libs)
+ui_env.Requires(cabana_ui, generated_dbc_stamp)
 ui_env.Requires(cabana_ui, generated_dbcs)
 
 if GetOption('extras'):

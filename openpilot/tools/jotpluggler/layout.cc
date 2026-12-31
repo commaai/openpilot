@@ -472,7 +472,7 @@ bool reset_layout(AppSession *session, UiState *state) {
       return true;
     }
     clear_layout_autosave(*session);
-    session->layout = load_sketch_layout(session->layout_path);
+    session->layout = load_sketch_layout(session->layout_path, session->cabana);
     state->layout_dirty = false;
     session->autosave_path = autosave_path_for_layout(session->layout_path);
     state->undo.reset(session->layout);
@@ -497,7 +497,7 @@ bool reload_layout(AppSession *session, UiState *state, const std::string &layou
     const fs::path layout_path = resolve_layout_path(layout_arg);
     session->autosave_path = autosave_path_for_layout(layout_path);
     const bool load_draft = fs::exists(session->autosave_path);
-    session->layout = load_sketch_layout(load_draft ? session->autosave_path : layout_path);
+    session->layout = load_sketch_layout(load_draft ? session->autosave_path : layout_path, session->cabana);
     session->layout_path = layout_path;
     state->layout_dirty = load_draft;
     state->undo.reset(session->layout);

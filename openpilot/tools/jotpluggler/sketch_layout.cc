@@ -365,8 +365,8 @@ std::map<int, SegmentLogs> load_segments_from_local(const RouteSelection &route,
   return segments;
 }
 
-RouteIdentifier make_route_identifier(const RouteSelection &route, const std::map<int, SegmentLogs> &segments) {
-  RouteIdentifier route_id;
+PlotRouteIdentifier make_route_identifier(const RouteSelection &route, const std::map<int, SegmentLogs> &segments) {
+  PlotRouteIdentifier route_id;
   route_id.dongle_id = route.dongle_id;
   route_id.log_id = route.timestamp;
   route_id.slice_begin = route.begin_segment;
@@ -1889,8 +1889,15 @@ std::optional<double> StreamAccumulator::timeOffset() const {
   return impl_->time_offset;
 }
 
-SketchLayout load_sketch_layout(const fs::path &layout_path) {
+SketchLayout load_sketch_layout(const fs::path &layout_path, bool bundled_python_only) {
   SketchLayout layout = parse_layout(layout_path);
+  if (bundled_python_only && layout_has_custom_curves(layout)) {
+    const auto dir = fs::canonical(layout_path).parent_path();
+    const auto bundled = fs::canonical(repo_root() / "openpilot/tools/jotpluggler/layouts");
+    if (dir != bundled && dir != bundled / ".jotpluggler_autosave") {
+      throw std::runtime_error("Cabana cannot run Python from external layouts. Review the code before adding it to the layouts directory.");
+    }
+  }
   layout.roots = collect_layout_roots(layout);
   return layout;
 }
@@ -1947,7 +1954,7 @@ RouteData load_route_data(const std::string &route_name,
   return route_data;
 }
 
-RouteIdentifier parse_route_identifier(std::string_view route_name) {
+PlotRouteIdentifier parse_route_identifier(std::string_view route_name) {
   return make_route_identifier(parse_route_selection(std::string(route_name)), {});
 }
 

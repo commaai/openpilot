@@ -5,6 +5,7 @@
 #include "imgui_impl_opengl3_loader.h"
 
 #include <GLFW/glfw3.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -111,20 +112,24 @@ void save_framebuffer_png(const fs::path &output_path, int width, int height) {
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 
-  const fs::path ppm_path = output_path.parent_path() / (output_path.stem().string() + ".ppm");
-  std::string ppm = util::string_format("P6\n%d %d\n255\n", width, height);
-  ppm.reserve(ppm.size() + static_cast<size_t>(width) * static_cast<size_t>(height) * 3U);
-  for (int y = height - 1; y >= 0; --y) {
-    for (int x = 0; x < width; ++x) {
-      const size_t index = static_cast<size_t>((y * width + x) * 4);
-      ppm.append(reinterpret_cast<const char *>(&pixels[index]), 3);
-    }
+  // Use the bundled ffmpeg and never overwrite a sibling .ppm file.
+  std::string tmp = (fs::temp_directory_path() / "cabana-XXXXXX").string();
+  int fd = mkstemp(tmp.data());
+  if (fd < 0) throw std::runtime_error("Cannot create temporary image");
+  close(fd);
+  try {
+    write_file_or_throw(tmp, pixels.data(), pixels.size());
+    const auto size = std::to_string(width) + "x" + std::to_string(height);
+    const auto result = run_process_capture_output({
+      "ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-i", tmp,
+      "-vf", "vflip,format=rgb24", "-frames:v", "1", "-f", "image2", "-update", "1", "-c:v", "png", fs::absolute(output_path).string(),
+    });
+    if (result.exit_code != 0) throw std::runtime_error("PNG export failed: " + result.output);
+  } catch (...) {
+    unlink(tmp.c_str());
+    throw;
   }
-  write_file_or_throw(ppm_path, ppm.data(), ppm.size());
-
-  const std::string command = "convert " + shell_quote(ppm_path.string()) + " " + shell_quote(output_path.string());
-  run_system_or_throw(command, "image conversion");
-  fs::remove(ppm_path);
+  unlink(tmp.c_str());
 }
 
 void render_frame(GLFWwindow *window, AppSession *session, UiState *state, const fs::path *capture_path) {

@@ -110,7 +110,7 @@ GlfwRuntime::GlfwRuntime(const Options &options) {
   glfwWindowHint(GLFW_RESIZABLE, fixed_size ? GLFW_FALSE : GLFW_TRUE);
   glfwWindowHint(GLFW_VISIBLE, options.show ? GLFW_TRUE : GLFW_FALSE);
 
-  window_ = glfwCreateWindow(options.width, options.height, "jotpluggler", nullptr, nullptr);
+  window_ = glfwCreateWindow(options.width, options.height, options.cabana ? "Cabana - Log Plots" : "jotpluggler", nullptr, nullptr);
   if (window_ == nullptr) {
     glfwTerminate();
     throw std::runtime_error("glfwCreateWindow failed");

@@ -168,7 +168,7 @@ PythonEvalResult evaluate_custom_python_series(const AppSession &session,
     size_t series_index = 0;
     for (const std::string &path : referenced_paths) {
       const RouteSeries *series = app_find_route_series(session, path);
-      if (series == nullptr || series->times.size() < 2 || series->times.size() != series->values.size()) {
+      if (series == nullptr || series->times.empty() || series->times.size() != series->values.size()) {
         throw std::runtime_error("Missing route series " + path);
       }
       const std::string prefix = "series_" + std::to_string(series_index++);
@@ -204,7 +204,7 @@ PythonEvalResult evaluate_custom_python_series(const AppSession &session,
     PythonEvalResult result;
     result.xs = read_binary_vector(out_t_path);
     result.ys = read_binary_vector(out_v_path);
-    if (result.xs.size() < 2 || result.xs.size() != result.ys.size()) {
+    if (result.xs.empty() || result.xs.size() != result.ys.size()) {
       throw std::runtime_error("Custom series returned invalid output");
     }
     fs::remove_all(temp_dir);
@@ -228,6 +228,11 @@ void refresh_custom_curve_samples(AppSession *session, UiState *state, Curve *cu
   }
   try {
     PythonEvalResult result = evaluate_custom_python_series(*session, *curve->custom_python);
+    // Route constants such as steerActuatorDelay may only be logged once.
+    if (result.xs.size() == 1 && util::starts_with(curve->custom_python->linked_source, "/carParams/")) {
+      result.xs = {session->route_data.x_min, session->route_data.x_max};
+      result.ys.resize(2, result.ys.front());
+    }
     curve->runtime_error_message.clear();
     curve->xs = std::move(result.xs);
     curve->ys = std::move(result.ys);
@@ -235,7 +240,7 @@ void refresh_custom_curve_samples(AppSession *session, UiState *state, Curve *cu
     curve->xs.clear();
     curve->ys.clear();
     const std::string err_text = err.what();
-    if (session->data_mode == SessionDataMode::Stream && util::starts_with(err_text, "Missing route series ")) {
+    if (util::starts_with(err_text, "Missing route series ")) {
       curve->runtime_error_message = err_text;
       return;
     }

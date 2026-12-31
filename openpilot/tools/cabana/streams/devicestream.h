@@ -9,6 +9,7 @@ class DeviceStream : public LiveStream {
 public:
   DeviceStream(std::string address = {});
   ~DeviceStream();
+  const std::string &address() const { return remote_address; }
   inline std::string routeName() const override {
     return "Live Streaming From " + (remote_address.empty() ? std::string("127.0.0.1") : remote_address);
   }

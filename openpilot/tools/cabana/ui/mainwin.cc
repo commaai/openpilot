@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <spawn.h>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
 #include <vector>
 
 #include "imgui.h"
@@ -15,6 +20,8 @@
 #include "json11/json11.hpp"
 #include "tools/cabana/commands.h"
 #include "tools/cabana/settings.h"
+#include "tools/cabana/streams/devicestream.h"
+#include "tools/cabana/streams/replaystream.h"
 #include "tools/cabana/ui/app.h"
 #include "tools/cabana/ui/dialogs/filedialog.h"
 #include "tools/cabana/ui/dialogs/messagebox.h"
@@ -25,10 +32,40 @@
 #include "tools/cabana/ui/util.h"
 #include "tools/cabana/utils/export.h"
 #include "tools/cabana/utils/util.h"
+#include "tools/jotpluggler/cli.h"
 #include "tools/replay/py_tools.h"
 #include "tools/replay/util.h"
 
+extern char **environ;
+
 namespace {
+// Keep the DBC editor and replay open while comparing plots in a separate Cabana window.
+void openLogPlots(const std::string &layout) {
+  std::vector<std::string> args = {(executableDir() / "cabana").string(), "--plots"};
+  if (!layout.empty()) args.insert(args.end(), {"--layout", layout});
+  if (auto *stream = dynamic_cast<ReplayStream *>(can)) {
+    const auto &route = stream->getReplay()->route();
+    args.insert(args.end(), {"--time", std::to_string(std::max(0.0, stream->currentSec()))});
+    if (!route.dir().empty()) args.insert(args.end(), {"--data-dir", route.dir()});
+    args.push_back(route.originalName());
+  } else if (auto *device = dynamic_cast<DeviceStream *>(can)) {
+    args.push_back("--stream");
+    if (!device->address().empty()) args.insert(args.end(), {"--address", device->address()});
+  }
+  std::vector<char *> argv;
+  for (auto &arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  pid_t pid;
+  int err = posix_spawn(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+  if (err != 0) {
+    MessageBox::warning("Log Plots", std::strerror(err));
+    return;
+  }
+  std::thread([pid]() {
+    while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+  }).detach();
+}
+
 // dock window ids (the visible titles change, the part after ### is the identity)
 constexpr const char *VIDEO_PANEL = "###VideoPanel";
 constexpr const char *CENTER_PANEL = "Signals###CenterWidget";
@@ -92,6 +129,14 @@ void MainWindow::loadFingerprints() {
 void MainWindow::drawFileMenu() {
   const bool has_stream = hasStream();
   if (dropdown::Item("Open Stream...")) selectAndOpenStream();
+  if (dropdown::BeginMenu("Log Plots")) {
+    if (dropdown::Item("New Window")) openLogPlots({});
+    ImGui::Separator();
+    for (const auto &name : available_layout_names()) {
+      if (dropdown::Item(name.c_str())) openLogPlots(name);
+    }
+    dropdown::EndMenu();
+  }
   if (dropdown::Item("Close Stream", nullptr, false, has_stream)) closeStream();
   if (dropdown::Item("Export to CSV...", nullptr, false, has_stream)) exportToCSV();
   ImGui::Separator();
