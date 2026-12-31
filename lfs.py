@@ -34,7 +34,8 @@ def git(*args, stdin=None, check=True):
   return subprocess.run(["git", *args], input=stdin, capture_output=True, check=check).stdout
 
 
-ROOT, GIT_DIR = map(Path, git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").decode().splitlines())
+# no --path-format=absolute, it needs git 2.31 and AGNOS before 11 has 2.25
+ROOT, GIT_DIR = (Path(p).absolute() for p in git("rev-parse", "--show-toplevel", "--git-common-dir").decode().splitlines())
 STORE = GIT_DIR / "lfs" / "objects"
 
 
@@ -65,7 +66,7 @@ def write_executable(path, data):
 
 def install():
   script = GIT_DIR / "lfs.py"
-  hook = Path(git("rev-parse", "--path-format=absolute", "--git-path", "hooks/pre-push").decode().strip())
+  hook = Path(git("rev-parse", "--git-path", "hooks/pre-push").decode().strip()).absolute()
   remove_git_lfs_hooks(hook.parent)
   remove_git_lfs_hooks(hook.parent / "post-commit.d")  # where `op post-commit` moves an existing post-commit hook
   hook_script = '#!/bin/sh\nexec "$(git rev-parse --git-common-dir)/lfs.py" pre-push "$@"\n'
