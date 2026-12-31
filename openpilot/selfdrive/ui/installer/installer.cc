@@ -1,5 +1,7 @@
 #include <array>
 #include <cassert>
+#include <csignal>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 
@@ -51,6 +53,9 @@ const bool tici_device = Hardware::get_device_type() == cereal::InitData::Device
 std::vector<std::string> tici_prebuilt_branches = {"release3", "release-tici", "release3-staging", "nightly", "nightly-dev"};
 std::string migrated_branch;
 
+// AGNOS before 14 shows apps with Weston. the installer takes the display from it, and reboots to give it back
+bool had_weston = false;
+
 void branchMigration() {
   migrated_branch = BRANCH_STR;
   cereal::InitData::DeviceType device_type = Hardware::get_device_type();
@@ -91,6 +96,7 @@ void finishInstall() {
       DrawTextEx(font_display, "finishing setup", (Vector2){12, 0}, 77, 0, (Color){255, 255, 255, (unsigned char)(255 * 0.9)});
     }
   EndDrawing();
+  if (had_weston) exit(0);
   util::sleep_for(60 * 1000);
 }
 
@@ -242,7 +248,23 @@ void cloneFinished(int exitCode) {
   finishInstall();
 }
 
+void reboot() {
+  std::system("sudo reboot");
+}
+
+void takeDisplayFromWeston() {
+  // also when the install fails, setup can't draw without Weston
+  std::atexit(reboot);
+  std::signal(SIGABRT, [](int) { reboot(); });
+
+  run("sudo systemctl stop weston");
+  setenv("NO_MASTER", "1", 1);  // there's no magic to get the display from
+}
+
 int main(int argc, char *argv[]) {
+  had_weston = std::system("systemctl is-active --quiet weston 2>/dev/null") == 0;
+  if (had_weston) takeDisplayFromWeston();
+
   if (tici_device) {
     InitWindow(2160, 1080, "Installer");
   } else {
