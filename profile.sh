@@ -4,7 +4,6 @@ OPENPILOT_DIR="/app"
 if [ -e /data/openpilot ]; then OPENPILOT_DIR="/data/openpilot"; fi  # runs instead of what's installed
 
 export PYTHONPATH="$OPENPILOT_DIR"
-if [ -f "$OPENPILOT_DIR/.venv/bin/activate" ]; then source "$OPENPILOT_DIR/.venv/bin/activate"; fi
 
 alias op="/app/tools/op.sh"
 

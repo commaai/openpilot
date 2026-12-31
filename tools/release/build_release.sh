@@ -52,7 +52,7 @@ echo "[-] testing T=$SECONDS"
 sudo mkdir -p /tmp/release
 sudo mount -o loop,ro "$OUT/app.img" /tmp/release
 trap 'sudo umount /tmp/release' EXIT
-(cd /tmp/release && source .venv/bin/activate && PYTHONPATH="$PWD" RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@")
+(cd /tmp/release && PYTHONPATH="$PWD" RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@")
 sudo umount /tmp/release
 trap - EXIT
 

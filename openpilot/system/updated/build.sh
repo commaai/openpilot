@@ -13,16 +13,8 @@ UPDATED="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
 ROOT="${UPDATED%/openpilot/system/updated}"
 cd "$ROOT"
 
-export XDG_CACHE_HOME=/data/updater/cache
-export UV_PROJECT_ENVIRONMENT="$ROOT/.venv" UV_PYTHON=/usr/bin/python3 UV_PYTHON_PREFERENCE=only-system UV_LINK_MODE=copy
-export PATH="$ROOT/.venv/bin:$PATH" PYTHONPATH="$ROOT"
+export PATH="/usr/local/venv/bin:$PATH" PYTHONPATH="$ROOT"  # AGNOS has the dependencies
 PACKAGES=(msgq_repo/msgq opendbc_repo/opendbc rednose_repo/rednose teleoprtc_repo/teleoprtc tinygrad_repo/tinygrad)
-
-function sync_venv() {
-  # the submodules are imported from the checkout instead
-  uv sync --quiet --frozen --no-default-groups --extra submodules --no-install-project \
-    --no-install-package={msgq-ipc,opendbc,pandacan,rednose,teleoprtc,tinygrad} "$@"
-}
 
 function is_right_agnos() {
   grep -q "\"agnos\": \"$(cat /VERSION)\"" "$UPDATED/os.json"
@@ -35,8 +27,6 @@ function limit_memory() {
 }
 
 function build() {
-  echo "step: getting dependencies"
-  sync_venv --extra build
   for p in "${PACKAGES[@]}"; do ln -sfn "$p" "${p#*/}"; done
 
   echo "step: building"
@@ -54,9 +44,9 @@ case "$1" in
 
   check)
     # this can't write anything to /data. it could be full, and that doesn't make openpilot broken
-    is_right_agnos && sync_venv --check --inexact --no-cache || exit 1
-    # an installed build is read-only, and it doesn't have the source to check. a release also doesn't have what builds it
-    [ -f build.json ] || { sync_venv --extra build --check --no-cache && scons -q >/dev/null 2>&1; }
+    is_right_agnos || exit 1
+    # an installed build is read-only, and it doesn't have the source to check
+    [ -f build.json ] || scons -q >/dev/null 2>&1
     ;;
 
   # updated.py has its own checkout, and gives us its cache. in someone else's, there could be work in the submodules
@@ -85,12 +75,8 @@ case "$1" in
     echo "step: finishing"
     if [ -n "$RELEASE" ]; then
       tools/release/release_files.py --remove
-      find . -path ./.venv -prune -o -type f \( -name '*.a' -o -name '*.o' -o -name '*.os' -o -name '*.onnx' \) -print0 | xargs -0 rm -f
+      find . -type f \( -name '*.a' -o -name '*.o' -o -name '*.os' -o -name '*.onnx' \) -print0 | xargs -0 rm -f
       rm -rf .git ./*/.git .sconsign.dblite compile_commands.json alfred.toml tools/release
-      sync_venv
-      # debug info is a quarter of what's left. strip breaks what's in numpy.libs, and that doesn't have any
-      grep -rlZzxF --include='*.so*' --exclude-dir='*.libs' .debug_info .venv | xargs -0 -r llvm-strip --strip-debug
-      python -c "import numpy, fastcapnp, raylib_nb, zstandard"
     else
       git config core.checkStat minimal  # the copy has new inodes. git would read it all, and store the LFS files again
       git status >/dev/null  # refreshes the index. it's slow without this, and can't be written later
@@ -122,17 +108,14 @@ case "$1" in
     mount -o "noatime,loop,offset=$OFFSET" "$APP" "$SLOT/app"
     rmdir "$SLOT/app/lost+found"
     cp -a "$ROOT/." "$SLOT/app"
-    rm -rf "$SLOT/app/.venv"  # it has the path it was made for
 
     mount -t proc proc "$SLOT/proc"
     for d in dev sys; do mount --rbind "/$d" "$SLOT/$d"; done
     for d in tmp run var home data; do mount -t tmpfs tmpfs "$SLOT/$d"; done
     chmod 1777 "$SLOT/tmp"
-    install -d -o "$USER_ID" "$SLOT/home/comma" "$CACHE/cache" /data/scons_cache
-    mkdir -p "$SLOT/data/updater/cache" "$SLOT/data/scons_cache"
-    mount --bind "$CACHE/cache" "$SLOT/data/updater/cache"
+    install -d -o "$USER_ID" "$SLOT/home/comma" /data/scons_cache
+    mkdir -p "$SLOT/data/scons_cache"
     mount --bind /data/scons_cache "$SLOT/data/scons_cache"
-    install -D -m 644 /etc/resolv.conf "$SLOT$(chroot "$SLOT" readlink -m /etc/resolv.conf)"  # it's a link to /run
     if [ -n "$CERT" ]; then
       install -m 600 -o "$USER_ID" "$CERT" "$SLOT/data/cert"
       export CERT=/data/cert

@@ -21,14 +21,17 @@ dependencies = [
   "tqdm",         # cars (fw_versions.py) on start + many one-off uses
 
   # core
+  "scons",
   "numpy >=2.0",
 
   # vendored native dependencies
   "comma-deps-fastcapnp",
   "comma-deps-acados",
+  "Cython",  # acados solver python bindings
   "comma-deps-ffmpeg",
   "comma-deps-zstd",
   "comma-deps-json11",
+  "comma-deps-gcc-arm-none-eabi",
 
   # athena
   "PyJWT[crypto]",
@@ -68,18 +71,11 @@ tools = [
   #"metadrive-simulator @ git+https://github.com/commaai/metadrive.git@minimal ; (platform_machine != 'aarch64')",
 ]
 
-# releases don't have these
-build = [
-  "scons",
-  "Cython",  # acados solver python bindings
-  "comma-deps-gcc-arm-none-eabi",
-  "msgq-ipc[build]",
-  "rednose",
-]
-
 submodules = [
+  "msgq-ipc[build]",
   "opendbc",
   "pandacan",
+  "rednose",
   "teleoprtc",
   "tinygrad",
   "tinygrad[mesa] ; platform_machine == 'aarch64'",  # compiles the models for the device's GPU
@@ -90,7 +86,7 @@ Homepage = "https://github.com/commaai/openpilot"
 
 [dependency-groups]
 standalone = [
-  "openpilot[build,submodules]",
+  "openpilot[submodules]",
 ]
 
 [build-system]

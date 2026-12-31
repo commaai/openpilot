@@ -3,7 +3,6 @@ cache = ["/data/scons_cache"]
 
 [env]
 PYTHONPATH = "/data/ci/tree/openpilot"  # the tree
-PATH = "/data/ci/tree/openpilot/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 TERM = "xterm-256color"
 PYTHONWARNINGS = "error"
 PYTHONFAULTHANDLER = "1"
@@ -120,7 +119,6 @@ name = "Onroad tests"
 run = """
 sudo sv stop comma
 cd /app
-source .venv/bin/activate
 export PYTHONPATH="$PWD:$PYTHONPATH" RELEASE=1
 openpilot/tools/replay/can_replay.py && openpilot/selfdrive/test/test_onroad.py TestOnroad
 """

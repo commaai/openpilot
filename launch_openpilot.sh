@@ -29,8 +29,6 @@ if [ -f /AGNOS ]; then
     if [ "$TREE" != "$DIR" ]; then exec "$TREE/launch_openpilot.sh"; fi
   fi
 
-  source "$DIR/.venv/bin/activate"
-
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log
 else
