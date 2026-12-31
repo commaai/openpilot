@@ -199,7 +199,9 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+    radar_stale = sm.seen['radarTracks'] and not sm.alive['radarTracks']
+    radar_error = any(rr.errors.to_dict().values())
+    ar_pts = {} if (radar_stale or radar_error) else {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
