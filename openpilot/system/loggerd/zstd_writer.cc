@@ -18,19 +18,33 @@ ZstdFileWriter::ZstdFileWriter(const std::string& filename, int compression_leve
   input_cache_.reserve(input_cache_capacity_);
   output_buffer_.resize(ZSTD_CStreamOutSize());
 
-  file_ = util::safe_fopen(filename.c_str(), "wb");
-  assert(file_ != nullptr);
+  open(filename);
 }
 
 // Destructor: Finalizes compression and closes file
 ZstdFileWriter::~ZstdFileWriter() {
+  close();
+  ZSTD_freeCStream(cstream_);
+}
+
+void ZstdFileWriter::close() {
+  if (file_ == nullptr) return;
   flushCache(true);
   util::safe_fflush(file_);
 
   int err = fclose(file_);
   assert(err == 0);
+  file_ = nullptr;
+}
 
-  ZSTD_freeCStream(cstream_);
+void ZstdFileWriter::open(const std::string& filename) {
+  if (file_ != nullptr) {
+    close();
+    size_t resetResult = ZSTD_CCtx_reset(cstream_, ZSTD_reset_session_only);
+    assert(!ZSTD_isError(resetResult));
+  }
+  file_ = util::safe_fopen(filename.c_str(), "wb");
+  assert(file_ != nullptr);
 }
 
 // Compresses and writes data to file
