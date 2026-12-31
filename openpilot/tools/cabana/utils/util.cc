@@ -94,6 +94,8 @@ UnixSignalHandler::UnixSignalHandler(std::function<void()> on_signal) {
     }
     if (shutting_down.load()) return;
 
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
     on_signal();
   });
 
@@ -102,6 +104,8 @@ UnixSignalHandler::UnixSignalHandler(std::function<void()> on_signal) {
 }
 
 UnixSignalHandler::~UnixSignalHandler() {
+  std::signal(SIGINT, SIG_DFL);
+  std::signal(SIGTERM, SIG_DFL);
   shutting_down.store(true);
   int dummy = 0;
   (void)!::write(sig_fd[0], &dummy, sizeof(dummy));

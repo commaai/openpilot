@@ -472,7 +472,7 @@ bool reset_layout(AppSession *session, UiState *state) {
       return true;
     }
     clear_layout_autosave(*session);
-    session->layout = load_sketch_layout(session->layout_path);
+    session->layout = load_sketch_layout(session->layout_path, session->cabana);
     state->layout_dirty = false;
     session->autosave_path = autosave_path_for_layout(session->layout_path);
     state->undo.reset(session->layout);
@@ -495,10 +495,14 @@ bool reload_layout(AppSession *session, UiState *state, const std::string &layou
     const double preserved_x_min = state->x_view_min;
     const double preserved_x_max = state->x_view_max;
     const fs::path layout_path = resolve_layout_path(layout_arg);
-    session->autosave_path = autosave_path_for_layout(layout_path);
-    const bool load_draft = fs::exists(session->autosave_path);
-    session->layout = load_sketch_layout(load_draft ? session->autosave_path : layout_path);
+    const fs::path next_autosave = autosave_path_for_layout(layout_path);
+    const bool bundled_only = session->cabana && !is_bundled_layout_path(layout_path);
+    if (session->cabana) load_sketch_layout(layout_path, true);
+    const bool load_draft = is_safe_autosave_draft(next_autosave);
+    SketchLayout next_layout = load_sketch_layout(load_draft ? next_autosave : layout_path, bundled_only);
+    session->layout = std::move(next_layout);
     session->layout_path = layout_path;
+    session->autosave_path = next_autosave;
     state->layout_dirty = load_draft;
     state->undo.reset(session->layout);
     refresh_replaced_layout_ui(session, state, true);
@@ -572,21 +576,32 @@ bool start_stream_session(AppSession *session,
                           double buffer_seconds,
                           bool preserve_existing_data) {
   try {
+    if (session->on_before_stream) {
+      session->on_before_stream();
+    }
     if (session->route_loader) {
       session->route_loader.reset();
     }
+    const bool prev_exclude = session->stream_source.bridge_exclude_can;
     session->data_mode = SessionDataMode::Stream;
     session->route_id = {};
     session->route_name.clear();
     session->data_dir.clear();
+    session->start_time.reset();
+    session->start_mono_time.reset();
     session->stream_source = source;
     if (session->stream_source.kind == StreamSourceKind::CerealLocal) {
       session->stream_source.address = "127.0.0.1";
+      session->stream_source.bridge_exclude_can = false;
+    } else {
+      session->stream_source.address = normalize_stream_address(session->stream_source.address);
+      session->stream_source.bridge_exclude_can =
+        !session->host_bridged_can_address.empty() && session->stream_source.address == session->host_bridged_can_address;
     }
     session->stream_buffer_seconds = std::max(1.0, buffer_seconds);
     session->next_stream_custom_refresh_time = 0.0;
     session->stream_paused = false;
-    if (preserve_existing_data && session->stream_poller) {
+    if (preserve_existing_data && prev_exclude == session->stream_source.bridge_exclude_can && session->stream_poller) {
       StreamPollSnapshot snapshot = session->stream_poller->snapshot();
       if (snapshot.active) {
         session->stream_poller->setPaused(false);

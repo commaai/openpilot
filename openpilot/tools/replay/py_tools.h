@@ -31,6 +31,6 @@ std::string getDevices();
 std::string getDeviceRoutes(const std::string &dongle_id, int64_t start_ms = 0, int64_t end_ms = 0, bool preserved = false);
 
 // Migrates a log segment through the Python migration CLI. Returns the migrated bytes (empty on failure).
-std::string migrateLog(const std::string &log_path);
+std::string migrateLog(const std::string &log_path, std::atomic<bool> *abort = nullptr);
 
 }  // namespace PyTools

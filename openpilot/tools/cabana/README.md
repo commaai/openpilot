@@ -23,10 +23,13 @@ Options:
   --panda-serial <serial>   read can messages from panda with given serial
   --socketcan <device>      read can messages from given SocketCAN device
   --remote <ip-address>     read can messages from a device at the specified ip-address
-  --data_dir <dir>          local directory with routes
+  --data_dir <dir>          local directory with routes (alias: --data-dir)
   --no-vipc                 do not output video
   --no-cache                turn off the local route file cache
   --dbc <file>              dbc file to open
+  --plots                   open in log plot mode (pass --plots --help for options)
+  --layout <layout>         open log plot mode with a bundled or JSON layout
+  --check-layout            validate a layout (and optional route) without opening a window
 ```
 
 ## Examples
@@ -84,6 +87,17 @@ To read CAN messages from a connected Panda, use the following command:
 ```shell
 cabana --panda
 ```
+
+### Plotting Logs
+
+Open full cereal log plots inside the same Cabana window from `File -> Log Plots` (or the `Log Plots` menu bar button), or launch directly via `op juggle` / `cabana --plots`:
+
+```shell
+op juggle --demo --layout tuning
+cabana --plots --layout=layouts/tuning.xml --check-layout
+```
+
+Bundled layouts live in `openpilot/tools/jotpluggler/layouts/`. For safety, `cabana --plots` refuses to execute `custom_python` formulas in external JSON layouts outside that directory.
 
 ### Using the Stream Selector Dialog
 

@@ -95,8 +95,8 @@ std::string getDeviceRoutes(const std::string &dongle_id, int64_t start_ms, int6
   return runModuleWithProgress(DOWNLOADER_MODULE, args);
 }
 
-std::string migrateLog(const std::string &log_path) {
-  return PyProcess::runModule(MIGRATION_MODULE, {log_path, "/dev/stdout"}, nullptr, false);
+std::string migrateLog(const std::string &log_path, std::atomic<bool> *abort) {
+  return PyProcess::runModule(MIGRATION_MODULE, {log_path, "/dev/stdout", "--keep-llk"}, abort, false);
 }
 
 }  // namespace PyTools

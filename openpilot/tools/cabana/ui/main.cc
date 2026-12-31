@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "tools/cabana/streams/devicestream.h"
 #include "tools/cabana/streams/pandastream.h"
@@ -60,10 +61,13 @@ void printUsage(const char *argv0) {
           "  --socketcan <device>      read can messages from given SocketCAN device\n"
 #endif
           "  --remote <ip-address>     read can messages from a device at the specified ip-address\n"
-          "  --data_dir <dir>          local directory with routes\n"
+          "  --data_dir <dir>          local directory with routes (alias: --data-dir)\n"
           "  --no-vipc                 do not output video\n"
           "  --no-cache                turn off the local route file cache\n"
-          "  --dbc <file>              dbc file to open\n",
+          "  --dbc <file>              dbc file to open\n"
+          "  --plots                   open in log plot mode (pass --plots --help for options)\n"
+          "  --layout <layout>         open log plot mode with a bundled or JSON layout\n"
+          "  --check-layout            validate a layout (and optional route) without opening a window\n",
           argv0);
 }
 
@@ -108,7 +112,7 @@ std::optional<int> parseArgs(int argc, char *argv[], CabanaArgs &args) {
 #endif
     } else if (std::strcmp(a, "--remote") == 0) {
       if (!takeValue(argc, argv, i, args.remote)) return 1;
-    } else if (std::strcmp(a, "--data_dir") == 0) {
+    } else if (std::strcmp(a, "--data_dir") == 0 || std::strcmp(a, "--data-dir") == 0) {
       if (!takeValue(argc, argv, i, args.data_dir)) return 1;
     } else if (std::strcmp(a, "--no-vipc") == 0) {
       args.no_vipc = true;
@@ -141,10 +145,63 @@ int main(int argc, char *argv[]) {
 #endif
   // ensure the current dir matches the executable's directory
   std::error_code ec;
+  const std::filesystem::path caller_cwd = std::filesystem::current_path(ec);
+  auto resolve_rel = [&](const std::string &val, bool must_exist) -> std::string {
+    if (val.empty() || caller_cwd.empty()) return val;
+    const std::filesystem::path p(val);
+    if (!p.is_relative()) return val;
+    std::error_code exist_ec;
+    const std::filesystem::path abs = caller_cwd / p;
+    return (!must_exist || std::filesystem::exists(abs, exist_ec)) ? abs.string() : val;
+  };
+  auto resolve_layout_rel = [&](const std::string &val) -> std::string {
+    const std::filesystem::path p(val);
+    const bool path_like = p.has_parent_path() || p.extension() == ".json" || p.extension() == ".xml";
+    return path_like ? resolve_rel(val, true) : val;
+  };
+  bool plot_mode = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--plots" || a == "--layout" || a.rfind("--layout=", 0) == 0 || a == "--check-layout" || a == "--output") {
+      plot_mode = true;
+      break;
+    }
+  }
+  if (plot_mode) {
+    std::vector<std::string> plot_args = {argv[0]};
+    for (int i = 1; i < argc; ++i) {
+      const std::string a = argv[i];
+      if (a == "--plots") continue;
+      if (a.rfind("--layout=", 0) == 0) {
+        plot_args.push_back("--layout=" + resolve_layout_rel(a.substr(9)));
+      } else if (a == "--layout") {
+        plot_args.push_back(a);
+        if (i + 1 < argc) plot_args.push_back(resolve_layout_rel(argv[++i]));
+      } else if (a == "--data-dir" || a == "--data_dir" || a == "--output") {
+        plot_args.push_back(a);
+        if (i + 1 < argc) plot_args.push_back(resolve_rel(argv[++i], false));
+      } else if (a == "--dbc") {
+        plot_args.push_back(a);
+        if (i + 1 < argc) plot_args.push_back(resolve_rel(argv[++i], true));
+      } else {
+        plot_args.push_back(a);
+      }
+    }
+    std::vector<char *> plot_argv;
+    plot_argv.reserve(plot_args.size() + 1);
+    for (std::string &s : plot_args) plot_argv.push_back(s.data());
+    plot_argv.push_back(nullptr);
+    std::filesystem::current_path(executableDir(), ec);
+    PlotHostState initial_plots;
+    if (auto code = parse_plotter_args(static_cast<int>(plot_args.size()), plot_argv.data(), true, &initial_plots)) return *code;
+    return run(nullptr, nullptr, {}, initial_plots);
+  }
   std::filesystem::current_path(executableDir(), ec);
 
   CabanaArgs args;
   if (auto code = parseArgs(argc, argv, args)) return *code;
+  args.data_dir = resolve_rel(args.data_dir, false);
+  args.dbc = resolve_rel(args.dbc, true);
 
   std::unique_ptr<AbstractStream> stream;
   StreamLoader stream_loader;

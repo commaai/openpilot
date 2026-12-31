@@ -7,7 +7,8 @@ import libusb
 from openpilot.common.basedir import BASEDIR
 from opendbc.dbc.generator.generator import generate_all
 
-Import('env', 'arch', 'common', 'messaging', 'visionipc', 'cereal', 'replay_lib', 'ffmpeg_libs')
+Import('env', 'arch', 'common', 'messaging', 'visionipc', 'cereal', 'replay_lib', 'ffmpeg_libs',
+       'plot_objects', 'generated_dbc_stamp')
 
 opendbc_path = '-DOPENDBC_FILE_PATH=\'"%s"\'' % (env.Dir("../../../opendbc_repo/opendbc/dbc").abspath)
 
@@ -60,8 +61,8 @@ if arch == "Darwin":
   ui_env['FRAMEWORKS'] = ['OpenGL', 'Cocoa', 'IOKit', 'CoreFoundation', 'CoreVideo', 'CoreMedia', 'Security', 'VideoToolbox']
 else:
   ui_libs += ['GL', 'dl']
-cabana_ui = ui_env.Program('cabana', ui_objs, LIBS=ui_libs)
-ui_env.Requires(cabana_ui, generated_dbcs)
+cabana_ui = ui_env.Program('cabana', ui_objs + plot_objects, LIBS=ui_libs)
+ui_env.Requires(cabana_ui, [generated_dbcs, generated_dbc_stamp])
 
 if GetOption('extras'):
   cabana_core_test_env = env.Clone()

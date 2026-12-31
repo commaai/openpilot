@@ -1,7 +1,10 @@
 #include "tools/jotpluggler/internal.h"
 
 std::string dbc_combo_label(const AppSession &session) {
-  if (!session.dbc_override.empty()) return session.dbc_override;
+  if (!session.dbc_override.empty()) {
+    const std::filesystem::path p(session.dbc_override);
+    return p.has_parent_path() ? p.filename().string() : session.dbc_override;
+  }
   if (!session.route_data.dbc_name.empty()) return "Auto: " + session.route_data.dbc_name;
   return "Auto";
 }

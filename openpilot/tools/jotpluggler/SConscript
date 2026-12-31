@@ -108,7 +108,10 @@ if arch == "Darwin":
 else:
   libs += ["GL", "dl"]
 
-program = jot_env.Program("jotpluggler", jot_env.Glob("*.cc"), LIBS=libs)
-jot_env.Depends(program, generated_dbc_stamp)
-jot_env.Depends(program, car_fingerprint_to_dbc)
-jot_env.Depends(program, event_extractors)
+plot_srcs = [src for src in jot_env.Glob("*.cc") if os.path.basename(str(src)) != "standalone.cc"]
+plot_objects = [jot_env.Object(src) for src in plot_srcs]
+jot_env.Depends(plot_objects, [car_fingerprint_to_dbc, event_extractors])
+Export('plot_objects', 'generated_dbc_stamp')
+
+program = jot_env.Program("jotpluggler", ["standalone.cc"] + plot_objects, LIBS=libs)
+jot_env.Requires(program, generated_dbc_stamp)
