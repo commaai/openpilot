@@ -35,8 +35,6 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   for irq in get_irqs_for_action("sensord"):
     sudo_write('2\n', f"/proc/irq/{irq}/smp_affinity_list")
 
-  offset = time.time_ns() - time.monotonic_ns()
-
   poller = select.poll()
   poller.register(fd, select.POLLIN | select.POLLPRI)
   while not event.is_set():
@@ -50,14 +48,7 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
 
     dat = os.read(fd, ctypes.sizeof(gpioevent_data)*16)
     evd = gpioevent_data.from_buffer_copy(dat)
-
-    cur_offset = time.time_ns() - time.monotonic_ns()
-    if abs(cur_offset - offset) > 10 * 1e6:  # ms
-      cloudlog.warning(f"time jumped: {cur_offset} {offset}")
-      offset = cur_offset
-      continue
-
-    ts = evd.timestamp - cur_offset
+    ts = evd.timestamp  # CLOCK_MONOTONIC
     for sensor, service, interrupt in sensors:
       if interrupt:
         try:
