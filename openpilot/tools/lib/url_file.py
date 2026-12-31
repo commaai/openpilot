@@ -172,21 +172,24 @@ class URLFile:
     if r.status not in [200, 206]:
       raise URLFileException(f"Expected 206 or 200 response {r.status} ({self._url})")
 
-    ctype = (r.headers.get("content-type") or "").lower()
-    if "multipart/byteranges" not in ctype:
+    ctype = r.headers.get("content-type") or ""
+    if "multipart/byteranges" not in ctype.lower():
       return [r.data,]
 
-    m = re.search(r'boundary="?([^";]+)"?', ctype)
+    m = re.search(r'(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))', ctype, re.IGNORECASE)
     if not m:
       raise URLFileException(f"Missing multipart boundary ({self._url})")
-    boundary = m.group(1).encode()
+    boundary = (m.group(1) or m.group(2)).encode()
 
+    # A boundary is case-sensitive and starts at the beginning of a line.
+    # Consume the framing CRLF with the delimiter, not from the part payload.
+    delimiter = rb"(?:^|\r\n)--" + re.escape(boundary) + rb"(?=(?:--)?[ \t]*(?:\r\n|$))"
     parts = []
-    for chunk in r.data.split(b"--" + boundary):
-      if b"\r\n\r\n" not in chunk:
-        continue
-      payload = chunk.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
-      if payload and payload != b"--":
+    for chunk in re.split(delimiter, r.data)[1:]:
+      if chunk.startswith(b"--"):
+        break
+      _, separator, payload = chunk.partition(b"\r\n\r\n")
+      if separator:
         parts.append(payload)
     if len(parts) != len(ranges):
       raise URLFileException(f"Expected {len(ranges)} parts, got {len(parts)} ({self._url})")
