@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tools/jotpluggler/cli.h"
 #include "tools/jotpluggler/common.h"
 #include "tools/jotpluggler/map.h"
 
@@ -72,7 +73,9 @@ struct UiMetrics {
 
 std::filesystem::path resolve_layout_path(const std::string &layout_arg);
 std::filesystem::path autosave_path_for_layout(const std::filesystem::path &layout_path);
-std::vector<std::string> available_layout_names();
+bool is_safe_autosave_draft(const std::filesystem::path &draft_path);
+bool is_glfw_alive();
+std::string python_executable();
 
 SketchLayout make_empty_layout();
 void cancel_rename_tab(UiState *state);
@@ -125,6 +128,7 @@ bool mark_layout_dirty(AppSession *session, UiState *state);
 const RouteSeries *app_find_route_series(const AppSession &session, const std::string &path);
 void sync_camera_feeds(AppSession *session);
 void apply_route_data(AppSession *session, UiState *state, RouteData route_data);
+void apply_pending_start_time(AppSession *session, UiState *state);
 bool apply_undo(AppSession *session, UiState *state);
 bool apply_redo(AppSession *session, UiState *state);
 bool infer_stream_follow_state(const UiState &state, const AppSession &session);

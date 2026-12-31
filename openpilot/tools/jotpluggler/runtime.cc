@@ -1,5 +1,7 @@
 #include "tools/jotpluggler/app.h"
+#include "tools/jotpluggler/cli.h"
 #include "tools/jotpluggler/common.h"
+#include "tools/jotpluggler/internal.h"
 
 #include "openpilot/cereal/services.h"
 #include "common/timing.h"
@@ -95,6 +97,20 @@ void glfw_error_callback(int error, const char *description) {
 
 }  // namespace
 
+void set_glfw_alive(bool alive) {
+  g_glfw_alive.store(alive);
+}
+
+bool is_glfw_alive() {
+  return g_glfw_alive.load();
+}
+
+std::string python_executable() {
+  std::error_code ec;
+  const std::filesystem::path venv_py = repo_root() / ".venv" / "bin" / "python3";
+  return std::filesystem::is_regular_file(venv_py, ec) ? venv_py.string() : "python3";
+}
+
 GlfwRuntime::GlfwRuntime(const Options &options) {
   glfwSetErrorCallback(glfw_error_callback);
   if (!glfwInit()) throw std::runtime_error("glfwInit failed");
@@ -110,8 +126,10 @@ GlfwRuntime::GlfwRuntime(const Options &options) {
   glfwWindowHint(GLFW_RESIZABLE, fixed_size ? GLFW_FALSE : GLFW_TRUE);
   glfwWindowHint(GLFW_VISIBLE, options.show ? GLFW_TRUE : GLFW_FALSE);
 
-  window_ = glfwCreateWindow(options.width, options.height, "jotpluggler", nullptr, nullptr);
+  const char *title = options.cabana ? "Cabana - Log Plots" : "jotpluggler";
+  window_ = glfwCreateWindow(options.width, options.height, title, nullptr, nullptr);
   if (window_ == nullptr) {
+    g_glfw_alive.store(false);
     glfwTerminate();
     throw std::runtime_error("glfwCreateWindow failed");
   }
@@ -287,6 +305,7 @@ struct AsyncRouteLoader::Impl {
       return;
     }
 
+    abort_flag.store(false);
     worker = std::thread([this]() {
       try {
         RouteData route_data = load_route_data(route_name, data_dir, dbc_name, migrate, [this](const RouteLoadProgress &progress) {
@@ -294,21 +313,25 @@ struct AsyncRouteLoader::Impl {
           segments_downloaded.store(progress.segments_downloaded);
           segments_parsed.store(progress.segments_parsed);
           terminal_progress.update(progress);
-        });
-        {
-          std::lock_guard<std::mutex> lock(mutex);
-          result = std::make_unique<RouteData>(std::move(route_data));
-          error_text.clear();
+        }, &abort_flag);
+        if (!abort_flag.load()) {
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            result = std::make_unique<RouteData>(std::move(route_data));
+            error_text.clear();
+          }
+          success.store(true);
         }
-        success.store(true);
       } catch (const std::exception &err) {
-        std::lock_guard<std::mutex> lock(mutex);
-        result.reset();
-        error_text = err.what();
-        success.store(false);
+        if (!abort_flag.load()) {
+          std::lock_guard<std::mutex> lock(mutex);
+          result.reset();
+          error_text = err.what();
+          success.store(false);
+        }
       }
       active.store(false);
-      completed.store(true);
+      completed.store(!abort_flag.load());
       terminal_progress.finish();
     });
   }
@@ -342,6 +365,7 @@ struct AsyncRouteLoader::Impl {
   }
 
   void join() {
+    abort_flag.store(true);
     if (worker.joinable()) {
       worker.join();
     }
@@ -358,6 +382,7 @@ struct AsyncRouteLoader::Impl {
   std::atomic<bool> active{false};
   std::atomic<bool> completed{false};
   std::atomic<bool> success{false};
+  std::atomic<bool> abort_flag{false};
   std::atomic<size_t> total_segments{0};
   std::atomic<size_t> segments_downloaded{0};
   std::atomic<size_t> segments_parsed{0};
@@ -578,10 +603,28 @@ struct StreamPoller::Impl {
         }
       }
     } bridge;
+    std::string bridge_services;
+    std::string py_bin;
     if (source.kind == StreamSourceKind::CerealRemote) {
+      if (source.address.empty() || source.address.front() == '-' ||
+          source.address.find_first_of(" \t\r\n/@?#") != std::string::npos) {
+        throw std::runtime_error("Invalid remote stream address: " + source.address);
+      }
+      py_bin = python_executable();
       const std::string bridge_path = (repo_root() / "openpilot" / "system" / "webrtc" / "bridge.py").string();
-      char *const argv[] = {(char *)"python3", (char *)bridge_path.c_str(), (char *)source.address.c_str(), nullptr};
-      if (posix_spawnp(&bridge.pid, "python3", nullptr, nullptr, argv, environ) != 0) {
+      std::vector<char *> argv = {py_bin.data(), (char *)bridge_path.c_str(), (char *)"--", (char *)source.address.c_str()};
+      if (source.bridge_exclude_can) {
+        for (const auto &[name, info] : services) {
+          (void)info;
+          if (!should_subscribe_stream_service(name) || name == "can") continue;
+          if (!bridge_services.empty()) bridge_services.push_back(',');
+          bridge_services += name;
+        }
+        if (bridge_services.empty()) throw std::runtime_error("No cereal services available to bridge");
+        argv.push_back(bridge_services.data());
+      }
+      argv.push_back(nullptr);
+      if (posix_spawnp(&bridge.pid, py_bin.c_str(), nullptr, nullptr, argv.data(), environ) != 0) {
         throw std::runtime_error("Failed to start bridge");
       }
     }
@@ -999,7 +1042,7 @@ struct CameraFeedView::Impl {
   }
 
   void destroy_texture() {
-    if (texture != 0 && g_glfw_alive.load() && glfwGetCurrentContext() != nullptr) {
+    if (texture != 0 && g_glfw_alive.load() && glDeleteTextures != nullptr && glfwGetCurrentContext() != nullptr) {
       glDeleteTextures(1, &texture);
     }
     texture = 0;

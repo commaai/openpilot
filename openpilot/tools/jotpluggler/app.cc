@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <unistd.h>
 
 #include "json11/json11.hpp"
@@ -81,22 +82,42 @@ fs::path autosave_dir() {
 }
 
 fs::path resolve_layout_path(const std::string &layout_arg) {
+  std::error_code ec;
   const fs::path direct(layout_arg);
-  if (fs::exists(direct)) {
-    if (direct.extension() == ".json") return fs::absolute(direct);
+  if (fs::is_regular_file(direct, ec)) {
+    if (direct.extension() == ".json") return fs::absolute(direct, ec);
     const fs::path sibling_json = direct.parent_path() / (direct.stem().string() + ".json");
-    if (direct.extension() == ".xml" && fs::exists(sibling_json)) {
-      return fs::absolute(sibling_json);
+    if (direct.extension() == ".xml") {
+      if (fs::is_regular_file(sibling_json, ec)) return fs::absolute(sibling_json, ec);
+      return fs::absolute(direct, ec);
     }
+    throw std::runtime_error("Unsupported layout format: " + layout_arg);
   }
+  const fs::path parent = direct.parent_path();
+  const bool bundled_ref = !direct.is_absolute() &&
+    (!direct.has_parent_path() || parent == "layouts" || parent == "openpilot/tools/plotjuggler/layouts");
   const fs::path candidate = layouts_dir() / (layout_name_from_arg(layout_arg) + ".json");
-  if (!fs::exists(candidate)) throw std::runtime_error("Unknown layout: " + layout_arg);
+  if (!bundled_ref || !fs::is_regular_file(candidate, ec)) throw std::runtime_error("Unknown layout: " + layout_arg);
   return candidate;
 }
 
 fs::path autosave_path_for_layout(const fs::path &layout_path) {
-  const std::string stem = layout_path.empty() ? "untitled" : layout_path.stem().string();
-  return autosave_dir() / (sanitize_layout_stem(stem) + ".json");
+  std::string stem = sanitize_layout_stem(layout_path.empty() ? "untitled" : layout_path.stem().string());
+  if (!layout_path.empty() && !is_bundled_layout_path(layout_path)) {
+    std::error_code ec;
+    const size_t h = std::hash<std::string>{}(fs::weakly_canonical(layout_path, ec).string());
+    stem += util::string_format("-%08x", static_cast<unsigned int>(h & 0xffffffffU));
+  }
+  return autosave_dir() / (stem + ".json");
+}
+
+bool is_safe_autosave_draft(const fs::path &draft_path) {
+  if (draft_path.empty()) return false;
+  std::error_code ec1, ec2;
+  const fs::file_status dir_st = fs::symlink_status(autosave_dir(), ec1);
+  const fs::file_status file_st = fs::symlink_status(draft_path, ec2);
+  return !ec1 && !ec2 && !fs::is_symlink(dir_st) && fs::is_directory(dir_st) &&
+         !fs::is_symlink(file_st) && fs::is_regular_file(file_st);
 }
 
 std::vector<std::string> available_layout_names() {
@@ -420,7 +441,11 @@ void sync_stream_buffers(UiState *state, const AppSession &session) {
 }
 
 fs::path default_layout_save_path(const AppSession &session) {
-  return session.layout_path.empty() ? layouts_dir() / "new-layout.json" : session.layout_path;
+  if (session.layout_path.empty()) return layouts_dir() / "new-layout.json";
+  if (session.layout_path.extension() == ".xml") {
+    return session.layout_path.parent_path() / (session.layout_path.stem().string() + ".json");
+  }
+  return session.layout_path;
 }
 
 void sync_layout_buffers(UiState *state, const AppSession &session) {
@@ -1818,55 +1843,336 @@ void draw_workspace(AppSession *session, const UiMetrics &ui, UiState *state) {
   ImGui::PopStyleColor(2);
 }
 
-int run(const Options &options) {
-  try {
+void init_session(const Options &options, AppSession *session, UiState *ui_state) {
   const fs::path layout_path = options.layout.empty() ? fs::path() : resolve_layout_path(options.layout);
-  AppSession session = {
+  *session = AppSession{
     .layout_path = layout_path,
     .autosave_path = layout_path.empty() ? fs::path() : autosave_path_for_layout(layout_path),
     .route_name = options.route_name,
     .data_dir = options.data_dir,
-    .dbc_override = {},
+    .dbc_override = options.dbc,
     .migrate = options.migrate,
-    .stream_source = StreamSourceConfig{.kind = is_local_stream_address(options.stream_address)
-                                                 ? StreamSourceKind::CerealLocal
-                                                 : StreamSourceKind::CerealRemote,
-                                        .address = options.stream_address},
+    .cabana = options.cabana,
+    .hosted_in_cabana = options.hosted_in_cabana,
+    .start_time = options.start_time,
+    .start_mono_time = options.start_mono_time,
+    .host_bridged_can_address = options.host_bridged_can_address,
+    .stream_source = StreamSourceConfig{
+      .kind = is_local_stream_address(options.stream_address) ? StreamSourceKind::CerealLocal : StreamSourceKind::CerealRemote,
+      .address = normalize_stream_address(options.stream_address),
+      .bridge_exclude_can = !is_local_stream_address(options.stream_address) &&
+                            !options.host_bridged_can_address.empty() &&
+                            normalize_stream_address(options.stream_address) == options.host_bridged_can_address,
+    },
     .stream_buffer_seconds = options.stream_buffer_seconds,
     .data_mode = options.stream ? SessionDataMode::Stream : SessionDataMode::Route,
-    .route_id = options.stream ? RouteIdentifier{} : parse_route_identifier(options.route_name),
-    .layout = options.layout.empty() ? make_empty_layout() : load_sketch_layout(layout_path),
+    .route_id = options.stream ? PlotRouteIdentifier{} : parse_route_identifier(options.route_name),
+    .layout = options.layout.empty() ? make_empty_layout() : load_sketch_layout(layout_path, options.cabana),
   };
-  UiState ui_state;
-  if (!layout_path.empty() && !session.autosave_path.empty() && fs::exists(session.autosave_path)) {
-    session.layout = load_sketch_layout(session.autosave_path);
-    ui_state.layout_dirty = true;
+  *ui_state = UiState{};
+  if (!options.check_layout && !layout_path.empty() && is_safe_autosave_draft(session->autosave_path)) {
+    const bool bundled_only = options.cabana && !is_bundled_layout_path(layout_path);
+    session->layout = load_sketch_layout(session->autosave_path, bundled_only, plotjuggler_xml_source_path(layout_path));
+    ui_state->layout_dirty = true;
   }
-  ui_state.undo.reset(session.layout);
-  sync_ui_state(&ui_state, session.layout);
-  sync_route_buffers(&ui_state, session);
-  sync_stream_buffers(&ui_state, session);
-  sync_layout_buffers(&ui_state, session);
+  ui_state->undo.reset(session->layout);
+  sync_ui_state(ui_state, session->layout);
+  sync_route_buffers(ui_state, *session);
+  sync_stream_buffers(ui_state, *session);
+  sync_layout_buffers(ui_state, *session);
+}
+
+int check_layout_report(const AppSession &session) {
+  size_t plots = 0, curves = 0, custom_total = 0, custom_ok = 0, missing = 0, errors = 0;
+  for (const auto &tab : session.layout.tabs) {
+    for (const auto &pane : tab.panes) {
+      if (pane.kind != PaneKind::Plot) continue;
+      ++plots;
+      for (const auto &c : pane.curves) {
+        ++curves;
+        if (session.route_name.empty()) continue;
+        if (c.custom_python.has_value()) {
+          ++custom_total;
+          if (c.runtime_error_message.empty()) ++custom_ok;
+          else if (util::starts_with(c.runtime_error_message, "Missing route series ")) ++missing;
+          else { ++errors; std::cerr << c.runtime_error_message << "\n"; }
+        } else if (!c.runtime_only && app_find_route_series(session, c.name) == nullptr) {
+          ++missing;
+        }
+      }
+    }
+  }
+  const std::string name = session.layout_path.empty() ? "layout" : session.layout_path.filename().string();
+  std::cout << name << ": " << plots << " plots, " << curves << " curves";
+  if (!session.route_name.empty()) {
+    std::cout << ", " << session.route_data.series.size() << " series, "
+              << custom_ok << "/" << custom_total << " custom, " << missing << " missing, " << errors << " errors";
+  }
+  std::cout << "\n";
+  return errors == 0 ? 0 : 1;
+}
+
+bool same_route_spec(const std::string &a_route, const std::string &a_dir,
+                     const std::string &b_route, const std::string &b_dir) {
+  std::error_code ec1, ec2;
+  const fs::path ca = a_dir.empty() ? fs::path() : fs::weakly_canonical(a_dir, ec1);
+  const fs::path cb = b_dir.empty() ? fs::path() : fs::weakly_canonical(b_dir, ec2);
+  if ((ec1 ? fs::path(a_dir) : ca) != (ec2 ? fs::path(b_dir) : cb)) return false;
+  if (a_route == b_route) return true;
+  const PlotRouteIdentifier a = parse_route_identifier(a_route);
+  const PlotRouteIdentifier b = parse_route_identifier(b_route);
+  return !a.log_id.empty() && !b.log_id.empty() && a.dongle_id == b.dongle_id && a.log_id == b.log_id
+      && a.slice_explicit == b.slice_explicit && a.display_slice() == b.display_slice()
+      && (!a.selector_explicit || !b.selector_explicit || a.selector == b.selector);
+}
+
+void init_gl_views(AppSession *session) {
+  session->map_data = std::make_unique<MapDataManager>();
+  for (auto &feed : session->pane_camera_feeds) feed = std::make_unique<CameraFeedView>();
+  session->thumbnail_view = std::make_unique<ThumbnailView>();
+  sync_camera_feeds(session);
+}
+
+void reset_gl_views(AppSession *session) {
+  if (session->stream_poller) session->stream_poller->stop();
+  session->route_loader.reset();
+  session->map_data.reset();
+  for (auto &feed : session->pane_camera_feeds) feed.reset();
+  session->thumbnail_view.reset();
+}
+
+struct PlotWorkspace::Impl {
+  explicit Impl(const PlotHostState &initial, std::function<void()> before_stream)
+      : initial_options{
+          .layout = initial.layout, .route_name = initial.route_name, .data_dir = initial.data_dir,
+          .dbc = initial.dbc, .stream_address = initial.stream_address,
+          .host_bridged_can_address = initial.host_bridged_can_address, .show = true,
+          .sync_load = initial.sync_load, .stream = initial.stream, .migrate = initial.migrate,
+          .cabana = true, .hosted_in_cabana = true,
+          .stream_buffer_seconds = initial.stream_buffer_seconds,
+          .start_time = initial.time, .start_mono_time = initial.mono_time,
+        } {
+    init_session(initial_options, &session, &ui_state);
+    if (before_stream) {
+      session.on_before_stream = [this, cb = std::move(before_stream)]() {
+        cb();
+        if (imgui_ctx != nullptr) makeCurrent();
+      };
+    }
+  }
+
+  ~Impl() {
+    if (host_window != nullptr && is_glfw_alive()) glfwMakeContextCurrent(host_window);
+    reset_gl_views(&session);
+    deactivate();
+    if (implot_ctx != nullptr) ImPlot::DestroyContext(implot_ctx);
+    if (imgui_ctx != nullptr) ImGui::DestroyContext(imgui_ctx);
+    g_ui_font = g_ui_bold_font = g_mono_font = nullptr;
+  }
+
+  void makeCurrent() {
+    ImGui::SetCurrentContext(imgui_ctx);
+    ImPlot::SetCurrentContext(implot_ctx);
+  }
+
+  void activate(GLFWwindow *window) {
+    if (active) return;
+    host_window = window;
+    glfwMakeContextCurrent(window);
+    const bool first = (imgui_ctx == nullptr);
+    if (first) {
+      IMGUI_CHECKVERSION();
+      imgui_ctx = ImGui::CreateContext();
+      implot_ctx = ImPlot::CreateContext();
+      makeCurrent();
+      ImGuiIO &io = ImGui::GetIO();
+      io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+      io.IniFilename = io.LogFilename = nullptr;
+      configure_style();
+    }
+    makeCurrent();
+    if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) throw std::runtime_error("ImGui_ImplGlfw_InitForOpenGL failed");
+    if (!ImGui_ImplOpenGL3_Init("#version 330")) {
+      ImGui_ImplGlfw_Shutdown();
+      throw std::runtime_error("ImGui_ImplOpenGL3_Init failed");
+    }
+    active = true;
+    if (first) {
+      init_gl_views(&session);
+      session.async_route_loading = !initial_options.sync_load;
+      if (session.data_mode == SessionDataMode::Stream) {
+        session.stream_poller = std::make_unique<StreamPoller>();
+        start_stream_session(&session, &ui_state, session.stream_source, session.stream_buffer_seconds);
+      } else if (!session.route_name.empty()) {
+        if (session.async_route_loading) {
+          session.route_loader = std::make_unique<AsyncRouteLoader>(::isatty(STDERR_FILENO) != 0);
+          start_async_route_load(&session, &ui_state);
+        } else {
+          rebuild_session_route_data(&session, &ui_state);
+        }
+      }
+    } else if (session.data_mode == SessionDataMode::Stream && session.stream_poller && !session.stream_paused) {
+      session.stream_poller->setPaused(false);
+    }
+  }
+
+  void deactivate() {
+    if (!active) return;
+    if (session.stream_poller) session.stream_poller->setPaused(true);
+    if (host_window != nullptr && is_glfw_alive()) glfwMakeContextCurrent(host_window);
+    makeCurrent();
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    active = false;
+  }
+
+  Options initial_options;
+  AppSession session;
+  UiState ui_state;
+  GLFWwindow *host_window = nullptr;
+  ImGuiContext *imgui_ctx = nullptr;
+  ImPlotContext *implot_ctx = nullptr;
+  bool active = false;
+};
+
+PlotWorkspace::PlotWorkspace(const PlotHostState &initial, std::function<void()> on_before_stream)
+    : impl_(std::make_unique<Impl>(initial, std::move(on_before_stream))) {}
+PlotWorkspace::~PlotWorkspace() = default;
+void PlotWorkspace::activate(GLFWwindow *window) { impl_->activate(window); }
+void PlotWorkspace::deactivate() { impl_->deactivate(); }
+
+void PlotWorkspace::syncFromHost(const PlotHostState &host) {
+  if (impl_->imgui_ctx != nullptr) impl_->makeCurrent();
+  AppSession &session = impl_->session;
+  UiState &ui_state = impl_->ui_state;
+  session.host_bridged_can_address = host.host_bridged_can_address;
+  if (!host.layout.empty()) {
+    try {
+      if (resolve_layout_path(host.layout) != session.layout_path) {
+        reload_layout(&session, &ui_state, host.layout);
+      }
+    } catch (const std::exception &err) {
+      ui_state.error_text = err.what();
+      ui_state.open_error_popup = true;
+    }
+  }
+  const std::string resolved_host_dbc = resolve_dbc_spec(host.dbc);
+  const bool dbc_changed = !resolved_host_dbc.empty() && resolved_host_dbc != resolve_dbc_spec(session.dbc_override);
+  if (host.stream) {
+    const StreamSourceKind kind = is_local_stream_address(host.stream_address)
+                                ? StreamSourceKind::CerealLocal : StreamSourceKind::CerealRemote;
+    const std::string addr = normalize_stream_address(host.stream_address);
+    const bool want_exclude = kind == StreamSourceKind::CerealRemote &&
+                              !host.host_bridged_can_address.empty() && addr == host.host_bridged_can_address;
+    const bool same_stream = session.data_mode == SessionDataMode::Stream &&
+      (host.adopted_plot_stream || (session.stream_source.kind == kind && session.stream_source.address == addr &&
+                                    session.stream_source.bridge_exclude_can == want_exclude));
+    if (dbc_changed) session.dbc_override = host.dbc;
+    if (!same_stream) {
+      start_stream_session(&session, &ui_state, StreamSourceConfig{kind, addr, want_exclude},
+                           session.stream_buffer_seconds, false);
+    } else if (dbc_changed) {
+      apply_dbc_override_change(&session, &ui_state, host.dbc);
+    }
+  } else if (!host.route_name.empty()) {
+    session.start_time = host.time;
+    session.start_mono_time = host.mono_time;
+    const bool same_route = session.data_mode == SessionDataMode::Route
+                         && same_route_spec(session.route_name, session.data_dir, host.route_name, host.data_dir);
+    if (!same_route) {
+      if (dbc_changed) session.dbc_override = host.dbc;
+      reload_session(&session, &ui_state, host.route_name, host.data_dir);
+    } else {
+      if (dbc_changed) apply_dbc_override_change(&session, &ui_state, host.dbc);
+      apply_pending_start_time(&session, &ui_state);
+    }
+  } else {
+    if (dbc_changed) session.dbc_override = host.dbc;
+    if (session.data_mode == SessionDataMode::Stream) {
+      const bool want_exclude = session.stream_source.kind == StreamSourceKind::CerealRemote &&
+                                !host.host_bridged_can_address.empty() &&
+                                session.stream_source.address == host.host_bridged_can_address;
+      if (session.stream_source.bridge_exclude_can != want_exclude) {
+        const StreamSourceConfig src = session.stream_source;
+        start_stream_session(&session, &ui_state, src, session.stream_buffer_seconds, true);
+      } else if (dbc_changed) {
+        apply_dbc_override_change(&session, &ui_state, host.dbc);
+      }
+    } else if (dbc_changed) {
+      apply_dbc_override_change(&session, &ui_state, host.dbc);
+    }
+  }
+}
+
+PlotHostState PlotWorkspace::exportState() const {
+  const AppSession &session = impl_->session;
+  const UiState &ui_state = impl_->ui_state;
+  PlotHostState out{
+    .layout = session.layout_path.string(),
+    .dbc = session.dbc_override,
+    .stream = session.data_mode == SessionDataMode::Stream,
+    .stream_address = session.stream_source.address,
+    .host_bridged_can_address = session.host_bridged_can_address,
+    .stream_buffer_seconds = session.stream_buffer_seconds,
+  };
+  if (session.data_mode == SessionDataMode::Route) {
+    out.route_name = session.route_name;
+    out.data_dir = session.data_dir;
+    if (session.route_data.has_time_range && ui_state.has_tracker_time) {
+      out.time = ui_state.tracker_time;
+      out.mono_time = session.route_data.time_offset + ui_state.tracker_time;
+      out.paused = !ui_state.playback_playing;
+    } else {
+      out.time = session.start_time;
+      out.mono_time = session.start_mono_time;
+    }
+  }
+  return out;
+}
+
+PlotFrameResult PlotWorkspace::renderFrame(GLFWwindow *window) {
+  impl_->makeCurrent();
+  render_frame(window, &impl_->session, &impl_->ui_state, nullptr);
+  PlotFrameResult res;
+  res.request_close = std::exchange(impl_->ui_state.request_close, false);
+  res.request_switch_to_can = std::exchange(impl_->ui_state.request_switch_to_can, false);
+  return res;
+}
+
+std::string PlotWorkspace::windowTitle() const {
+  const AppSession &session = impl_->session;
+  if (session.data_mode == SessionDataMode::Stream) {
+    return stream_source_target_label(session.stream_source) + " - Cabana - Log Plots";
+  }
+  if (!session.route_name.empty()) {
+    return session.route_name + " - Cabana - Log Plots";
+  }
+  return "Cabana - Log Plots";
+}
+
+int run(const Options &options) {
+  try {
+  AppSession session;
+  UiState ui_state;
+  init_session(options, &session, &ui_state);
 
   session.async_route_loading = session.data_mode == SessionDataMode::Route
-    && options.show && options.output_path.empty() && !options.sync_load;
-  if (session.data_mode == SessionDataMode::Route && !session.async_route_loading) {
+    && options.show && options.output_path.empty() && !options.sync_load && !options.check_layout;
+  if (session.data_mode == SessionDataMode::Route && !session.async_route_loading && !session.route_name.empty()) {
     TerminalRouteProgress route_progress(::isatty(STDERR_FILENO) != 0);
     rebuild_session_route_data(&session, &ui_state, [&](const RouteLoadProgress &update) {
       route_progress.update(update);
     });
     route_progress.finish();
   }
+  if (options.check_layout) {
+    return check_layout_report(session);
+  }
 
   GlfwRuntime glfw_runtime(options);
   ImGuiRuntime imgui_runtime(glfw_runtime.window());
   configure_style();
-  session.map_data = std::make_unique<MapDataManager>();
-  for (std::unique_ptr<CameraFeedView> &feed : session.pane_camera_feeds) {
-    feed = std::make_unique<CameraFeedView>();
-  }
-  session.thumbnail_view = std::make_unique<ThumbnailView>();
-  sync_camera_feeds(&session);
+  init_gl_views(&session);
 
   if (session.async_route_loading) {
     session.route_loader = std::make_unique<AsyncRouteLoader>(::isatty(STDERR_FILENO) != 0);
@@ -1904,14 +2210,7 @@ int run(const Options &options) {
       render_frame(glfw_runtime.window(), &session, &ui_state, &output_path);
     }
   }
-  if (session.stream_poller) {
-    session.stream_poller->stop();
-  }
-  session.map_data.reset();
-  for (std::unique_ptr<CameraFeedView> &feed : session.pane_camera_feeds) {
-    feed.reset();
-  }
-  session.thumbnail_view.reset();
+  reset_gl_views(&session);
   return 0;
   } catch (const std::exception &err) {
     std::cerr << err.what() << "\n";

@@ -43,6 +43,29 @@ void apply_route_data(AppSession *session, UiState *state, RouteData route_data)
   state->has_shared_range = false;
   state->has_tracker_time = false;
   reset_shared_range(state, *session);
+  apply_pending_start_time(session, state);
+}
+
+void apply_pending_start_time(AppSession *session, UiState *state) {
+  if (!session->route_data.has_time_range || (!session->start_mono_time.has_value() && !session->start_time.has_value())) {
+    return;
+  }
+  double target = 0.0;
+  if (session->start_mono_time.has_value()) {
+    target = *session->start_mono_time - session->route_data.time_offset;
+  } else {
+    target = *session->start_time;
+  }
+  session->start_time.reset();
+  session->start_mono_time.reset();
+  state->tracker_time = std::clamp(target, session->route_data.x_min, session->route_data.x_max);
+  state->has_tracker_time = true;
+  if (state->has_shared_range && (state->tracker_time < state->x_view_min || state->tracker_time > state->x_view_max)) {
+    const double span = std::max(MIN_HORIZONTAL_ZOOM_SECONDS, state->x_view_max - state->x_view_min);
+    state->x_view_min = state->tracker_time - span * 0.5;
+    state->x_view_max = state->x_view_min + span;
+    clamp_shared_range(state, *session);
+  }
 }
 
 bool restore_undo_layout(AppSession *session, UiState *state, const SketchLayout &layout, const char *status_text) {
@@ -347,7 +370,7 @@ std::string format_duration_short(double seconds) {
   return util::string_format("%d:%02d.%03d", minutes, secs, millis);
 }
 
-bool apply_route_identifier(AppSession *session, UiState *state, const RouteIdentifier &route_id, const char *status_text) {
+bool apply_route_identifier(AppSession *session, UiState *state, const PlotRouteIdentifier &route_id, const char *status_text) {
   if (route_id.empty()) {
     return false;
   }
@@ -366,7 +389,7 @@ bool apply_route_slice_change(AppSession *session, UiState *state, std::string_v
     state->open_error_popup = true;
     return false;
   }
-  RouteIdentifier next = session->route_id;
+  PlotRouteIdentifier next = session->route_id;
   next.slice_begin = begin;
   next.slice_end = end;
   next.slice_explicit = true;
@@ -374,7 +397,7 @@ bool apply_route_slice_change(AppSession *session, UiState *state, std::string_v
 }
 
 bool apply_route_selector_change(AppSession *session, UiState *state, LogSelector selector) {
-  RouteIdentifier next = session->route_id;
+  PlotRouteIdentifier next = session->route_id;
   next.selector = selector;
   next.selector_explicit = true;
   return apply_route_identifier(session, state, next, "Updated log selector");
@@ -511,7 +534,7 @@ void draw_route_id_chip(AppSession *session, UiState *state) {
 
   ImGuiWindow *window = ImGui::GetCurrentWindow();
   ImDrawList *draw_list = ImGui::GetWindowDrawList();
-  const RouteIdentifier &route_id = session->route_id;
+  const PlotRouteIdentifier &route_id = session->route_id;
   app_push_bold_font();
   const std::string dongle_text = shorten_route_part(route_id.dongle_id, 8);
   const std::string log_text = shorten_route_part(route_id.log_id, 16);
@@ -771,6 +794,9 @@ float draw_main_menu_bar(AppSession *session, UiState *state) {
         state->request_close = true;
       }
       ImGui::EndMenu();
+    }
+    if (session->hosted_in_cabana && ImGui::MenuItem("CAN")) {
+      state->request_switch_to_can = true;
     }
     ImGui::SameLine(0.0f, 8.0f);
     draw_route_id_chip(session, state);

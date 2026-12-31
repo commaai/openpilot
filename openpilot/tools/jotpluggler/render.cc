@@ -5,6 +5,9 @@
 #include "imgui_impl_opengl3_loader.h"
 
 #include <GLFW/glfw3.h>
+#include <cerrno>
+#include <cstdlib>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -111,20 +114,36 @@ void save_framebuffer_png(const fs::path &output_path, int width, int height) {
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
   glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 
-  const fs::path ppm_path = output_path.parent_path() / (output_path.stem().string() + ".ppm");
-  std::string ppm = util::string_format("P6\n%d %d\n255\n", width, height);
-  ppm.reserve(ppm.size() + static_cast<size_t>(width) * static_cast<size_t>(height) * 3U);
-  for (int y = height - 1; y >= 0; --y) {
-    for (int x = 0; x < width; ++x) {
-      const size_t index = static_cast<size_t>((y * width + x) * 4);
-      ppm.append(reinterpret_cast<const char *>(&pixels[index]), 3);
+  std::string tmp = (fs::temp_directory_path() / "cabana-XXXXXX").string();
+  const int fd = mkstemp(tmp.data());
+  if (fd < 0) throw std::runtime_error("Cannot create temporary image");
+  struct TmpGuard {
+    std::string path;
+    ~TmpGuard() { unlink(path.c_str()); }
+  } guard{tmp};
+  const uint8_t *ptr = pixels.data();
+  size_t remaining = pixels.size();
+  while (remaining > 0) {
+    const ssize_t n = write(fd, ptr, remaining);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      throw std::runtime_error("Cannot write temporary image");
     }
+    ptr += n;
+    remaining -= static_cast<size_t>(n);
   }
-  write_file_or_throw(ppm_path, ppm.data(), ppm.size());
-
-  const std::string command = "convert " + shell_quote(ppm_path.string()) + " " + shell_quote(output_path.string());
-  run_system_or_throw(command, "image conversion");
-  fs::remove(ppm_path);
+  if (close(fd) != 0) throw std::runtime_error("Cannot close temporary image");
+  std::error_code ec;
+  const fs::path venv_ffmpeg = repo_root() / ".venv" / "bin" / "ffmpeg";
+  const std::string ffmpeg_bin = fs::is_regular_file(venv_ffmpeg, ec) ? venv_ffmpeg.string() : "ffmpeg";
+  const std::string size = std::to_string(width) + "x" + std::to_string(height);
+  const CommandResult result = run_process_capture_output({
+    ffmpeg_bin, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", size, "-i", fs::absolute(tmp).string(),
+    "-vf", "vflip,format=rgb24", "-frames:v", "1", "-f", "image2", "-update", "1", "-c:v", "png",
+    fs::absolute(output_path).string(),
+  });
+  if (result.exit_code != 0) throw std::runtime_error("PNG export failed: " + result.output);
 }
 
 void render_frame(GLFWwindow *window, AppSession *session, UiState *state, const fs::path *capture_path) {
@@ -168,7 +187,7 @@ void render_frame(GLFWwindow *window, AppSession *session, UiState *state, const
   const bool show_camera = capture_path == nullptr && session->data_mode != SessionDataMode::Stream;
   render_layout(session, state, show_camera);
   ImGui::Render();
-  if (state->request_close) {
+  if (state->request_close && !session->hosted_in_cabana) {
     glfwSetWindowShouldClose(window, GLFW_TRUE);
     state->request_close = false;
   }
