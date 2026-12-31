@@ -78,14 +78,15 @@ void LogsWidget::fetch(std::deque<Message>::iterator insert_pos, uint64_t from_t
   auto first = std::upper_bound(events.rbegin(), events.rend(), from_time, [](uint64_t ts, auto e) { return ts > e->mono_time; });
 
   std::vector<Message> msgs;
-  std::vector<double> values(sigs_.size());
+  std::vector<std::optional<double>> values(sigs_.size());
   msgs.reserve(BATCH_SIZE);
   for (; first != events.rend() && (*first)->mono_time > min_time; ++first) {
     const CanEvent *e = *first;
     for (int i = 0; i < sigs_.size(); ++i) {
-      sigs_[i]->getValue(e->dat, e->size, &values[i]);
+      double value = 0;
+      values[i] = sigs_[i]->getValue(e->dat, e->size, &value) ? std::optional(value) : std::nullopt;
     }
-    if (!filter_cmp_ || filter_cmp_(values[filter_sig_idx_], filter_value_)) {
+    if (!filter_cmp_ || (values[filter_sig_idx_] && filter_cmp_(*values[filter_sig_idx_], filter_value_))) {
       msgs.emplace_back(Message{e->mono_time, values, {e->dat, e->dat + e->size}});
       if (msgs.size() >= BATCH_SIZE && min_time == 0) break;
     }
@@ -295,7 +296,8 @@ void LogsWidget::drawTable() {
           } else if (hexMode()) {
             drawBytesCell(painter, rect, m.data, &m.colors, cell_selected, false, false);
           } else {
-            drawTextCell(painter, rect, sigs_[col - 1]->formatValue(m.sig_values[col - 1], false), cell_selected, false);
+            const auto &value = m.sig_values[col - 1];
+            drawTextCell(painter, rect, value ? sigs_[col - 1]->formatValue(*value, false) : "", cell_selected, false);
           }
         }
         ImGui::PopID();

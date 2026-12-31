@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ public:
 private:
   struct Message {
     uint64_t mono_time = 0;
-    std::vector<double> sig_values;
+    std::vector<std::optional<double>> sig_values;  // empty when the message doesn't carry the multiplexed signal
     std::vector<uint8_t> data;
     std::vector<CabanaColor> colors;
   };
