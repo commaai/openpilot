@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# builds AGNOS's setup, reset and updater for this machine into
-#   OUTPUT_DIR/agnos-apps/: a standalone folder, for AGNOS
-#   OUTPUT_DIR/updater: a single file, for openpilot to update AGNOS with
+# builds AGNOS's setup and reset for this machine into OUTPUT_DIR/agnos-apps/
 set -euo pipefail
 
 OUT_DIR=$(realpath -m "${1:?usage: pack.sh OUTPUT_DIR}")
-APPS="setup reset updater"
+APPS="setup reset"
 
 ROOT=$(realpath "$(dirname "$0")/../..")
 
@@ -20,14 +18,13 @@ uv pip install -q --python "$VENV" comma-deps-raylib==6.0.0.1.post122 \
 export PATH="$VENV/bin:$PATH"
 
 # build from a clean copy, without scons outputs
-# materialize data aliases so onefile cleanup does not encounter dangling links
 SRC=$(mktemp -d)
 trap 'rm -rf "$SRC"' EXIT
 tar -h -C "$ROOT" -cf - --exclude=__pycache__ --exclude='*.so' --exclude=openpilot/cereal/gen \
   --exclude=openpilot/selfdrive/assets/training --exclude=openpilot/selfdrive/modeld/models \
-  --exclude=openpilot/common/hardware/comma/updater \
   openpilot opendbc_repo/opendbc | tar -C "$SRC" -xf -
 cd "$SRC"
+if [ -n "${EXTRA_APP:-}" ]; then cp "$EXTRA_APP" openpilot/system/ui/; fi  # for the launch pad
 export PYTHONPATH="$SRC:$SRC/opendbc_repo"
 
 # raylib picks its backend at runtime. the comma one is only in arm64 wheels
@@ -43,6 +40,7 @@ MAINS=()
 for app in $APPS; do
   MAINS+=("--main=openpilot/system/ui/$app.py")
 done
+if [ -n "${EXTRA_APP:-}" ]; then MAINS+=("--main=openpilot/system/ui/$(basename "$EXTRA_APP")"); fi
 DATA=("--include-package-data=fastcapnp:*.capnp")
 for ext in png ttf otf fnt json capnp mo po npz; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
@@ -51,8 +49,7 @@ done
 # nuitka's zstd takes ~1GB per job, and comma devices have ~4GB
 JOBS=$(awk -v cpus="$(nproc)" '/MemAvailable/ { jobs = int($2 / 1500000); print (jobs < 1 ? 1 : (jobs > cpus ? cpus : jobs)) }' /proc/meminfo)
 
-# each launch unpacks separately in /data; AGNOS's /home and /tmp are too small
-python -m nuitka --onefile '--onefile-tempdir-spec=/data/tmp/agnos-apps_{PID}_{TIME_US}_{RANDOM}' "${MAINS[@]}" \
+python -m nuitka --standalone "${MAINS[@]}" \
   --jobs="$JOBS" --lto=no --python-flag=isolated "${BACKENDS[@]}" \
   "${DATA[@]}" \
   --output-dir="$SRC/build" --output-filename=agnos-apps
@@ -61,8 +58,7 @@ DIST="$OUT_DIR/agnos-apps"
 mkdir -p "$OUT_DIR"
 rm -rf "$DIST"
 mv "$SRC/build/setup.dist" "$DIST"
-mv "$DIST/agnos-apps.bin" "$DIST/agnos-apps"
-cp "$SRC/build/agnos-apps" "$OUT_DIR/updater"
+[ ! -f "$DIST/agnos-apps.bin" ] || mv "$DIST/agnos-apps.bin" "$DIST/agnos-apps"
 # debug symbols are most of the libraries' size
 find "$DIST" -name '*.so*' -type f -exec strip --strip-unneeded {} +
 
@@ -78,4 +74,5 @@ for app in $APPS; do
     exit 1
   fi
 done
-echo "built $APPS in $DIST, and $OUT_DIR/updater"
+if [ -n "${EXTRA_APP:-}" ]; then ln -sfn agnos-apps "$DIST/$(basename "$EXTRA_APP" .py)"; fi
+echo "built $APPS in $DIST"

@@ -9,6 +9,7 @@ import time
 import glob
 from typing import NoReturn
 
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
@@ -74,7 +75,7 @@ def report_tombstone_apport(fn):
 
       if "ExecutablePath" in line:
         path = line.strip().split(': ')[-1]
-        path = path.replace('/data/openpilot/', '')
+        path = path.removeprefix(f'{BASEDIR}/')
         message += path
       elif "Signal" in line:
         message += " - " + line.strip()

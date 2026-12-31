@@ -5,9 +5,10 @@ import time
 import json
 
 from openpilot.common.basedir import BASEDIR
+from openpilot.common.markdown import parse_markdown
 from openpilot.common.params import Params
+from openpilot.common.version import get_release_notes
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-from openpilot.system.updated.updated import parse_release_notes
 
 if __name__ == "__main__":
   params = Params()
@@ -19,7 +20,7 @@ if __name__ == "__main__":
   while True:
     print("setting alert update")
     params.put_bool("UpdateAvailable", True, block=True)
-    params.put("UpdaterNewReleaseNotes", parse_release_notes(BASEDIR), block=True)
+    params.put("UpdaterNewReleaseNotes", parse_markdown(get_release_notes()).encode(), block=True)
 
     time.sleep(t)
     params.put_bool("UpdateAvailable", False, block=True)

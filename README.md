@@ -47,21 +47,25 @@ We have detailed instructions for [how to install the harness and device in a ca
 
 ### Branches
 
-Running `master` and other branches directly is supported, but it's recommended to run one of the following prebuilt branches:
+Running `master` and other branches directly is supported, but it's recommended to run one of the following prebuilt channels:
 
-| comma four branch      | comma 3X branch        | URL                                    | description                                                                         |
-|------------------------|------------------------|----------------------------------------|-------------------------------------------------------------------------------------|
-| `release-mici`         | `release-tizi`         | openpilot.comma.ai                     | This is openpilot's release branch.                                                 |
-| `release-mici-staging` | `release-tizi-staging` | openpilot-test.comma.ai                | This is the staging branch for releases. Use it to get new releases slightly early. |
-| `nightly`              | `nightly`              | openpilot-nightly.comma.ai             | This is the bleeding edge development branch. Do not expect this to be stable.      |
-| `nightly-dev`          | `nightly-dev`          | installer.comma.ai/commaai/nightly-dev | Same as nightly, but includes experimental development features for some cars.      |
+| channel                | description                                                                         |
+|------------------------|-------------------------------------------------------------------------------------|
+| `release`              | This is openpilot's release channel.                                                |
+| `staging`              | This is the staging channel for releases. Use it to get new releases slightly early. |
+| `nightly`              | This is the bleeding edge development channel. Do not expect this to be stable.      |
+| `nightly-dev`          | Same as nightly, but includes experimental development features for some cars.      |
+| `nightly-chestnut`     | Nightly for [chestnut](https://comma.ai/shop/chestnut).                             |
+| `nightly-chestnut-dev` | Same as nightly-chestnut, but includes experimental development features.            |
 
-For [chestnut](https://comma.ai/shop/chestnut), use the following installer URLs:
+Each one is a complete image of the device's software, so updates are small downloads. To install one, enter its name
+during setup, or use `op switch nightly` on the device.
 
-| branch                       | URL                                                        | description                                                                         |
-|------------------------------|------------------------------------------------------------|-------------------------------------------------------------------------------------|
-| `nightly-chestnut`           | installer.comma.ai/commaai/nightly-chestnut                | This is the bleeding edge development branch. Do not expect this to be stable.      |
-| `nightly-chestnut-dev`       | installer.comma.ai/commaai/nightly-chestnut-dev            | Same as nightly, but includes experimental development features for some cars.      |
+Any other branch is built on the device after it's downloaded, which takes longer. For one from a fork, use `username/branch`.
+
+To work on openpilot on a device, `git clone` it to `/data/openpilot` over SSH and reboot. That gets built, and runs instead of
+what's installed. Updates are paused while it's there. `op setup undo`, or the button in the software
+settings, goes back to what's installed and moves your checkout to a different folder.
 
 ## To start developing openpilot
 

@@ -4,15 +4,18 @@ import raylib_nb as rl
 from enum import IntEnum
 from collections.abc import Callable
 
+from openpilot.common.channels import CHANNEL_NAMES
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import EngagedConfirmationButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.system.updated.updated import CHECKOUT, Target, leave_checkout
 
 UPDATER_TIMEOUT = 10.0  # seconds to wait for updater to respond
 
@@ -50,10 +53,6 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
 
 
 class CheckUpdateButton(BigButton):
-  UPDATER_PROC = "openpilot.system.updated.updated"
-  CHECK_FOR_UPDATE = "SIGUSR1"
-  DOWNLOAD_UPDATE = "SIGHUP"
-
   def __init__(self):
     self._txt_update_icon = gui_app.texture("icons_mici/settings/device/update.png", 64, 75)
     self._txt_up_to_date_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
@@ -63,6 +62,7 @@ class CheckUpdateButton(BigButton):
     self._hide_value_t: float | None = None
     self._state: UpdaterState = UpdaterState.IDLE
 
+    self.set_visible(lambda: not CHECKOUT.exists())
     ui_state.add_offroad_transition_callback(self.offroad_transition)
 
   def offroad_transition(self):
@@ -77,12 +77,9 @@ class CheckUpdateButton(BigButton):
       gui_app.push_widget(dlg)
       return
 
-    self._signal_updater(self.DOWNLOAD_UPDATE if self.get_value() == "download update" else self.CHECK_FOR_UPDATE)
+    self.update_now()
 
-  def check_for_update(self):
-    self._signal_updater(self.CHECK_FOR_UPDATE)
-
-  def _signal_updater(self, sig: str):
+  def update_now(self):
     self.set_enabled(False)
     self._state = UpdaterState.WAITING_FOR_UPDATER
     self._hide_value_t = None
@@ -90,7 +87,7 @@ class CheckUpdateButton(BigButton):
     self.set_icon(self._txt_update_icon)
 
     def run():
-      subprocess.run(f"pkill -{sig} -f {self.UPDATER_PROC}", shell=True)
+      subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)  # and not updated.py install
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -108,14 +105,14 @@ class CheckUpdateButton(BigButton):
       self.set_enabled(False)
       return
 
-    updater_state = ui_state.params.get("UpdaterState") or ""
-    failed_count = ui_state.params.get("UpdateFailedCount") or 0
-    failed = int(failed_count) > 0
+    updater_state = ui_state.params.get("UpdaterState") or "idle"
+    error = ui_state.params.get("LastUpdateException")
+
+    if updater_state != "idle":  # it also updates without a tap
+      self._state = UpdaterState.UPDATER_RESPONDING
 
     if self._state == UpdaterState.WAITING_FOR_UPDATER:
       self.set_rotate_icon(True)
-      if updater_state != "idle":
-        self._state = UpdaterState.UPDATER_RESPONDING
 
       # Recover from updater not responding (time invalid shortly after boot)
       if self._waiting_for_updater_t is None:
@@ -133,20 +130,27 @@ class CheckUpdateButton(BigButton):
         self._state = UpdaterState.IDLE
         self._hide_value_t = rl.get_time()
       else:
+        self.set_enabled(False)
+        self.set_icon(self._txt_update_icon)
+        self.set_rotate_icon(True)
         if self.get_value() != updater_state:
           self.set_value(updater_state)
+        device.set_override_interactive_timeout(None)  # the screen stays on while someone watches. it's also faster then
 
     elif self._state == UpdaterState.IDLE:
       self.set_rotate_icon(False)
-      if failed:
+      if error:
         self.set_enabled(True)  # allow retry when failure came from updater param
-        if self.get_value() != "failed to update":
-          self.set_value("failed to update")
+        error = error.split("\n")[0]
+        if self.get_value() != error:
+          self.set_value(error)
+          self.set_icon(None)  # it needs the space
 
       elif ui_state.params.get_bool("UpdaterFetchAvailable"):
         self.set_enabled(True)
         if self.get_value() != "download update":
           self.set_value("download update")
+          self.set_icon(self._txt_update_icon)
 
       elif self._hide_value_t is not None:
         self.set_enabled(True)
@@ -170,7 +174,7 @@ class CheckUpdateButton(BigButton):
 class InstallUpdateButton(BigButton):
   def __init__(self):
     super().__init__("install now", "", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70))
-    self.set_visible(lambda: ui_state.is_offroad() and ui_state.params.get_bool("UpdateAvailable"))
+    self.set_visible(lambda: ui_state.is_offroad() and ui_state.params.get_bool("UpdateAvailable") and not CHECKOUT.exists())
 
   def _update_state(self):
     super()._update_state()
@@ -196,16 +200,11 @@ class BranchSelectPage(NavScroller):
     super().__init__()
 
     params = ui_state.params
-    current_git_branch = params.get("GitBranch") or ""
-    branches_str = params.get("UpdaterAvailableBranches") or ""
-    branches = [b for b in branches_str.split(",") if b]
-
-    for b in [current_git_branch, "devel-staging", "devel", "nightly", "nightly-dev", "master"]:
-      if b in branches:
-        branches.remove(b)
-        branches.insert(0, b)
-
     current_target = params.get("UpdaterTargetBranch") or ""
+    branches = list(CHANNEL_NAMES)
+    if current_target not in branches:
+      branches.insert(0, current_target)
+
     check_icon = gui_app.texture("icons_mici/settings/device/up_to_date.png", 64, 64)
 
     buttons = []
@@ -213,16 +212,25 @@ class BranchSelectPage(NavScroller):
       btn = BigButton(branch, "", check_icon if branch == current_target else None, scroll=True)
       btn.set_click_callback(lambda b=branch: self.dismiss(lambda: on_select(b)))
       buttons.append(btn)
+
+    def type_branch():
+      gui_app.push_widget(BigInputDialog("user/branch...", confirm_callback=lambda text: self.dismiss(lambda: on_select(text.strip())),
+                                         text_validator=Target.is_valid, auto_return_to_letters="./"))
+
+    other = BigButton("other branch", "")
+    other.set_click_callback(type_branch)
+    buttons.append(other)
     self._scroller.add_widgets(buttons)
 
 
 class TargetBranchButton(BigButton):
   def __init__(self, check_update_btn: CheckUpdateButton):
     super().__init__("target branch", ui_state.params.get("UpdaterTargetBranch") or "",
-                     description="Select the software branch to download on the next update check.")
+                     description="Select the software branch to download.")
     self._check_update_btn = check_update_btn
     self.set_click_callback(self._on_click)
-    self.set_visible(not ui_state.params.get_bool("IsTestedBranch"))
+    is_tested = ui_state.params.get_bool("IsTestedBranch")
+    self.set_visible(lambda: not is_tested and not CHECKOUT.exists())
     self.set_enabled(lambda: ui_state.is_offroad())
 
   def _update_state(self):
@@ -233,15 +241,12 @@ class TargetBranchButton(BigButton):
       self.set_value(target)
 
   def _on_click(self):
-    if not ui_state.params.get("UpdaterAvailableBranches"):
-      gui_app.push_widget(BigDialog("", tr("Failed to get available branches. Ensure you're connected to the internet and try again.")))
-      return
     gui_app.push_widget(BranchSelectPage(self._on_select))
 
   def _on_select(self, branch: str):
     ui_state.params.put("UpdaterTargetBranch", branch, block=True)
     self.set_value(branch)
-    self._check_update_btn.check_for_update()
+    self._check_update_btn.update_now()
 
 
 class SoftwareLayoutMici(NavScroller):
@@ -257,11 +262,23 @@ class SoftwareLayoutMici(NavScroller):
                                                         description="Remove openpilot from this device.",
                                                         description_icon=gui_app.texture("icons_mici/setup/factory_reset.png", 64, 64))
 
+    def leave_checkout_callback():
+      leave_checkout()
+      HARDWARE.reboot()
+
+    leave_checkout_btn = EngagedConfirmationButton("updates paused", "go back", gui_app.texture("icons_mici/settings/device/update.png", 64, 75),
+                                                   leave_checkout_callback, exit_on_confirm=False,
+                                                   description=f"openpilot is running from {CHECKOUT}. Go back to use the installed version " +
+                                                               "and get updates again. Your files are kept in a different folder.")
+    leave_checkout_btn.set_value(str(CHECKOUT))
+    leave_checkout_btn.set_visible(lambda: ui_state.is_offroad() and CHECKOUT.exists())
+
     check_update_btn = CheckUpdateButton()
     self._scroller.add_widgets([
       SoftwareInfoLayoutMici(),
       check_update_btn,
       InstallUpdateButton(),
+      leave_checkout_btn,
       TargetBranchButton(check_update_btn),
       uninstall_openpilot_btn,
     ])

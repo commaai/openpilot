@@ -95,12 +95,14 @@ git push --set-upstream origin master
 
 ## 6. Run your fork on your comma device
 
-Uninstall Openpilot through the settings on your device.
+Uninstall openpilot through the settings on your device.
 
-Then reinstall using your own GitHub-hosted fork:
+Then, during setup, choose custom software and enter your own GitHub-hosted fork:
 ```
-installer.comma.ai/<your-github-username>/master
+<your-github-username>/master
 ```
+
+The device downloads it, builds it, and reboots into it. That can take a few minutes.
 
 ---
 

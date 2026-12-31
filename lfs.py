@@ -35,7 +35,7 @@ def git(*args, stdin=None, check=True):
 
 
 ROOT, GIT_DIR = map(Path, git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").decode().splitlines())
-STORE = GIT_DIR / "lfs" / "objects"
+STORE = Path(os.environ.get("OPENPILOT_LFS_STORE", GIT_DIR / "lfs" / "objects"))
 
 
 # TODO: Remove this helper and its call once migration from stock Git LFS is no longer supported.
@@ -228,6 +228,8 @@ def download_one(oid, size):
       download_http(oid, size, tmp)
       if tmp.stat().st_size != size or hash_file(tmp) != oid:
         raise RuntimeError(f"sha256 mismatch for {oid}")
+      with tmp.open("rb") as stream:
+        os.fsync(stream.fileno())  # valid() only looks at the size, and that can be right without the data after losing power
       os.replace(tmp, dst)
       return dst
 

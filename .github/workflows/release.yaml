@@ -4,11 +4,6 @@ on:
     - cron: '0 9 * * *'
   workflow_dispatch:
 
-env:
-  GIT_CONFIG_COUNT: 1
-  GIT_CONFIG_KEY_0: lfs.fetchexclude
-  GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.safetensors
-
 jobs:
   build_masterci:
     name: build master-ci
@@ -29,12 +24,7 @@ jobs:
         check-regexp: ^((?!.*(build prebuilt|create badges).*).)*$
     - uses: actions/checkout@v4 # checkout version > v4 breaks nightly release script
       with:
-        submodules: true
         fetch-depth: 0
-    - run: ./tools/op.sh setup
-    - name: Push master-ci
-      run: BRANCH=__nightly tools/release/build_stripped.sh
-    - name: Push chestnut nightly
-      run: |
-        ./lfs.py pull --exclude=''
-        INCLUDE_BIG_MODEL=1 BRANCH=__nightly-chestnut tools/release/build_stripped.sh
+    # alfred builds the images from these, and pushes them to nightly, nightly-dev, ...
+    - name: Start the nightly builds
+      run: git push -f origin HEAD:refs/heads/__nightly HEAD:refs/heads/__nightly-chestnut

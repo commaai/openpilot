@@ -1,26 +1,22 @@
 import subprocess
 import time
 import datetime
+from openpilot.common.channels import CHANNEL_NAMES
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.time_helpers import system_time_valid
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.list_view import button_item, text_item, ListItem
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
+from openpilot.system.updated.updated import CHECKOUT, Target, leave_checkout
 
 # TODO: remove this. updater fails to respond on startup if time is not correct
 UPDATED_TIMEOUT = 10  # seconds to wait for updated to respond
-
-# Mapping updater internal states to translated display strings
-STATE_TO_DISPLAY_TEXT = {
-  "checking...": tr("checking..."),
-  "downloading...": tr("downloading..."),
-  "finalizing update...": tr("finalizing update..."),
-}
-
 
 def time_ago(date: datetime.datetime | None) -> str:
   if not date:
@@ -64,17 +60,25 @@ class SoftwareLayout(Widget):
     self._waiting_for_updater = False
     self._waiting_start_ts: float = 0.0
 
+    # Someone's working on openpilot
+    self._checkout_btn = button_item(lambda: tr("Updates Paused"), lambda: tr("GO BACK"), callback=self._on_leave_checkout,
+                                     description=lambda: tr("openpilot is running from {}. Go back to use the installed version " +
+                                                            "and get updates again.").format(CHECKOUT))
+    self._checkout_btn.action_item.set_value(str(CHECKOUT))
+
     # Branch switcher
     self._branch_btn = button_item(lambda: tr("Target Branch"), lambda: tr("SELECT"), callback=self._on_select_branch)
     self._branch_btn.set_visible(not ui_state.params.get_bool("IsTestedBranch"))
     self._branch_btn.action_item.set_value(ui_state.params.get("UpdaterTargetBranch") or "")
     self._branch_dialog: MultiOptionDialog | None = None
+    self._keyboard = Keyboard()
 
     self._scroller = Scroller([
       self._onroad_label,
       self._version_item,
       self._download_btn,
       self._install_btn,
+      self._checkout_btn,
       self._branch_btn,
       button_item(lambda: tr("Uninstall"), lambda: tr("UNINSTALL"), callback=self._on_uninstall),
     ], line_separator=True, spacing=0)
@@ -97,23 +101,26 @@ class SoftwareLayout(Widget):
     self._version_item.set_description(current_release_notes)
 
     # Update download button visibility and state
-    self._download_btn.set_visible(ui_state.is_offroad())
+    paused = CHECKOUT.exists()
+    self._checkout_btn.set_visible(ui_state.is_offroad() and paused)
+    self._branch_btn.set_visible(not paused and not ui_state.params.get_bool("IsTestedBranch"))
+    self._download_btn.set_visible(ui_state.is_offroad() and not paused)
 
     updater_state = ui_state.params.get("UpdaterState") or "idle"
-    failed_count = ui_state.params.get("UpdateFailedCount") or 0
+    error = ui_state.params.get("LastUpdateException")
     fetch_available = ui_state.params.get_bool("UpdaterFetchAvailable")
     update_available = ui_state.params.get_bool("UpdateAvailable")
 
     if updater_state != "idle":
       # Updater responded
       self._waiting_for_updater = False
+      if ui_state.is_offroad():
+        device.set_override_interactive_timeout(None)  # the screen stays on while someone watches. it's also faster then
       self._download_btn.action_item.set_enabled(False)
-      # Use the mapping, with a fallback to the original state string
-      display_text = STATE_TO_DISPLAY_TEXT.get(updater_state, updater_state)
-      self._download_btn.action_item.set_value(display_text)
+      self._download_btn.action_item.set_value(updater_state)
     else:
-      if failed_count > 0:
-        self._download_btn.action_item.set_value(tr("failed to check for update"))
+      if error:
+        self._download_btn.action_item.set_value(error.split("\n")[0])
         self._download_btn.action_item.set_text(tr("CHECK"))
       elif fetch_available:
         self._download_btn.action_item.set_value(tr("update available"))
@@ -139,7 +146,7 @@ class SoftwareLayout(Widget):
     self._branch_btn.action_item.set_value(current_branch)
 
     # Update install button
-    self._install_btn.set_visible(ui_state.is_offroad() and update_available)
+    self._install_btn.set_visible(ui_state.is_offroad() and update_available and not paused)
     if update_available:
       new_desc = ui_state.params.get("UpdaterNewDescription") or ""
       new_release_notes = (ui_state.params.get("UpdaterNewReleaseNotes") or b"").decode("utf-8", "replace")
@@ -152,18 +159,10 @@ class SoftwareLayout(Widget):
       self._install_btn.set_visible(False)
 
   def _on_download_update(self):
-    # Check if we should start checking or start downloading
     self._download_btn.action_item.set_enabled(False)
-    if self._download_btn.action_item.text == tr("CHECK"):
-      # Start checking for updates
-      self._waiting_for_updater = True
-      self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
-    else:
-      # Start downloading
-      self._waiting_for_updater = True
-      self._waiting_start_ts = time.monotonic()
-      subprocess.run("pkill -SIGHUP -f openpilot.system.updated.updated", shell=True)
+    self._waiting_for_updater = True
+    self._waiting_start_ts = time.monotonic()
+    subprocess.run("pkill -SIGUSR1 -f ^openpilot.system.updated.updated", shell=True)
 
   def _on_uninstall(self):
     def handle_uninstall_confirmation(result: DialogResult):
@@ -173,34 +172,48 @@ class SoftwareLayout(Widget):
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)
     gui_app.push_widget(dialog)
 
+  def _on_leave_checkout(self):
+    def handle_confirmation(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        leave_checkout()
+        HARDWARE.reboot()
+
+    dialog = ConfirmDialog(tr("Go back to the installed version? Your files in {} are kept in a different folder.").format(CHECKOUT),
+                           tr("Reboot"), callback=handle_confirmation)
+    gui_app.push_widget(dialog)
+
   def _on_install_update(self):
     # Trigger reboot to install update
     self._install_btn.action_item.set_enabled(False)
     ui_state.params.put_bool("DoReboot", True, block=True)
 
   def _on_select_branch(self):
-    # Get available branches and order
-    current_git_branch = ui_state.params.get("GitBranch") or ""
-    branches_str = ui_state.params.get("UpdaterAvailableBranches") or ""
-    branches = [b for b in branches_str.split(",") if b]
-
-    for b in [current_git_branch, "devel-staging", "devel", "nightly", "nightly-dev", "master"]:
-      if b in branches:
-        branches.remove(b)
-        branches.insert(0, b)
-
     current_target = ui_state.params.get("UpdaterTargetBranch") or ""
+    branches = list(CHANNEL_NAMES)
+    if current_target not in branches:
+      branches.insert(0, current_target)
+    other = tr("Other branch...")
+    branches.append(other)
+
+    def select(branch: str):
+      ui_state.params.put("UpdaterTargetBranch", branch, block=True)
+      self._branch_btn.action_item.set_value(branch)
+      self._on_download_update()
+
+    def handle_typed(result: DialogResult):
+      text = self._keyboard.text.strip()
+      if result == DialogResult.CONFIRM and Target.is_valid(text):
+        select(text)
 
     def handle_selection(result: DialogResult):
-      # Confirmed selection
       if result == DialogResult.CONFIRM and self._branch_dialog is not None and self._branch_dialog.selection:
-        selection = self._branch_dialog.selection
-        ui_state.params.put("UpdaterTargetBranch", selection, block=True)
-        self._branch_btn.action_item.set_value(selection)
-        self._download_btn.action_item.set_enabled(False)
-        self._waiting_for_updater = True
-        self._waiting_start_ts = time.monotonic()
-        subprocess.run("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
+        if self._branch_dialog.selection == other:
+          self._keyboard.reset(min_text_size=1)
+          self._keyboard.set_title(tr("Enter user/branch"))
+          self._keyboard.set_callback(handle_typed)
+          gui_app.push_widget(self._keyboard)
+        else:
+          select(self._branch_dialog.selection)
       self._branch_dialog = None
 
     self._branch_dialog = MultiOptionDialog(tr("Select a branch"), branches, current_target, callback=handle_selection)

@@ -7,24 +7,24 @@
 ### On the device
 SSH into the device and run following in separate terminals:
 
-`cd /data/openpilot && ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0`
+`cd /app && ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0`
 
-`cd /data/openpilot/system/loggerd && ./encoderd`
+`cd /app/openpilot/system/loggerd && ./encoderd`
 
-`cd /data/openpilot/system/camerad && ./camerad`
+`cd /app/openpilot/system/camerad && ./camerad`
 
 Note that both the device and your PC must be on the same openpilot commit.
 
 Alternatively paste this as a single command:
 ```
 (
-  cd /data/openpilot
+  cd /app
   ./openpilot/system/webrtc/webrtcd.py --host 0.0.0.0 &
 
-  cd /data/openpilot/system/camerad/
+  cd /app/openpilot/system/camerad/
   ./camerad &
 
-  cd /data/openpilot/system/loggerd/
+  cd /app/openpilot/system/loggerd/
   ./encoderd &
 
   wait

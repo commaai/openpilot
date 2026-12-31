@@ -302,7 +302,8 @@ if GetOption('extras') and arch != "comma_arm64":
   ])
 
 
-env.CompilationDatabase('compile_commands.json')
+if not GetOption('question'):  # this always builds, so scons -q would never pass
+  env.CompilationDatabase('compile_commands.json')
 
 # progress output
 def get_scons_nodes(nodes):

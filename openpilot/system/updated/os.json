@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "store": "http://127.0.0.1:8099",
+  "build": {
+    "agnos": "21"
+  },
+  "partitions": [
+    {
+      "name": "system",
+      "size": 4294967296,
+      "image": "28ba66dc2c239c16a476fe920b0231dbec46cb8e121db35b01bd7ce0ad4e77bf"
+    }
+  ]
+}

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 import os
-import re
+import sys
 import threading
-import time
 import urllib.request
-import urllib.error
-from urllib.parse import urlparse
 from collections.abc import Callable
+from pathlib import Path
 
 import raylib_nb as rl
 
@@ -16,12 +14,14 @@ from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
 from openpilot.common.realtime import config_realtime_process, set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
+from openpilot.system.ui.lib.installer import INSTALLER_ERROR, download_installer, installer_url, take_installer_error
 from openpilot.system.ui.lib.wifi_manager import WifiManager, ConnectStatus
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.nav_widget import NavWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller, ITEM_SPACING
 from openpilot.system.ui.widgets.slider import LargerSlider
+from openpilot.system.updated.updated import CHECKOUT, Target, finish, install, leave_checkout
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton
@@ -30,10 +30,6 @@ from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillBut
 NetworkType = log.DeviceState.NetworkType
 
 OPENPILOT_URL = "https://openpilot.comma.ai"
-USER_AGENT = f"AGNOSSetup-{HARDWARE.get_os_version()}"
-
-INSTALLER_DESTINATION_PATH = "/tmp/installer"
-INSTALLER_URL_PATH = "/tmp/installer_url"
 
 
 class NetworkConnectivityMonitor:
@@ -90,10 +86,10 @@ class NetworkConnectivityMonitor:
 
 
 class StartPage(Widget):
-  def __init__(self):
+  def __init__(self, title: str = "start"):
     super().__init__()
 
-    self._title = UnifiedLabel("start", 64, text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
+    self._title = UnifiedLabel(title, 64, text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
                                font_weight=FontWeight.DISPLAY, alignment=TextAlignment.CENTER,
                                alignment_vertical=TextAlignmentVertical.MIDDLE)
 
@@ -187,7 +183,6 @@ class DownloadingPage(NavWidget):
                                      font_weight=FontWeight.DISPLAY)
     self._progress_label = UnifiedLabel("", 132, text_color=rl.Color(255, 255, 255, int(255 * 0.9 * 0.65)),
                                         font_weight=FontWeight.ROMAN, alignment_vertical=TextAlignmentVertical.BOTTOM)
-    self._progress = 0
 
   def _back_enabled(self) -> bool:
     return False
@@ -195,11 +190,10 @@ class DownloadingPage(NavWidget):
   def show_event(self):
     super().show_event()
     self._nav_bar._alpha = 0.0  # not dismissable
-    self.set_progress(0)
 
-  def set_progress(self, progress: int):
-    self._progress = progress
-    self._progress_label.set_text(f"{progress}%")
+  def set_progress(self, step: str, progress: int | None):
+    self._title_label.set_text(f"{step}...")
+    self._progress_label.set_text(f"{progress}%" if progress is not None else "")
 
   def _render(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, rl.BLACK)
@@ -220,7 +214,8 @@ class DownloadingPage(NavWidget):
 
 class FailedPage(NavScroller):
   def __init__(self, retry_callback: Callable | None, title: str = "download failed",
-               description: str | None = None, icon: str = "icons_mici/setup/warning.png"):
+               description: str | None = None, icon: str = "icons_mici/setup/warning.png",
+               go_back_callback: Callable[[], None] | None = None):
     super().__init__()
     self.set_back_callback(retry_callback)
 
@@ -231,6 +226,8 @@ class FailedPage(NavScroller):
       GreyBigButton(title, description or "swipe down to go\nback and try again",
                     gui_app.texture(icon, 64, 58)),
       self._reason_card,
+      *([BigConfirmationCircleButton("use installed\nversion", gui_app.texture("icons_mici/settings/device/update.png", 64, 75),
+                                     go_back_callback, exit_on_confirm=False)] if go_back_callback is not None else []),
       BigConfirmationCircleButton("reboot\ndevice", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70),
                                   HARDWARE.reboot, exit_on_confirm=False),
     ])
@@ -383,43 +380,61 @@ class NetworkSetupPage(NetworkSetupPageBase, NavScroller):
 
 
 class Setup(Widget):
-  def __init__(self):
+  def __init__(self, job: Path | Target | None = None):
     super().__init__()
-    self.download_url = ""
-    self.download_progress = 0
-    self.download_thread = None
-    self._download_failed_reason: str | None = None
+    self._job = job  # an openpilot that has to be finished, or what an installer installs
+    self.exit_code = 0
+    self._install_step = ""
+    self._install_progress: int | None = None
+    self._download_failed_reason: str | None = take_installer_error() if job is None else None
 
     self._network_monitor = NetworkConnectivityMonitor()
     self._network_monitor.start()
 
     def getting_started_button_callback():
-      gui_app.push_widget(self._software_selection_page)
+      if self._job is None:
+        gui_app.push_widget(self._software_selection_page)
+      else:
+        self._push_network_setup()
 
-    self._start_page = StartPage()
+    self._start_page = StartPage() if job is None else StartPage("finish\nupdate")
     self._start_page.set_click_callback(getting_started_button_callback)
     self._start_page.set_enabled(lambda: self.enabled)  # for nav stack
 
-    self._network_setup_page = NetworkSetupPage(self._network_monitor, self._network_setup_continue_callback, self._pop_to_software_selection)
+    self._network_setup_page = NetworkSetupPage(self._network_monitor, self._network_setup_continue_callback, self._pop_to_start)
 
     self._software_selection_page = SoftwareSelectionPage(self._push_network_setup, lambda: gui_app.push_widget(self._custom_software_warning_page))
 
-    self._download_failed_page = FailedPage(self._pop_to_software_selection, icon="icons_mici/setup/red_warning.png")
+    self._download_failed_page = FailedPage(self._pop_to_start,
+                                            title="install failed" if job is None else "build failed" if job == CHECKOUT else "update failed",
+                                            icon="icons_mici/setup/red_warning.png",
+                                            go_back_callback=self._leave_checkout if job == CHECKOUT else None)
 
-    self._custom_software_warning_page = CustomSoftwareWarningPage(lambda: self._push_network_setup(True), self._pop_to_software_selection)
+    self._custom_software_warning_page = CustomSoftwareWarningPage(lambda: self._push_network_setup(True), self._pop_to_start)
 
     self._downloading_page = DownloadingPage()
 
     gui_app.add_nav_stack_tick(self._nav_stack_tick)
 
+  def show_event(self):
+    super().show_event()
+    if self._job is not None and not self._install_step:
+      self._install()  # try it first, it might not need internet
+
+  def _leave_checkout(self):
+    leave_checkout()
+    gui_app.request_close()
+
   def _nav_stack_tick(self):
-    self._downloading_page.set_progress(self.download_progress)
+    self._downloading_page.set_progress(self._install_step, self._install_progress)
 
     if self._download_failed_reason is not None:
       reason = self._download_failed_reason
       self._download_failed_reason = None
       self._download_failed_page.set_reason(reason)
-      gui_app.pop_widgets_to(self._software_selection_page, lambda: gui_app.push_widget(self._download_failed_page))
+      if self._job is None and not gui_app.widget_in_stack(self._software_selection_page):
+        gui_app.push_widget(self._software_selection_page)  # the installer failed, this is where they were
+      gui_app.pop_widgets_to(self._software_selection_page if self._job is None else self, lambda: gui_app.push_widget(self._download_failed_page))
 
   def _render(self, rect: rl.Rectangle):
     self._start_page.render(rect)
@@ -427,9 +442,12 @@ class Setup(Widget):
   def close(self):
     self._network_monitor.stop()
 
-  def _pop_to_software_selection(self):
-    # reset sliders after dismiss completes
-    gui_app.pop_widgets_to(self._software_selection_page, self._software_selection_page.reset)
+  def _pop_to_start(self):
+    if self._job is None:
+      # reset sliders after dismiss completes
+      gui_app.pop_widgets_to(self._software_selection_page, self._software_selection_page.reset)
+    else:
+      gui_app.pop_widgets_to(self)
 
   def _push_network_setup(self, custom_software: bool = False):
     # to fire the correct continue callback later
@@ -437,92 +455,57 @@ class Setup(Widget):
     gui_app.push_widget(self._network_setup_page)
 
   def _network_setup_continue_callback(self, custom_software: bool):
-    if not custom_software:
-      self._download(OPENPILOT_URL)
+    if self._job is not None:
+      self._install()
+    elif not custom_software:
+      self._install(OPENPILOT_URL)
     else:
       def handle_keyboard_result(text):
-        url = text.strip()
-        if url:
-          self._download(url)
+        if text.strip():
+          self._install(installer_url(text))
 
       keyboard = BigInputDialog("custom software URL...", confirm_callback=handle_keyboard_result, auto_return_to_letters="./")
       gui_app.push_widget(keyboard)
 
-  def _download(self, url: str):
-    # autocomplete incomplete URLs
-    if re.match("^([^/.]+)/([^/]+)$", url):
-      url = f"https://installer.comma.ai/{url}"
+  def _install(self, url: str = ""):
+    self._install_step, self._install_progress = "starting", None
 
-    parsed = urlparse(url, scheme='https')
-    self.download_url = (urlparse(f"https://{url}") if not parsed.netloc else parsed).geturl()
-    self.download_progress = 0
+    def start():
+      threading.Thread(target=self._install_thread, args=(url,), daemon=True).start()
 
-    def start_download():
-      self.download_thread = threading.Thread(target=self._download_thread, daemon=True)
-      self.download_thread.start()
-
-    self._downloading_page.set_shown_callback(start_download)
+    self._downloading_page.set_shown_callback(start)
     gui_app.push_widget(self._downloading_page)
 
-  def _download_thread(self):
+  def _install_thread(self, url: str):
+    # threads start with the UI's core and priority
+    os.sched_setaffinity(0, range(os.cpu_count() or 1))
+    os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+
+    def on_progress(step: str, done: int, total: int):
+      self._install_step, self._install_progress = step, done * 100 // total if total else None
+
     try:
-      import tempfile
-
-      fd, tmpfile = tempfile.mkstemp(prefix="installer_")
-
-      headers = {"User-Agent": USER_AGENT,
-                 "X-openpilot-serial": HARDWARE.get_serial(),
-                 "X-openpilot-device-type": HARDWARE.get_device_type()}
-      req = urllib.request.Request(self.download_url, headers=headers)
-
-      with open(tmpfile, 'wb') as f, urllib.request.urlopen(req, timeout=30) as response:
-        total_size = int(response.headers.get('content-length', 0))
-        downloaded = 0
-        block_size = 8192
-
-        while True:
-          buffer = response.read(block_size)
-          if not buffer:
-            break
-
-          downloaded += len(buffer)
-          f.write(buffer)
-
-          if total_size:
-            self.download_progress = int(downloaded * 100 / total_size)
-
-      is_elf = False
-      with open(tmpfile, 'rb') as f:
-        header = f.read(4)
-        is_elf = header == b'\x7fELF'
-
-      if not is_elf:
-        self._download_failed_reason = "No custom software found at this URL: " + self.download_url.replace("https://", "", 1)
+      if self._job is None:
+        download_installer(url, on_progress)
+      elif isinstance(self._job, Target):
+        install(self._job, on_progress)
+      elif finish(self._job, on_progress):
+        os.sync()
+        HARDWARE.reboot()
         return
-
-      # NOTE: currently unused, for future logging
-      with open(INSTALLER_URL_PATH, "w") as f:
-        f.write(self.download_url)
-
-      # AGNOS might try to execute the installer before this process exits.
-      # Therefore, important to close the fd before renaming the installer.
-      os.close(fd)
-      os.rename(tmpfile, INSTALLER_DESTINATION_PATH)
-
-      # give time for installer UI to take over
-      time.sleep(0.1)
       gui_app.request_close()
-
-    except urllib.error.HTTPError as e:
-      if e.code == 409:
-        self._download_failed_reason = "Incompatible openpilot version."
+    except Exception as e:
+      cloudlog.exception("install failed")
+      reason = str(e).split("\n")[0] or "Something went wrong"
+      if isinstance(self._job, Target):  # setup shows it
+        INSTALLER_ERROR.write_text(reason)
+        self.exit_code = 1
+        gui_app.request_close()
       else:
-        self._download_failed_reason = f"Server error ({e.code}): " + self.download_url.replace("https://", "", 1)
-    except Exception:
-      self._download_failed_reason = "Invalid URL: " + self.download_url.replace("https://", "", 1)
+        self._download_failed_reason = f"{reason}: {url.removeprefix('https://')}" if url else reason
 
 
-def main():
+def main(job: Path | Target | None = None):
   config_realtime_process(0, 51)
   # attempt to affine. AGNOS will start setup with all cores, should only fail when manually launching with screen off
   if COMMA_HARDWARE:
@@ -533,13 +516,15 @@ def main():
 
   try:
     gui_app.init_window("Setup")
-    setup = Setup()
+    setup = Setup(job)
     gui_app.push_widget(setup)
     for _ in gui_app.render():
       pass
     setup.close()
+    sys.exit(setup.exit_code)
   except Exception as e:
     print(f"Setup error: {e}")
+    sys.exit(1)
   finally:
     gui_app.close()
 

@@ -1,45 +1,21 @@
 #!/usr/bin/env bash
-set -e
-set -x
+# Builds, tests and publishes a release, on a device. The commit that's checked out here has to be pushed.
+set -ex
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
-cd "$DIR"
-
-BUILD_DIR=/data/openpilot
-SOURCE_DIR="$(git rev-parse --show-toplevel)"
-
-export PYTHONPATH="$BUILD_DIR:$BUILD_DIR/msgq_repo:$BUILD_DIR/opendbc_repo:$BUILD_DIR/rednose_repo:$BUILD_DIR/teleoprtc_repo:$BUILD_DIR/tinygrad_repo"
-
-if [ -z "$RELEASE_BRANCH" ]; then
-  echo "RELEASE_BRANCH is not set"
-  exit 1
-fi
-
-BUILD_BRANCH=release-mici-staging
-
-
-# set git identity
-source "$DIR/identity.sh"
-
-echo "[-] Setting up repo T=$SECONDS"
-if ! git -C "$SOURCE_DIR" worktree remove --force "$BUILD_DIR" 2>/dev/null; then
-  rm -rf "$BUILD_DIR"
-fi
-git -C "$SOURCE_DIR" worktree prune
-git -C "$SOURCE_DIR" worktree add --detach --no-checkout "$BUILD_DIR"
-cd "$BUILD_DIR"
-git update-ref -d "refs/heads/$BUILD_BRANCH"
-git symbolic-ref HEAD "refs/heads/$BUILD_BRANCH"
-git read-tree --empty
-
-# do the files copy
-echo "[-] copying files T=$SECONDS"
+SOURCE_DIR="$(git -C "$DIR" rev-parse --show-toplevel)"
 cd "$SOURCE_DIR"
-./tools/release/release_files.py | xargs -0 cp -pR --parents -t "$BUILD_DIR" --
+export PYTHONPATH="$SOURCE_DIR"
 
-# in the directory
-cd "$BUILD_DIR"
-source "$SOURCE_DIR/tools/release/setup_lfs.sh"
+# RELEASE_DEVICES is for when a build is only for some of the devices, they all get it by default
+read -ra DEVICES <<< "${RELEASE_DEVICES:-tizi mici}"
+: "${RELEASE_CHANNEL:?}"
+: "${STORE_URL:?where the store is served from}"
+
+OUT="${OUT:-/data/release}"
+URL="$(git remote get-url origin)"
+COMMIT="$(git rev-parse HEAD)"
+mkdir -p "$OUT"
 
 # use the full CPU available for speeding up the build.
 # openpilot resets the CPU frequencies when test_onroad.py runs below.
@@ -49,61 +25,58 @@ for policy in /sys/devices/system/cpu/cpufreq/policy*; do
   echo "$hardware_max" | sudo tee "$policy/scaling_max_freq" >/dev/null
 done
 
-scons
+# the API serves manifests/<channel>/<device>.json from the store. this branch has the same files, for when it's down
+source "$DIR/identity.sh"
+MANIFESTS="$OUT/api/manifests"
+function get_manifests() {
+  rm -rf "$MANIFESTS"
+  EXISTS="$(git ls-remote "$URL" refs/heads/manifests)"  # not being able to reach it isn't the same as not having one
+  if [ -n "$EXISTS" ]; then git clone --depth=1 --branch manifests "$URL" "$MANIFESTS"; else git init -b manifests "$MANIFESTS"; fi
+  mkdir -p "$MANIFESTS/$RELEASE_CHANNEL"
+}
 
-if [ -z "$PANDA_DEBUG_BUILD" ]; then
-  # release panda fw
-  CERT=/data/pandaextra/certs/release RELEASE=1 scons panda/
-else
-  # build with ALLOW_DEBUG=1 to enable features like experimental longitudinal
-  scons panda/
-fi
-
-if [ -n "$INCLUDE_BIG_MODEL" ]; then
-  test -f openpilot/selfdrive/modeld/models/big_driving_tinygrad.safetensors
-  test -f openpilot/selfdrive/modeld/models/big_driving_warp_1344x760_tinygrad.safetensors
-  test -f openpilot/selfdrive/modeld/models/big_driving_warp_1928x1208_tinygrad.safetensors
-fi
-
-# Ensure no submodules in release
-if test "$(git submodule--helper list | wc -l)" -gt "0"; then
-  echo "submodules found:"
-  git submodule--helper list
-  exit 1
-fi
-git submodule status
-
-# Cleanup
-find . -name '*.a' -delete
-find . -name '*.o' -delete
-find . -name '*.os' -delete
-find . -name '*.pyc' -delete
-find . -name '__pycache__' -delete
-rm -rf .sconsign.dblite tools/release/ alfred.toml
-rm -f openpilot/selfdrive/modeld/models/*.onnx*
-
-# Mark as prebuilt release
-touch prebuilt
-
-VERSION=$(cat openpilot/common/version.h | awk -F[\"-]  '{print $2}')
-# Add built files to git
-# writing larger objects is faster than compressing them on-device
-git -c core.compression=0 add -f .
-git -c core.compression=0 -c gc.auto=0 commit -m "openpilot v$VERSION"
-source "$SOURCE_DIR/tools/release/check_file_sizes.sh"
-
-# Run tests
-cd "$BUILD_DIR"
-RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@"
-#tools/test_runner.py openpilot/selfdrive/car/tests/test_car_interfaces.py
-
-echo "[-] pushing release T=$SECONDS"
-REFS=()
-for branch in ${RELEASE_BRANCH//,/ }; do
-  REFS+=("$BUILD_BRANCH:$branch")
+# the image is made from the last one. updates only download what's different then
+get_manifests
+PARENT=()
+for manifest in "$MANIFESTS/$RELEASE_CHANNEL"/*.json; do
+  if [ -f "$manifest" ]; then PARENT=(--parent "$manifest"); fi
 done
-# uploading the larger pack is faster than spending CPU to optimize it
-# The big model is already published to LFS by the source branch.
-GIT_LFS_SKIP_PUSH=1 git -c pack.window=0 -c pack.depth=0 -c pack.compression=0 push -f origin "${REFS[@]}"
+
+echo "[-] building T=$SECONDS"
+if [ -z "$PANDA_DEBUG_BUILD" ]; then
+  export CERT=/data/pandaextra/certs/release
+fi
+tools/release/release_image.py build "$OUT/app.img" "$URL" "${SOURCE_BRANCH:-$(git symbolic-ref --short -q HEAD || echo "$RELEASE_CHANNEL")}" "$COMMIT" "${PARENT[@]}"
+
+echo "[-] testing T=$SECONDS"
+sudo mkdir -p /tmp/release
+sudo mount -o loop,ro "$OUT/app.img" /tmp/release
+trap 'sudo umount /tmp/release' EXIT
+(cd /tmp/release && PYTHONPATH="$PWD" RELEASE=1 ./openpilot/selfdrive/test/test_onroad.py "$@")
+sudo umount /tmp/release
+trap - EXIT
+
+echo "[-] publishing T=$SECONDS"
+rm -rf "$OUT/store"
+tools/release/release_image.py publish "$OUT/app.img" "$OUT" --url "$STORE_URL"
+
+# the store goes first, so that what's in a manifest can always be downloaded
+"${UPLOAD_STORE:?command that uploads a folder to the store}" "$OUT/store"
+
+# another channel can get released at the same time
+VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["build"]["openpilot"]["version"])' "$OUT/manifest.json")"
+for attempt in 1 2 3 4 5; do
+  get_manifests
+  for device in "${DEVICES[@]}"; do
+    cp "$OUT/manifest.json" "$MANIFESTS/$RELEASE_CHANNEL/$device.json"
+  done
+  git -C "$MANIFESTS" add .
+  git -C "$MANIFESTS" commit --allow-empty -m "$RELEASE_CHANNEL: openpilot v$VERSION" -m "source: $COMMIT"
+  if git -C "$MANIFESTS" push "$URL" HEAD:refs/heads/manifests; then break; fi
+  if [ "$attempt" == 5 ]; then exit 1; fi
+done
+rm -rf "$MANIFESTS/.git"
+find "$MANIFESTS" -mindepth 1 -maxdepth 1 ! -name "$RELEASE_CHANNEL" -exec rm -rf {} +
+"$UPLOAD_STORE" "$OUT/api"
 
 echo "[-] done T=$SECONDS"

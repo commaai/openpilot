@@ -7,11 +7,12 @@ import pathlib
 import subprocess
 
 from openpilot.common.basedir import BASEDIR
+from openpilot.common.channels import CHANNELS
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.git import get_commit, get_origin, get_branch, get_short_branch, get_commit_date
 
-RELEASE_BRANCHES = ['release-tizi-staging', 'release-mici-staging', 'release-tizi', 'release-mici', 'nightly', 'nightly-chestnut']
-TESTED_BRANCHES = RELEASE_BRANCHES + ['devel-staging', 'nightly-dev', 'nightly-chestnut-dev']
+RELEASE_CHANNELS = [c.name for c in CHANNELS if c.release]
+TESTED_CHANNELS = [c.name for c in CHANNELS]
 
 BUILD_METADATA_FILENAME = "build.json"
 
@@ -31,11 +32,6 @@ def get_release_notes(path: str = BASEDIR) -> str:
 
 
 @cache
-def is_prebuilt(path: str = BASEDIR) -> bool:
-  return os.path.exists(os.path.join(path, 'prebuilt'))
-
-
-@cache
 def is_dirty(cwd: str = BASEDIR) -> bool:
   if not get_origin() or not get_short_branch():
     return True
@@ -43,17 +39,16 @@ def is_dirty(cwd: str = BASEDIR) -> bool:
   dirty = False
   try:
     # Actually check dirty files
-    if not is_prebuilt(cwd):
-      # This is needed otherwise touched files might show up as modified
-      try:
-        subprocess.check_call(["git", "update-index", "--refresh"], cwd=cwd)
-      except subprocess.CalledProcessError:
-        pass
+    # This is needed otherwise touched files might show up as modified
+    try:
+      subprocess.check_call(["git", "update-index", "--refresh"], cwd=cwd)
+    except subprocess.CalledProcessError:
+      pass
 
-      branch = get_branch()
-      if not branch:
-        return True
-      dirty = (subprocess.call(["git", "diff-index", "--quiet", branch, "--"], cwd=cwd)) != 0
+    branch = get_branch()
+    if not branch:
+      return True
+    dirty = (subprocess.call(["git", "diff-index", "--quiet", branch, "--"], cwd=cwd)) != 0
   except subprocess.CalledProcessError:
     cloudlog.exception("git subprocess failed while checking dirty")
     dirty = True
@@ -92,16 +87,16 @@ class OpenpilotMetadata:
 
 @dataclass
 class BuildMetadata:
-  channel: str
+  channel: str  # or the branch, if it's not one
   openpilot: OpenpilotMetadata
 
   @property
   def tested_channel(self) -> bool:
-    return self.channel in TESTED_BRANCHES
+    return self.channel in TESTED_CHANNELS
 
   @property
   def release_channel(self) -> bool:
-    return self.channel in RELEASE_BRANCHES
+    return self.channel in RELEASE_CHANNELS
 
   @property
   def canonical(self) -> str:

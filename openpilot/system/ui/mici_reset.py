@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import subprocess
 import sys
 import time
 import threading
@@ -12,8 +11,8 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.mici_setup import GreyBigButton, FailedPage
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigConfirmationCircleButton
+from openpilot.system.updated.updated import factory_reset
 
-USERDATA = "/dev/disk/by-partlabel/userdata"
 TIMEOUT = 3*60
 
 
@@ -104,14 +103,11 @@ class Reset(Scroller):
     if PC:
       return
 
-    # Removing data and formatting
-    rm = subprocess.run("sudo rm -rf /data/*", shell=True).returncode
-    subprocess.run(f"sudo umount {USERDATA}", shell=True)
-    fmt = subprocess.run(f"yes | sudo mkfs.ext4 {USERDATA}", shell=True).returncode
-
-    if rm == 0 or fmt == 0:
-      subprocess.run("sudo reboot", shell=True)
-    else:
+    try:
+      factory_reset()
+      HARDWARE.reboot()
+    except Exception as e:
+      print(f"reset failed: {e!r}")
       self._reset_failed = True
 
   def _start_reset(self):

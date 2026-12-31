@@ -8,12 +8,12 @@ import math
 from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from openpilot.cereal.messaging import PubMaster
-from openpilot.common.basedir import BASEDIR
+from openpilot.common.markdown import parse_markdown
 from openpilot.common.params import Params
+from openpilot.common.version import get_release_notes
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.selfdrive.ui.lib.prime_state import PrimeType
 from openpilot.selfdrive.ui.tests.diff.replay import FPS, LayoutVariant
-from openpilot.system.updated.updated import parse_release_notes
 
 # Default frames to wait after events
 WAIT_LONG = FPS
@@ -127,10 +127,9 @@ def setup_offroad_alerts() -> None:
 def setup_update_available(available: bool = True) -> None:
   params = Params()
   params.put_bool("UpdateAvailable", available, block=True)
-  params.put("UpdaterAvailableBranches", ",".join(["test-branch", "test-branch-2", BRANCH_NAME]), block=True)
   if available:
     params.put("UpdaterNewDescription", f"0.10.2 / {BRANCH_NAME} / 0a1b2c3 / Jan 01", block=True)
-    params.put("UpdaterNewReleaseNotes", parse_release_notes(BASEDIR), block=True)
+    params.put("UpdaterNewReleaseNotes", parse_markdown(get_release_notes()).encode(), block=True)
     params.put("UpdaterTargetBranch", BRANCH_NAME, block=True)
   else:
     params.remove("UpdaterNewDescription")
