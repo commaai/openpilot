@@ -260,9 +260,24 @@ def flash_agnos_update(manifest_path: str, target_slot_number: int, cloudlog, st
   cloudlog.info(f"AGNOS ready on slot {target_slot_number}")
 
 
-def verify_agnos_update(manifest_path: str, target_slot_number: int) -> bool:
+def verify_agnos_update(manifest_path: str, target_slot_number: int, force_full_check: bool = False) -> bool:
   update = json.load(open(manifest_path))
-  return all(verify_partition(target_slot_number, partition) for partition in update)
+  return all(verify_partition(target_slot_number, partition, force_full_check) for partition in update)
+
+
+def flash_and_swap(manifest_path: str, target_slot_number: int, cloudlog) -> None:
+  # swapping clears the hashes, so the slot can have this AGNOS without them. a different AGNOS fails on the small partitions first
+  if verify_agnos_update(manifest_path, target_slot_number, force_full_check=True):
+    cloudlog.info(f"Slot {target_slot_number} already has this AGNOS")
+    swap(manifest_path, target_slot_number, cloudlog)
+    return
+
+  while not verify_agnos_update(manifest_path, target_slot_number):
+    cloudlog.error("Verification failed. Flashing AGNOS")
+    flash_agnos_update(manifest_path, target_slot_number, cloudlog, standalone=True)
+
+  cloudlog.warning(f"Verification succeeded. Swapping to slot {target_slot_number}")
+  swap(manifest_path, target_slot_number, cloudlog)
 
 
 if __name__ == "__main__":
@@ -287,11 +302,6 @@ if __name__ == "__main__":
       sys.exit(0)
     sys.exit(1)
   elif args.swap:
-    while not verify_agnos_update(args.manifest, target_slot_number):
-      logger.error("Verification failed. Flashing AGNOS")
-      flash_agnos_update(args.manifest, target_slot_number, logger, standalone=True)
-
-    logger.warning(f"Verification succeeded. Swapping to slot {target_slot_number}")
-    swap(args.manifest, target_slot_number, logger)
+    flash_and_swap(args.manifest, target_slot_number, logger)
   else:
     flash_agnos_update(args.manifest, target_slot_number, logger, standalone=True)

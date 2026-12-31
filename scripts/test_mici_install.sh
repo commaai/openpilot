@@ -10,6 +10,8 @@ chmod +x installer
 
 sudo unshare --mount sh -ec '
   mount --bind . /data
+  # only test the install, not the AGNOS update: it would flash this device
+  mount --bind /bin/false "$(command -v abctl)"
   runuser --login comma -c /data/installer &
   while [ ! -f /data/continue.sh ] && kill -0 "$!" 2>/dev/null; do sleep 0.1; done
   [ -f /data/continue.sh ] && kill "$!" 2>/dev/null || true
