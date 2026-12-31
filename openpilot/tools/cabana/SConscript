@@ -66,6 +66,8 @@ ui_env.Requires(cabana_ui, generated_dbcs)
 if GetOption('extras'):
   cabana_core_test_env = env.Clone()
   cabana_core_test_env['CXXFLAGS'] += [opendbc_path]
+  if arch == "Darwin":
+    cabana_core_test_env['FRAMEWORKS'] = ['CoreFoundation']  # settings.cc
   cabana_core_test_objects = [
     cabana_core_test_env.Object('tests/cabana_core_tests', 'tests/test_cabana.cc'),
     cabana_core_test_env.Object('tests/cabana_core_model', 'dbc/dbc.cc'),
