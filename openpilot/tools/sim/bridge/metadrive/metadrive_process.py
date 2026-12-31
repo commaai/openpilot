@@ -15,13 +15,14 @@ from openpilot.common.realtime import Ratekeeper
 
 from openpilot.tools.sim.lib.common import vec3
 from openpilot.tools.sim.lib.camerad import W, H
+from openpilot.tools.sim.bridge.metadrive.metadrive_common import configure_skybox
 
 C3_POSITION = Vec3(0.0, 0, 1.22)
 C3_HPR = Vec3(0, 0,0)
 
 
 metadrive_simulation_state = namedtuple("metadrive_simulation_state", ["running", "done", "done_info"])
-metadrive_vehicle_state = namedtuple("metadrive_vehicle_state", ["velocity", "position", "bearing", "steering_angle"])
+metadrive_vehicle_state = namedtuple("metadrive_vehicle_state", ["velocity", "position", "bearing", "steering_angle", "acceleration", "yaw_rate"])
 
 def apply_metadrive_patches(arrive_dest_done=True):
   # By default, metadrive won't try to use cuda images unless it's used as a sensor for vehicles, so patch that in
@@ -52,6 +53,7 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
                       controls_recv: Connection, simulation_state_send: Connection, vehicle_state_send: Connection,
                       exit_event, op_engaged, test_duration, test_run):
   arrive_dest_done = config.pop("arrive_dest_done", True)
+  initial_speed = config.pop("initial_speed", 0.0)
   apply_metadrive_patches(arrive_dest_done)
 
   road_image = np.frombuffer(camera_array.get_obj(), dtype=np.uint8).reshape((H, W, 3))
@@ -68,6 +70,7 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
 
   def reset():
     env.reset()
+    configure_skybox(env.engine)
     env.vehicle.config["max_speed_km_h"] = 1000
     lane_idx_prev, _ = get_current_lane_info(env.vehicle)
 
@@ -97,19 +100,23 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
 
   steer_ratio = 8
   vc = [0,0]
+  acceleration = vec3(0, 0, 0)
+  yaw_rate = 0.0
 
   while not exit_event.is_set():
     vehicle_state = metadrive_vehicle_state(
       velocity=vec3(x=float(env.vehicle.velocity[0]), y=float(env.vehicle.velocity[1]), z=0),
       position=env.vehicle.position,
       bearing=float(math.degrees(env.vehicle.heading_theta)),
-      steering_angle=env.vehicle.steering * env.vehicle.MAX_STEERING
+      steering_angle=env.vehicle.steering * env.vehicle.MAX_STEERING * steer_ratio,
+      acceleration=acceleration,
+      yaw_rate=yaw_rate,
     )
     vehicle_state_send.send(vehicle_state)
 
     if controls_recv.poll(0):
       while controls_recv.poll(0):
-        steer_angle, gas, should_reset = controls_recv.recv()
+        steer_angle, gas, should_reset, steer_ratio = controls_recv.recv()
 
       steer_metadrive = steer_angle * 1 / (env.vehicle.MAX_STEERING * steer_ratio)
       steer_metadrive = np.clip(steer_metadrive, -1, 1)
@@ -123,9 +130,23 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
     is_engaged = op_engaged.is_set()
     if is_engaged and start_time is None:
       start_time = time.monotonic()
+      # Do not let a rolling-start test leave the road while modeld initializes.
+      if initial_speed:
+        env.vehicle.set_velocity(env.vehicle.heading, value=initial_speed)
 
     if rk.frame % 5 == 0:
+      previous_velocity = env.vehicle.velocity.copy()
+      previous_heading = env.vehicle.heading_theta
       _, _, terminated, _, _ = env.step(vc)
+      dt = config["physics_world_step_size"]
+      delta_velocity = (env.vehicle.velocity - previous_velocity) / dt
+      heading = env.vehicle.heading_theta
+      acceleration = vec3(float(delta_velocity[0] * math.cos(heading) + delta_velocity[1] * math.sin(heading)),
+                          float(-delta_velocity[0] * math.sin(heading) + delta_velocity[1] * math.cos(heading)), 0)
+      yaw_rate = math.atan2(math.sin(heading - previous_heading), math.cos(heading - previous_heading)) / dt
+      if rk.frame % 100 == 0:
+        print(f"MetaDrive vehicle: position={env.vehicle.position}, speed={env.vehicle.speed:.2f}, " +
+              f"heading={env.vehicle.heading_theta:.3f}, steering={vc[0]:.4f}, throttle={vc[1]:.3f}", flush=True)
       timeout = True if start_time is not None and time.monotonic() - start_time >= test_duration else False
       lane_idx_curr, on_lane = get_current_lane_info(env.vehicle)
       out_of_lane = lane_idx_curr != lane_idx_prev or not on_lane

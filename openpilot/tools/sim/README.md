@@ -48,3 +48,12 @@ Start bridge processes located in openpilot/tools/sim:
 ``` bash
 ./run_bridge.py
 ```
+
+For a rolling-start automatic driving test (run from the repository root with
+the project's Python environment activated):
+```bash
+python openpilot/tools/sim/run_bridge.py --dual_camera --initial_speed 10
+```
+The initial speed is in m/s and is applied once, after openpilot first engages,
+so the car stays stationary while the model initializes. Subsequent acceleration,
+braking, and steering are controlled by openpilot. The default is a stationary start.

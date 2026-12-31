@@ -50,12 +50,15 @@ def create_map(track_size=60):
 class MetaDriveBridge(SimulatorBridge):
   TICKS_PER_FRAME = 5
 
-  def __init__(self, dual_camera, high_quality, test_duration=math.inf, test_run=False):
+  def __init__(self, dual_camera, high_quality, test_duration=math.inf, test_run=False, initial_speed=0.0):
     super().__init__(dual_camera, high_quality)
 
     self.should_render = False
     self.test_run = test_run
     self.test_duration = test_duration if self.test_run else math.inf
+    if not math.isfinite(initial_speed) or initial_speed < 0:
+      raise ValueError("Initial speed must be finite and nonnegative")
+    self.initial_speed = initial_speed
 
   def spawn_world(self, queue: Queue):
     sensors = {
@@ -89,5 +92,6 @@ class MetaDriveBridge(SimulatorBridge):
       "show_logo": False,
       "anisotropic_filtering": False
     }
+    config["initial_speed"] = self.initial_speed
 
     return MetaDriveWorld(queue, config, self.test_duration, self.test_run, self.dual_camera)
