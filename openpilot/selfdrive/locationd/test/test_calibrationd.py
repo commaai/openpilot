@@ -45,6 +45,24 @@ class TestCalibrationd(OpenpilotTestCase):
     assert msg.extrinsicsCalibration.validBlocks == c.valid_blocks
 
 
+  def test_calibration_auto_reset_clears_saved_params(self):
+    msg = messaging.new_message('extrinsicsCalibration')
+    msg.extrinsicsCalibration.validBlocks = INPUTS_NEEDED
+    msg.extrinsicsCalibration.rpyCalib = [0.0, 0.0, 0.0]
+    msg.extrinsicsCalibration.height = HEIGHT_INIT.tolist()
+    Params().put("CalibrationParams", msg.to_bytes(), block=True)
+    c = Calibrator(param_put=True)
+    assert c.cal_status == log.ExtrinsicsCalibration.Status.calibrated
+
+    process_messages(c, [0.0, MAX_ALLOWED_PITCH_SPREAD * 1.1, 0.0], BLOCK_SIZE + 10)
+    assert c.cal_status == log.ExtrinsicsCalibration.Status.recalibrating
+    assert Params().get("CalibrationParams") is None
+
+    reloaded = Calibrator(param_put=True)
+    assert reloaded.cal_status == log.ExtrinsicsCalibration.Status.uncalibrated
+    assert reloaded.valid_blocks == 0
+
+
   def test_calibration_basics(self):
     c = Calibrator(param_put=False)
     process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_WANTED + 1))

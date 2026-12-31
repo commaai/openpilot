@@ -166,6 +166,8 @@ class Calibrator:
     if spread_too_high and self.cal_status == log.ExtrinsicsCalibration.Status.calibrated:
       self.reset(self.rpys[self.block_idx - 1], smooth_from=self.rpy)
       self.cal_status = log.ExtrinsicsCalibration.Status.recalibrating
+      if self.param_put:
+        self.params.remove("CalibrationParams")
 
     write_this_cycle = (self.idx == 0) and (self.block_idx % (INPUTS_WANTED//5) == 5)
     if self.param_put and write_this_cycle:
