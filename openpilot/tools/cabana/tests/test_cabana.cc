@@ -5,18 +5,23 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+
+#include <unistd.h>
 
 #include "common/tests/native_test.h"
 #include "tools/cabana/dbc/dbcfile.h"
 #include "tools/cabana/core/heatmap.h"
 #include "tools/cabana/dbc/dbcmanager.h"
 #include "tools/cabana/routes.h"
+#include "tools/cabana/streams/abstractstream.h"
 #include "tools/cabana/ui/qtstate.h"
 #include "tools/cabana/ui/threadpool.h"
 #include "tools/cabana/ui/chart/downsample.h"
+#include "tools/cabana/utils/export.h"
 #include "tools/cabana/utils/strings.h"
 
 const std::string TEST_RLOG_URL = "https://commadataci.blob.core.windows.net/openpilotci/0c94aa1e1296d7c6/2021-05-05--19-48-37/0/rlog.bz2";
@@ -208,6 +213,41 @@ void test_dbc_manager() {
   REQUIRE(signals_added == 1);
   REQUIRE(masks_updated == 1);
   REQUIRE(manager.msg({.source = 0, .address = 160})->sig("speed") != nullptr);
+}
+
+void test_export_multiplexed_signals() {
+  struct TestStream : DummyStream {
+    void add(uint64_t mono_time, const std::vector<uint8_t> &dat) {
+      capnp::MallocMessageBuilder msg;
+      auto c = msg.initRoot<cereal::CanData>();
+      c.setAddress(0x100);
+      c.setDat(kj::arrayPtr(dat.data(), dat.size()));
+      mergeEvents({newEvent(mono_time, c.asReader())});
+    }
+  } stream;
+  can = &stream;
+
+  REQUIRE(dbc()->open(SOURCE_ALL, "", R"(BO_ 256 message_1: 2 XXX
+ SG_ mux M : 0|8@1+ (1,0) [0|255] "" XXX
+ SG_ signal_0 m0 : 8|8@1+ (1,0) [0|255] "" XXX
+ SG_ signal_1 m1 : 8|8@1+ (1,0) [0|255] "" XXX
+)"));
+  stream.add(1e9, {0, 10});
+  stream.add(2e9, {1, 20});
+  stream.add(3e9, {0, 0});
+
+  const std::string path = std::filesystem::temp_directory_path() / ("test_cabana_export_" + std::to_string(getpid()) + ".csv");
+  utils::exportSignalsToCSV(path, {0, 0x100});
+  std::stringstream csv;
+  csv << std::ifstream(path).rdbuf();
+  std::filesystem::remove(path);
+  dbc()->closeAll();
+  can = nullptr;
+
+  REQUIRE(csv.str() == "time,addr,bus,mux,signal_0,signal_1\n"
+                       "1.000,0x100,0,0,10,\n"
+                       "2.000,0x100,0,1,,20\n"
+                       "3.000,0x100,0,0,0,\n");
 }
 
 void test_format_seconds() {
@@ -450,6 +490,7 @@ void test_cabana_core() {
   test_parse_dbc();
   test_parse_opendbc();
   test_dbc_manager();
+  test_export_multiplexed_signals();
   test_route_timestamps();
   test_route_api_response();
   test_route_json();

@@ -34,8 +34,11 @@ void exportSignalsToCSV(const std::string &file_name, const MessageId &msg_id) {
              << "0x" << std::hex << e->address << std::dec << "," << static_cast<int>(e->src);
       for (auto s : msg->sigs) {
         double value = 0;
-        s->getValue(e->dat, e->size, &value);
-        stream << "," << std::fixed << std::setprecision(s->precision) << value;
+        stream << ",";
+        // empty when the message doesn't carry this multiplexed signal
+        if (s->getValue(e->dat, e->size, &value)) {
+          stream << std::fixed << std::setprecision(s->precision) << value;
+        }
       }
       stream << "\n";
     }
