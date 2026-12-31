@@ -481,7 +481,7 @@ class SelfdriveD:
     self.sm.update(0)
 
     if not self.initialized:
-      all_valid = CS.canValid and self.sm.all_checks()
+      all_valid = CS.canValid and self.sm.all_checks() and (self.CP.notCar or self.sm['deviceMotion'].inputsOK)
       timed_out = self.sm.frame * DT_CTRL > 6.
       if all_valid or timed_out or (SIMULATION and not REPLAY):
         available_streams = VisionIpcClient.available_streams("camerad", block=False)
@@ -501,6 +501,7 @@ class SelfdriveD:
           dt=self.sm.frame*DT_CTRL,
           timeout=timed_out,
           canValid=CS.canValid,
+          inputsOK=self.sm['deviceMotion'].inputsOK,
           invalid=[s for s, valid in self.sm.valid.items() if not valid],
           not_alive=[s for s, alive in self.sm.alive.items() if not alive],
           not_freq_ok=[s for s, freq_ok in self.sm.freq_ok.items() if not freq_ok],

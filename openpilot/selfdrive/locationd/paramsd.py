@@ -92,7 +92,7 @@ class VehicleParamsLearner:
       self.observed_roll = np.clip(roll, self.observed_roll - ROLL_MAX_DELTA, self.observed_roll + ROLL_MAX_DELTA)
 
       if self.active:
-        if msg.posenetOK:
+        if msg.posenetOK and msg.inputsOK:
           self.kf.predict_and_observe(t,
                                       ObservationKind.ROAD_FRAME_YAW_RATE,
                                       np.array([[-self.observed_yaw_rate]]),
