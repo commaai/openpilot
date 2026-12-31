@@ -3,7 +3,14 @@ import time
 from pathlib import Path
 
 from openpilot.common.hardware import AGNOS
-from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, USB_DEVICES_PATH, is_chestnut_usb_id
+from openpilot.common.hardware.usb import (
+  CHESTNUT_USB_PRODUCT,
+  USB_DEVICES_PATH,
+  cable_connected,
+  is_chestnut_usb_id,
+  other_usb_device_connected,
+  usb_host_connected,
+)
 
 MODELS_DIR = Path(__file__).resolve().parent / 'models'
 
@@ -46,3 +53,13 @@ def chestnut_compiled() -> bool:
   # the big model is only built for releases, in a dev checkout it's a git LFS pointer
   return path.is_file() and path.stat().st_size > 1024 and all(
     model_path(f'driving_warp_{size}', chestnut=True).is_file() for size in ('1344x760', '1928x1208'))
+
+def chestnut_connected(present: bool, cable: bool, host: bool, other_device: bool) -> bool:
+  # The cable shows up before the ASM2464 enumerates, so a bare cable is still a chestnut
+  # on its way. A keyboard, controller, or drive has already enumerated as something else,
+  # and a USB host is a PC on the port. modeld must not wait 10s on those.
+  return present or (cable and not host and not other_device)
+
+def use_chestnut_model() -> bool:
+  return chestnut_compiled() and chestnut_connected(
+    chestnut_present(), cable_connected(), usb_host_connected(), other_usb_device_connected())

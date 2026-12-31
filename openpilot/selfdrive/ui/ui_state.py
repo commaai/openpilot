@@ -13,8 +13,8 @@ from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.selfdrive.ui.lib.notifications import Notifications
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
-from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
-from openpilot.selfdrive.modeld.helpers import chestnut_compiled
+from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, other_usb_device_connected, usb_host_connected
+from openpilot.selfdrive.modeld.helpers import chestnut_compiled, chestnut_connected
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
@@ -217,7 +217,13 @@ class UIState:
       if self.started:
         self._started_frame = self.sm.frame
         self.started_time = time.monotonic()
-        self.chestnut_present = self.sm["deviceState"].chestnutPresent or (self.chestnut_compiled and self.usb_connected and not usb_host_connected())
+        # same rule as modeld: a keyboard, controller, or drive is not a chestnut on its way
+        self.chestnut_present = chestnut_connected(
+          self.sm["deviceState"].chestnutPresent,
+          self.chestnut_compiled and self.usb_connected,
+          usb_host_connected(),
+          other_usb_device_connected(),
+        )
 
       for callback in self._offroad_transition_callbacks:
         callback()
