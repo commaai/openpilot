@@ -73,8 +73,7 @@ PROFILE_ERROR_CODES = {
 AUTH_SERVER_ERROR_CODES = {
   0x01: "eUICCVerificationFailed", 0x02: "eUICCCertificateExpired",
   0x03: "eUICCCertificateRevoked", 0x05: "invalidServerSignature",
-  0x06: "euiccCiPKUnknown", 0x0A: "matchingIdRefused",
-  0x10: "insufficientMemory",
+  0x06: "euiccCiPKUnknown", 0x10: "insufficientMemory",
 }
 BPP_COMMAND_NAMES = {
   0: "initialiseSecureChannel", 1: "configureISDP", 2: "storeMetadata",
@@ -488,7 +487,14 @@ def authenticate_server(client: AtClient, b64_signed1: str, b64_sig1: str, b64_p
   root = require_tag(response, TAG_AUTH_SERVER, "AuthenticateServerResponse")
   error_tag = find_tag(root, 0xA1)
   if error_tag is not None:
-    code = int.from_bytes(error_tag, "big") if error_tag else 0
+    if len(error_tag) > 255:
+      raise RuntimeError("Malformed AuthenticateServerResponse: oversized error payload")
+    error_code = find_tag(error_tag, 0x02)
+    if not error_code:
+      raise RuntimeError("Malformed AuthenticateServerResponse: missing or empty authenticateErrorCode")
+    if len(error_code) > 4:
+      raise RuntimeError("Malformed AuthenticateServerResponse: oversized authenticateErrorCode")
+    code = int.from_bytes(error_code, "big")
     raise RuntimeError(f"AuthenticateServer rejected by eUICC: {AUTH_SERVER_ERROR_CODES.get(code, 'unknown')} (0x{code:02X})")
   return b64e(response)
 
