@@ -20,7 +20,7 @@ fi
 # Wi-Fi that's already set up connects by itself. AGNOS's NetworkManager also does cellular, so only replace it if
 # that doesn't work. the UI needs networkd to connect to something new, and later versions of AGNOS already have it
 (
-  while [ $SECONDS -lt 45 ]; do  # Wi-Fi can take 40 seconds to show up after booting
+  while [ "$SECONDS" -lt 45 ]; do  # Wi-Fi can take 40 seconds to show up after booting
     if [ -S /run/networkd/socket ]; then exit; fi
     # a certificate isn't valid until the clock is set, that's a bit after connecting. a login page doesn't have this
     if curl -sk --max-time 3 https://github.com/robots.txt | grep -qi user-agent; then exit; fi
