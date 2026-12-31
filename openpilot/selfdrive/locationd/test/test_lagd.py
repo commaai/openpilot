@@ -8,7 +8,8 @@ from openpilot.common.parameterized import parameterized
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
 from openpilot.selfdrive.locationd.lagd import LateralLagEstimator, retrieve_initial_lag, masked_normalized_cross_correlation, \
-                                               BLOCK_NUM_NEEDED, BLOCK_SIZE, MIN_OKAY_WINDOW_SEC, VERSION, MIN_LAG, MAX_LAG
+                                               BLOCK_NUM_NEEDED, BLOCK_SIZE, MIN_OKAY_WINDOW_SEC, MIN_RECOVERY_BUFFER_SEC, \
+                                               VERSION, MIN_LAG, MAX_LAG
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC
 
@@ -137,6 +138,24 @@ class TestLagd(OpenpilotTestCase):
     assert np.allclose(msg.lateralDelay.lateralDelayEstimate, lag_frames * DT, atol=0.01)
     assert np.allclose(msg.lateralDelay.lateralDelayEstimateStd, 0.0, atol=0.01)
     assert msg.lateralDelay.calPerc == 100
+
+  @parameterized.expand([
+    ("carControl", car.CarControl(latActive=False), car.CarControl(latActive=True)),
+    ("carState", car.CarState(vEgo=25.0, steeringPressed=True), car.CarState(vEgo=25.0)),
+    ("controlsState", log.ControlsState(lateralControlState={"torqueState": {"saturated": True}}), log.ControlsState()),
+  ])
+  def test_short_event_rejected(self, which, bad_msg, good_msg):
+    estimator = LateralLagEstimator(car.CarParams(steerActuatorDelay=0.5), DT, min_yr=0.0)
+    process_messages(estimator, LAGD_MIN_LAG_FRAMES, int(2 * MIN_RECOVERY_BUFFER_SEC / DT))
+    assert estimator.points.okay[-1]
+
+    # event starts and ends in between two updates
+    t = estimator.t
+    estimator.handle_log(t + 0.01, which, bad_msg)
+    estimator.handle_log(t + 0.02, which, good_msg)
+    estimator.t = t + DT
+    estimator.update_points()
+    assert not estimator.points.okay[-1]
 
   @unittest.skipIf(PC, "only on device")
   def test_estimator_performance(self):
