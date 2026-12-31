@@ -151,7 +151,6 @@ def read_json(path: Path) -> Any:
 DELTA_FORMAT = 1
 CHUNK = 32 * 1024
 READ = 32 * CHUNK
-SAVE_EVERY = 32 * READ  # for downloads of a whole image. losing power loses this much of it
 
 
 @dataclass
@@ -321,32 +320,17 @@ def patch(image: Image, progress: Progress) -> None:
 
 
 def download(image: Image, progress: Progress) -> None:
-  """The whole image. This works with any server, and continues where it was if the server can do that."""
-  h, done, saved_at = hashlib.sha256(), 0, 0
-  partial = CACHE / "download"
-  saved = read_json(partial)
-  if saved is not None and saved["image"] == image.sha256:
-    for _, data in read(image.target, image.offset, saved["done"]):
-      h.update(data)
-    if h.hexdigest() == saved["sha256"]:
-      done = saved["done"]
-    else:  # something else was written there since
-      h = hashlib.sha256()
+  """The whole image, for when there's no delta that works."""
+  done = 0
   with open(image.target, "r+b", buffering=0) as target:
-    for data in fetch(image.url, done):
+    for data in fetch(image.url):
       if done + len(data) > image.size:
         raise ValueError("this isn't the image, it's too large")
       os.pwrite(target.fileno(), data, image.offset + done)
-      h.update(data)
       done += len(data)
       progress("downloading", done, image.size)
-      if done - saved_at >= SAVE_EVERY and done < image.size:
-        saved_at = done
-        partial.write_text(json.dumps({"image": image.sha256, "done": done, "sha256": h.hexdigest()}))
-        os.sync()
   if done < image.size:
     raise ConnectionError("the download ended too early")
-  partial.unlink(missing_ok=True)
 
 
 # *** source ***

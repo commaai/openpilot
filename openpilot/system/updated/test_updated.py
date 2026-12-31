@@ -377,36 +377,6 @@ class TestUpdated(unittest.TestCase):
     install(release, lambda *_: None)
     self.assert_installed("b", release)
 
-    # power loss. it saves where it was every 32 MB, so this needs a large one
-    clean()
-    Store.drop_every, Store.ranges = 0, True
-    large = self.tmp / "large.img"
-    large.write_bytes(os.urandom(40 * MB))
-    entry = publish(self.tmp / "store", self.url, {}, {"system": large}, level=1)["partitions"][0]
-    def write(progress) -> None:
-      updated.write_images(updated.get_images({"format": 1, "partitions": [entry | {"delta": {}}]}), progress)
-    def cut(step: str, done: int, total: int) -> None:
-      if step == "downloading" and done >= 36 * MB:
-        os.kill(os.getpid(), signal.SIGKILL)
-    if (pid := os.fork()) == 0:
-      try:
-        write(cut)
-      finally:
-        os._exit(0)
-    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
-    saved = (updated.CACHE / "download").read_bytes()
-    Store.sent_raw = 0
-    write(lambda *_: None)
-    self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
-    self.assertEqual(Store.sent_raw, 8 * MB)
-
-    # it only counts if it's still there
-    (updated.CACHE / "download").write_bytes(saved)
-    clean()
-    write(lambda *_: None)
-    self.assertEqual(partition("system", "b").read_bytes()[:40 * MB], large.read_bytes())
-    self.assertEqual(Store.sent_raw, 40 * MB)
-
   def test_network(self):
     release, manifest = self.push_release()
     no_delta = manifest | {"partitions": [p | {"delta": {}} for p in manifest["partitions"]]}
