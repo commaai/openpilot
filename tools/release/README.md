@@ -120,3 +120,15 @@ A device asks `API` in `updated.py` for its channel's manifest:
 
 - A device always installs what it's given, also if that's older. To roll back, upload the old manifest again.
 - `MIRROR` is the `manifests` branch. It's only for when the API is gone for good, like if we lose the domain: devices start using it after a week without the API. It doesn't have to follow rollouts, but setup also uses it when the API is down.
+
+## the launch pad
+
+It's how devices with an old AGNOS get to all of this, back to AGNOS 8. The old updater and installers get openpilot from git, so that's where it is: it's the only commit in `release-tizi`, `release-mici` and their staging branches, and those can never be deleted.
+
+It's one program with everything it needs, down to libc: AGNOS's setup screens, the updater, `networkd` and `abctl`. It installs the newest release in the other slot, so it doesn't have to change for new releases. After that, `launch_openpilot.sh` in the new slot deletes it.
+
+```
+tools/release/launchpad/build.sh OUT release agnos-builder/userspace/root/usr/sbin/abctl
+```
+
+`release3` stays like it is. It's also for the comma three, and it moves the comma 3X to `release-tizi`.

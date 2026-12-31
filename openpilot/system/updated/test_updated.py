@@ -685,6 +685,15 @@ class TestUpdated(unittest.TestCase):
     daemon.update()
     self.assertIsNotNone(staged())
 
+  def test_launchpad(self):
+    """All it has is the name of a channel, and what's running is an old AGNOS without an app."""
+    release, _ = self.push_release()
+    launchpad = self.tmp / "launchpad"
+    launchpad.mkdir()
+    (launchpad / "build.json").write_text(json.dumps({"installed_from": {"url": release.url, "branch": release.branch}}))
+    self.assertTrue(updated.finish(launchpad, lambda *_: None))
+    self.assert_installed("b", release)
+
   def test_endpoints(self):
     """There's always somewhere to get updates from."""
     manifest = self.publish()

@@ -24,6 +24,7 @@ tar -h -C "$ROOT" -cf - --exclude=__pycache__ --exclude='*.so' --exclude=openpil
   --exclude=openpilot/selfdrive/assets/training --exclude=openpilot/selfdrive/modeld/models \
   openpilot opendbc_repo/opendbc | tar -C "$SRC" -xf -
 cd "$SRC"
+if [ -n "${EXTRA_APP:-}" ]; then cp "$EXTRA_APP" openpilot/system/ui/; fi  # for the launch pad
 export PYTHONPATH="$SRC:$SRC/opendbc_repo"
 
 # raylib picks its backend at runtime. the comma one is only in arm64 wheels
@@ -39,6 +40,7 @@ MAINS=()
 for app in $APPS; do
   MAINS+=("--main=openpilot/system/ui/$app.py")
 done
+if [ -n "${EXTRA_APP:-}" ]; then MAINS+=("--main=openpilot/system/ui/$(basename "$EXTRA_APP")"); fi
 DATA=("--include-package-data=fastcapnp:*.capnp")
 for ext in png ttf otf fnt json capnp mo po npz; do
   DATA+=("--include-package-data=openpilot:*.$ext" "--include-package-data=opendbc.car:*.$ext")
@@ -72,4 +74,5 @@ for app in $APPS; do
     exit 1
   fi
 done
+if [ -n "${EXTRA_APP:-}" ]; then ln -sfn agnos-apps "$DIST/$(basename "$EXTRA_APP" .py)"; fi
 echo "built $APPS in $DIST"

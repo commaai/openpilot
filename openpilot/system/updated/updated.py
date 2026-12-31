@@ -60,7 +60,7 @@ MIRROR: str = "https://raw.githubusercontent.com/commaai/openpilot/manifests/{ch
 API_GONE = 7 * 24 * 3600  # seconds without it. an outage shouldn't switch to the mirror, it can have another version
 
 SLOTS = Path("/dev/disk/by-partlabel")
-ABCTL = "abctl"
+ABCTL = os.getenv("ABCTL", "abctl")  # the launch pad brings its own
 
 CACHE = Path("/data/updater")
 CHECKOUT = Path("/data/openpilot")
@@ -629,7 +629,8 @@ def finish(tree: Path, progress: Progress, waited: bool = False) -> bool:
     if tree == CHECKOUT:  # it can be a plain git clone
       for part in ("submodules", "files"):
         run(["env", f"BIG_MODEL={int(needs_big_model())}", str(tree / UPDATED / "build.sh"), part], "downloading", progress)
-    if subprocess.run([tree / UPDATED / "build.sh", "can_build"], check=False).returncode == 0:
+    build_sh = tree / UPDATED / "build.sh"  # the launch pad has none
+    if build_sh.exists() and subprocess.run([build_sh, "can_build"], check=False).returncode == 0:
       run([str(tree / UPDATED / "build.sh")], "building", progress)
       return False
     install(Target.of(build_info(tree)), progress, tree=tree if tree == CHECKOUT else None)

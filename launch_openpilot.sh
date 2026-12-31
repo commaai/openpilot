@@ -15,6 +15,9 @@ if [ -f /AGNOS ]; then
 
   # AGNOS starts /app/launch.sh, a link to this. someone's own checkout runs instead of that
   if [ "$DIR" == "/app" ]; then
+    if [ -e /data/openpilot/launchpad ]; then  # it's how we got here from the old updater
+      sudo rm -rf /data/openpilot /data/safe_staging /data/continue.sh
+    fi
     TREE="$DIR"
     if [ -e /data/openpilot ]; then TREE=/data/openpilot; fi
 
