@@ -18,8 +18,13 @@ PRESERVE_ATTR_VALUE = b'1'
 PRESERVE_COUNT = 5
 
 
+def _segment_closed(path: str) -> bool:
+  # loggerd creates the lock before the rlog and can bookmark the segment until it removes the lock.
+  return os.path.isfile(os.path.join(path, "rlog.zst")) and not os.path.exists(os.path.join(path, "rlog.lock"))
+
+
 def has_preserve_xattr(d: str) -> bool:
-  return getxattr(os.path.join(Paths.log_root(), d), PRESERVE_ATTR_NAME) == PRESERVE_ATTR_VALUE
+  return getxattr(os.path.join(Paths.log_root(), d), PRESERVE_ATTR_NAME, cache_if=_segment_closed) == PRESERVE_ATTR_VALUE
 
 
 def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:

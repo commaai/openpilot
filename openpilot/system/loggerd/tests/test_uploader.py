@@ -1,4 +1,3 @@
-import os
 import threading
 import logging
 import json
@@ -9,6 +8,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.uploader import clear_locks, main, Uploader, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE
 
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
+from openpilot.system.loggerd.xattr_cache import getxattr_uncached
 
 
 class FakeLogHandler(logging.Handler):
@@ -76,6 +76,11 @@ class TestUploader(UploaderTestCase):
     keys += [f"{self.seg_format2.format(i)}/qlog.zst" for i in seg2]
     return keys
 
+  def assert_uploaded(self, keys: list[str]) -> None:
+    for key in keys:
+      path = (Path(Paths.log_root()) / key).with_suffix("")
+      self.assertEqual(getxattr_uncached(str(path), UPLOAD_ATTR_NAME), UPLOAD_ATTR_VALUE, str(path))
+
   def test_upload(self):
     self.gen_files(lock=False)
     exp_order = self.gen_order([self.seg_num], [])
@@ -87,8 +92,7 @@ class TestUploader(UploaderTestCase):
     assert len(log_handler.upload_ignored) == 0, "Some files were ignored"
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
-    for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+    self.assert_uploaded(exp_order)
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 
@@ -103,8 +107,7 @@ class TestUploader(UploaderTestCase):
     assert len(log_handler.upload_ignored) == 0, "Some files were ignored"
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
-    for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+    self.assert_uploaded(exp_order)
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 
@@ -120,8 +123,7 @@ class TestUploader(UploaderTestCase):
     assert len(log_handler.upload_order) == 0, "Some files were not ignored"
     assert not len(log_handler.upload_ignored) < len(exp_order), "Some files failed to ignore"
     assert not len(log_handler.upload_ignored) > len(exp_order), "Some files were ignored twice"
-    for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not ignored"
+    self.assert_uploaded(exp_order)
 
     assert log_handler.upload_ignored == exp_order, "Files ignored in wrong order"
 
@@ -144,8 +146,7 @@ class TestUploader(UploaderTestCase):
     assert len(log_handler.upload_ignored) == 0, "Some files were ignored"
     assert not len(log_handler.upload_order) < len(exp_order), "Some files failed to upload"
     assert not len(log_handler.upload_order) > len(exp_order), "Some files were uploaded twice"
-    for f_path in exp_order:
-      assert os.getxattr((Path(Paths.log_root()) / f_path).with_suffix(""), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, "All files not uploaded"
+    self.assert_uploaded(exp_order)
 
     assert log_handler.upload_order == exp_order, "Files uploaded in wrong order"
 

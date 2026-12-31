@@ -5,6 +5,7 @@ from unittest import mock
 
 import openpilot.system.loggerd.deleter as deleter
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
+from openpilot.system.loggerd import xattr_cache
 
 Stats = namedtuple("Stats", ['f_bavail', 'f_blocks', 'f_frsize'])
 
@@ -44,6 +45,30 @@ class TestDeleter(UploaderTestCase):
       self.make_file_with_data(self.seg_format.format(1), self.f_type),
       self.make_file_with_data(self.seg_format2.format(0), self.f_type),
     ])
+
+  def test_bookmark_after_initial_scan(self):
+    files = [self.make_file_with_data(self.seg_format.format(i), "rlog.zst") for i in range(3)]
+    lock = files[-1].with_suffix(".lock")
+    lock.touch()
+    assert not deleter.get_preserved_segments([f.parent.name for f in files])
+
+    # loggerd writes the bookmark in another process, without invalidating the deleter's cache.
+    xattr_cache._setxattr(str(files[-1].parent), deleter.PRESERVE_ATTR_NAME, deleter.PRESERVE_ATTR_VALUE)
+    lock.unlink()
+    other = self.make_file_with_data(self.seg_format2.format(0), self.f_type)
+    assert deleter.deleter_step() == (True, str(other.parent))
+    assert all(f.exists() for f in files)
+
+  def test_cache_only_after_segment_closes(self):
+    segment = self.make_file_with_data(self.seg_dir, "rlog.zst")
+    lock = segment.with_suffix(".lock")
+    lock.touch()
+    with mock.patch.object(xattr_cache, "_getxattr", wraps=xattr_cache._getxattr) as read:
+      assert not deleter.has_preserve_xattr(self.seg_dir)
+      lock.unlink()
+      assert not deleter.has_preserve_xattr(self.seg_dir)
+      assert not deleter.has_preserve_xattr(self.seg_dir)
+      assert read.call_count == 2
 
   def test_delete_many_preserved(self):
     self.assertDeleteOrder([

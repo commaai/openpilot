@@ -2,6 +2,7 @@ import ctypes
 import errno
 import os
 import sys
+from collections.abc import Callable
 
 
 if sys.platform == "darwin":
@@ -51,18 +52,23 @@ def _setxattr(path: str, attr_name: str, attr_value: bytes) -> None:
 
 _cached_attributes: dict[tuple, bytes | None] = {}
 
-def getxattr(path: str, attr_name: str) -> bytes | None:
+def getxattr_uncached(path: str, attr_name: str) -> bytes | None:
+  """Read attributes that other processes can change."""
+  try:
+    return _getxattr(path, attr_name)
+  except OSError as e:
+    # ENODATA (Linux) or ENOATTR (macOS) means attribute hasn't been set
+    if e.errno == errno.ENODATA or (hasattr(errno, 'ENOATTR') and e.errno == errno.ENOATTR):
+      return None
+    raise
+
+def getxattr(path: str, attr_name: str, *, cache_if: Callable[[str], bool] | None = None) -> bytes | None:
   key = (path, attr_name)
   if key not in _cached_attributes:
-    try:
-      response = _getxattr(path, attr_name)
-    except OSError as e:
-      # ENODATA (Linux) or ENOATTR (macOS) means attribute hasn't been set
-      if e.errno == errno.ENODATA or (hasattr(errno, 'ENOATTR') and e.errno == errno.ENOATTR):
-        response = None
-      else:
-        raise
-    _cached_attributes[key] = response
+    # Decide before reading so a concurrent writer cannot turn a stale miss into a cached result.
+    if cache_if is not None and not cache_if(path):
+      return getxattr_uncached(path, attr_name)
+    _cached_attributes[key] = getxattr_uncached(path, attr_name)
   return _cached_attributes[key]
 
 def setxattr(path: str, attr_name: str, attr_value: bytes) -> None:
