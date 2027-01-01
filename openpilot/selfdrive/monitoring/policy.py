@@ -499,7 +499,9 @@ class DriverMonitoring:
   def run_step(self, sm, demo=False):
     if demo:
       car_speed = 30
-      enabled = True
+      # a red alert needs a disengage, so disengage once the driver pays attention again
+      paying_attention = self.driver_distraction_filter.x < 0.37 and self.face_detected and self.pose.low_std
+      enabled = self.awareness > 0 or not paying_attention
       wrong_gear = False
       lowspeed = False
       driver_engaged = False

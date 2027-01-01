@@ -371,3 +371,14 @@ class TestMonitoring(OpenpilotTestCase):
     with patch.object(AlwaysOnSleepFilter, 'update'):
       normal_levels, _ = self._run_seq([sleep] * 380 + [msg_ATTENTIVE] * 40, always_false, [True] * 419 + [False], always_false)
     assert levels == normal_levels
+
+  # driver camera preview, distracted to red, then attentive -> red clears
+  def test_demo_red_clears_when_attentive(self):
+    DM = DriverMonitoring()
+    msgs = [msg_DISTRACTED] * int(DISTRACTED_SECONDS_TO_RED / DT_DMON) + [msg_ATTENTIVE] * int(1 / DT_DMON)
+    alert_lvls = []
+    for msg in msgs:
+      DM.run_step({'driverStateV2': msg}, demo=True)
+      alert_lvls.append(DM.alert_level)
+    assert alert_lvls[int(DISTRACTED_SECONDS_TO_RED / DT_DMON) - 1] == 3
+    assert alert_lvls[-1] == 0
