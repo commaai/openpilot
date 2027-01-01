@@ -1,8 +1,11 @@
 from math import radians
 from unittest.mock import patch
 
+from opendbc.car.structs import car
+
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.cereal import log
+from openpilot.cereal import log, messaging
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_DMON
 from openpilot.selfdrive.monitoring.policy import AlwaysOnSleepFilter, DriverMonitoring, DRIVER_MONITOR_SETTINGS
 
@@ -93,11 +96,98 @@ class TestMonitoring(OpenpilotTestCase):
     alert_lvls, d_status = self._run_seq(always_distracted, always_false, always_true, always_false)
     assert alert_lvls[int(DISTRACTED_SECONDS_TO_RED / DT_DMON)] == 3
     assert d_status.lockout_active
-    assert d_status.lockout_time_elapsed > 0
-    assert d_status.lockout_count >= 1
+    assert d_status.lockout_time_elapsed == 0
+    assert d_status.lockout_count == 1
+    assert d_status.alert_3_cnt == 1
+    assert d_status.no_response_cnt == d_status.settings._MAX_NO_RESPONSE
+    d_status._update_events(False, False, False, False)
+    assert d_status.lockout_time_elapsed == 1
     d_status.lockout_time_elapsed = d_status.lockout_duration
     d_status._update_events(False, False, False, False)
     assert not d_status.lockout_active
+
+  # continuous engagement past lockout_duration must not reset noResponseForceDecel or lockout
+  def test_no_response_force_decel_holds_past_lockout_duration(self):
+    for policy, msgs in (('vision', always_distracted), ('wheeltouch', always_no_face)):
+      with self.subTest(policy=policy):
+        Params().remove("DriverLockoutCount")
+        dm = DriverMonitoring()
+        seen_force_decel = False
+        first_lockout_frame = None
+        for idx, msg in enumerate(msgs):
+          dm._update_states(msg, [0, 0, 0], 0, True, False)
+          dm._update_events(False, True, False, False)
+          state = dm.get_state_packet().driverMonitoringState
+          if seen_force_decel:
+            assert state.noResponseForceDecel, f"{policy}: noResponseForceDecel dropped on frame {idx} (lockout={state.lockout})"
+          if first_lockout_frame is not None:
+            assert state.lockout, f"{policy}: lockout dropped on frame {idx}"
+          seen_force_decel |= state.noResponseForceDecel
+          if first_lockout_frame is None and state.lockout:
+            first_lockout_frame = idx
+        assert seen_force_decel and first_lockout_frame is not None
+        assert len(msgs) > first_lockout_frame + dm.lockout_duration
+        assert dm.lockout_count == 1
+        assert dm.lockout_time_elapsed == 0
+
+  def test_run_step_red_alert_holds_lockout_and_force_decel(self):
+    sm = messaging.SubMaster(['driverStateV2', 'carState', 'selfdriveState', 'modelV2', 'extrinsicsCalibration'])
+    dm = DriverMonitoring()
+
+    model_msg = messaging.new_message('modelV2', valid=True)
+    model_msg.modelV2.meta.disengagePredictions.brakeDisengageProbs = [0.0]
+    model_reader = model_msg.as_reader()
+    calib_msg = messaging.new_message('extrinsicsCalibration', valid=True)
+    calib_msg.extrinsicsCalibration.rpyCalib = [0.0, 0.0, 0.0]
+    calib_reader = calib_msg.as_reader()
+
+    cs_msg = messaging.new_message('carState', valid=True)
+    cs_msg.carState.vEgo = 20.0
+    cs_msg.carState.gearShifter = car.CarState.GearShifter.drive
+    cs_reader = cs_msg.as_reader()
+
+    ss_engaged = messaging.new_message('selfdriveState', valid=True)
+    ss_engaged.selfdriveState.enabled = True
+    ss_engaged_reader = ss_engaged.as_reader()
+
+    ss_disengaged = messaging.new_message('selfdriveState', valid=True)
+    ss_disengaged.selfdriveState.enabled = False
+    ss_disengaged_reader = ss_disengaged.as_reader()
+
+    ds_msg = messaging.new_message('driverStateV2', valid=True)
+    ds_msg.driverStateV2 = msg_DISTRACTED
+    ds_reader = ds_msg.as_reader()
+
+    seen_force_decel = False
+    first_lockout_frame = None
+    total_engaged = len(always_distracted)
+    for idx in range(total_engaged):
+      sm.update_msgs(idx * DT_DMON, [ds_reader, cs_reader, ss_engaged_reader, model_reader, calib_reader])
+      dm.run_step(sm)
+      state = dm.get_state_packet().driverMonitoringState
+      if seen_force_decel:
+        assert state.noResponseForceDecel
+      if first_lockout_frame is not None:
+        assert state.lockout
+      seen_force_decel |= state.noResponseForceDecel
+      if first_lockout_frame is None and state.lockout:
+        first_lockout_frame = idx
+
+    assert seen_force_decel and first_lockout_frame is not None
+    assert total_engaged > first_lockout_frame + dm.lockout_duration
+
+    for step in range(dm.lockout_duration):
+      sm.update_msgs((total_engaged + step) * DT_DMON, [ds_reader, cs_reader, ss_disengaged_reader, model_reader, calib_reader])
+      dm.run_step(sm)
+      state = dm.get_state_packet().driverMonitoringState
+      assert not state.noResponseForceDecel
+      assert state.lockout
+
+    sm.update_msgs((total_engaged + dm.lockout_duration) * DT_DMON, [ds_reader, cs_reader, ss_disengaged_reader, model_reader, calib_reader])
+    dm.run_step(sm)
+    state = dm.get_state_packet().driverMonitoringState
+    assert not state.noResponseForceDecel
+    assert not state.lockout
 
   # no face -> wheeltouch red, sustained past the no-response timeout -> unavailability response + lockout
   def test_invisible_lockout(self):
