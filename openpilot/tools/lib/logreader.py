@@ -92,7 +92,7 @@ class _LogFileReader:
     self._only_union_types = only_union_types
 
     ext = None
-    if not dat:
+    if dat is None:
       _, ext = os.path.splitext(urllib.parse.urlparse(fn).path)
       if ext not in ('', '.bz2', '.zst'):
         # old rlogs weren't compressed
