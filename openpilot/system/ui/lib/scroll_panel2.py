@@ -164,8 +164,9 @@ class GuiScrollPanel2:
           self._initial_click_event = mouse_event
 
     elif self._state == ScrollState.PRESSED:
-      initial_click_pos = self._get_mouse_pos(cast(MouseEvent, self._initial_click_event))
-      diff = abs(mouse_pos - initial_click_pos)
+      # moving in any direction makes it a drag, so a swipe across the scroller is not a tap
+      initial_click_pos = cast(MouseEvent, self._initial_click_event).pos
+      diff = math.hypot(mouse_event.pos.x - initial_click_pos.x, mouse_event.pos.y - initial_click_pos.y)
       if mouse_event.left_released:
         # Special handling for down and up clicks across two frames
         # TODO: not sure what that means or if it's accurate anymore
