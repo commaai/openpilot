@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import gc
 import os
 import sys
 import threading
@@ -45,6 +46,8 @@ def main():
     MainLayout()
   else:
     MiciMainLayout()
+  # startup objects live forever, keep them out of the collects when widgets close
+  gc.freeze()
 
   pm = messaging.PubMaster(['uiDebug'])
   for should_render, frame_time, cpu_time in gui_app.render():
