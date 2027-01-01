@@ -141,10 +141,13 @@ class TestLagd(OpenpilotTestCase):
   @unittest.skipIf(PC, "only on device")
   def test_estimator_performance(self):
     mocked_CP = car.CarParams(steerActuatorDelay=0.5)
-    estimator = LateralLagEstimator(mocked_CP, DT)
+    estimator = LateralLagEstimator(mocked_CP, DT, min_recovery_buffer_sec=0.0, min_yr=0.0)
+    n_seed = int(MIN_OKAY_WINDOW_SEC / DT)
+    process_messages(estimator, LAGD_MIN_LAG_FRAMES, n_seed)
 
     ds = []
-    for _ in range(1000):
+    for i in range(n_seed, n_seed + 1000):
+      estimator.t = i * DT
       st = time.perf_counter()
       estimator.update_points()
       estimator.update_estimate()
@@ -152,3 +155,51 @@ class TestLagd(OpenpilotTestCase):
       ds.append(d)
 
     assert np.mean(ds) < DT
+
+  def test_update_estimate_skips_invalid(self, mocker):
+    mocked_CP = car.CarParams(steerActuatorDelay=0.5)
+    estimator = LateralLagEstimator(mocked_CP, DT)
+    n_min = int(MIN_OKAY_WINDOW_SEC / DT)
+    delay_spy = mocker.patch.object(estimator, "actuator_delay", return_value=(0.2, 0.99, 0.99))
+    get_spy = mocker.patch.object(estimator.points, "get", wraps=estimator.points.get)
+
+    # fewer than n_min okay points exits before points.get(), even with valid lateral accel range
+    estimator.update_estimate()
+    for i in range(n_min - 1):
+      val = 0.3 if i % 2 == 0 else -0.3
+      estimator.points.update((i + 1) * DT, val, val, True)
+    estimator.update_estimate()
+    assert get_spy.call_count == 0
+    assert delay_spy.call_count == 0
+
+    # enough okay points, but flat lateral accel
+    estimator.reset(estimator.initial_lag, 0)
+    for i in range(n_min):
+      estimator.points.update((i + 1) * DT, 0.0, 0.0, True)
+    estimator.update_estimate()
+    assert delay_spy.call_count == 0
+
+    # NaN range stays invalid
+    estimator.points.update((n_min + 1) * DT, 0.0, float('nan'), True)
+    estimator.points.update((n_min + 2) * DT, 0.0, 1.0, True)
+    estimator.update_estimate()
+    assert delay_spy.call_count == 0
+
+    # valid range, but no new okay sample since last_estimate_t
+    estimator.reset(estimator.initial_lag, 0)
+    for i in range(n_min):
+      val = 0.3 if i % 2 == 0 else -0.3
+      estimator.points.update((i + 1) * DT, val, val, True)
+    estimator.last_estimate_t = n_min * DT
+    estimator.update_estimate()
+    assert delay_spy.call_count == 0
+
+    estimator.points.update((n_min + 1) * DT, 0.3, 0.3, False)
+    estimator.update_estimate()
+    assert delay_spy.call_count == 0
+
+    estimator.t = (n_min + 2) * DT
+    estimator.points.update(estimator.t, 0.3, 0.3, True)
+    estimator.update_estimate()
+    assert delay_spy.call_count == 1
+    assert estimator.last_estimate_t == estimator.t
