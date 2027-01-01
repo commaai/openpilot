@@ -19,6 +19,7 @@ public:
   struct EventData {
     std::vector<Event> events;  //  Events extracted from the segments
     SegmentMap segments;        // Associated segments that contributed to these events
+    void appendEvents(const std::vector<Event> &segment_events);
     bool isSegmentLoaded(int n) const { return segments.find(n) != segments.end(); }
   };
 
