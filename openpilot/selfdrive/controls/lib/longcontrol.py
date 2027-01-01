@@ -67,8 +67,34 @@ class LongControl:
 
     else:  # LongCtrlState.pid
       error = a_target - CS.aEgo
+      freeze_integrator = False
+      if getattr(self.CP, 'brand', '') == 'ford':
+        if CS.standstill and a_target > 0.0:
+          # Ford ABS Auto-Hold keeps VehStop=1 (aEgo=0) for ~0.6-0.8 s during launch release;
+          # freezing pid.i prevents positive integrator windup from lurching on launch.
+          freeze_integrator = True
+          if self.pid.i > 0.0:
+            self.pid.i = 0.0
+        elif (CS.standstill or CS.vEgo < 0.5) and a_target <= 0.0:
+          # At stop achievement, KF1D aEgo lags negative while a_target eases toward 0.0;
+          # prevent positive PID integrator hangover from commanding forward push after stopping.
+          if self.pid.i > 0.0:
+            self.pid.i = 0.0
+          if error > 0.0:
+            freeze_integrator = True
+        elif not CS.standstill and a_target < -0.5:
+          # Prevent Ford hydraulic brake-booster + KF1D lag (~0.35 s) from winding pid.i past
+          # -0.20 m/s^2 on normal firm stops, while keeping full emergency authority when
+          # braking falls >0.8 m/s^2 short of a_target.
+          if error < 0.0 and error > -0.8 and self.pid.i <= -0.20:
+            freeze_integrator = True
+            self.pid.i = max(self.pid.i, -0.20)
+          elif error > 0.15 and self.pid.i < 0.0:
+            # Unwind negative brake integrator promptly as braking eases so brakes release cleanly.
+            self.pid.i = min(0.0, self.pid.i + 1.2 * DT_CTRL)
       output_accel = self.pid.update(error, speed=CS.vEgo,
-                                     feedforward=a_target)
+                                     feedforward=a_target,
+                                     freeze_integrator=freeze_integrator)
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel
