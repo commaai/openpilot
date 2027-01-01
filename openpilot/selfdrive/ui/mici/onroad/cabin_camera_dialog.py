@@ -142,10 +142,11 @@ class BaseCabinCameraDialog(Widget):
   def __init__(self):
     super().__init__()
     self._camera_view = CabinCameraView("camerad", VisionStreamType.VISION_STREAM_CABIN)
-    self._alert_renderer = AlertRenderer(dm_alert)
+    self._alert_renderer = AlertRenderer(self._dm_alert)
     self.driver_state_renderer = DriverStateRenderer(background=False)
     self.driver_state_renderer.set_show_under_alerts(True)
     self._pm: messaging.PubMaster | None = None
+    self._shown_frame = 0
 
     self._eye_icon = gui_app.texture("icons_mici/onroad/driver_monitoring/eye.png", 36, 25)
     self._phone_icon = gui_app.texture("icons_mici/onroad/driver_monitoring/phone.png", 26, 36)
@@ -163,6 +164,7 @@ class BaseCabinCameraDialog(Widget):
   def show_event(self):
     super().show_event()
     ui_state.params.put_bool("IsDriverViewEnabled", True)
+    self._shown_frame = ui_state.sm.frame
     self._publish_alert_sound(None)
     device.set_override_interactive_timeout(300)
     ui_state.params.remove("DriverTooDistracted")
@@ -182,6 +184,13 @@ class BaseCabinCameraDialog(Widget):
   def close(self):
     if self._camera_view:
       self._camera_view.close()
+
+  def _dm_state_fresh(self) -> bool:
+    # state from before the preview opened can be a red left over from last time
+    return ui_state.sm.recv_frame["driverMonitoringState"] > self._shown_frame
+
+  def _dm_alert(self) -> Alert | None:
+    return dm_alert() if self._dm_state_fresh() else None
 
   def _update_state(self):
     if self._camera_view:
@@ -223,9 +232,8 @@ class BaseCabinCameraDialog(Widget):
       self._publish_alert_sound(None)
       return
 
-    dm_state = ui_state.sm["driverMonitoringState"]
-    self._publish_alert_sound(dm_state)
-    alert = dm_alert()
+    self._publish_alert_sound(ui_state.sm["driverMonitoringState"] if self._dm_state_fresh() else None)
+    alert = self._dm_alert()
 
     self._draw_face_detection(content_rect)
     self._render_status(content_rect, alert is None)
