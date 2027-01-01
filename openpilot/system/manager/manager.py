@@ -181,8 +181,14 @@ def main() -> None:
   if os.getenv("PREPAREONLY") is not None:
     return
 
-  # SystemExit on sigterm
-  signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
+  # SystemExit on sigterm and sighup
+  def handle_exit_signal(signum: int, frame) -> None:
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+      signal.signal(sig, signal.SIG_IGN)
+    sys.exit(1)
+
+  for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, handle_exit_signal)
 
   try:
     manager_thread()

@@ -18,6 +18,10 @@ from openpilot.common.swaglog import cloudlog
 
 def launcher(proc: str, name: str) -> None:
   try:
+    os.setpgrp()
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+      signal.signal(sig, signal.SIG_DFL)
+
     # import the process
     mod = importlib.import_module(proc)
 
@@ -39,6 +43,7 @@ def launcher(proc: str, name: str) -> None:
 
 
 def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
+  os.setpgrp()
   os.environ['MANAGER_DAEMON'] = name
 
   # exec the process
@@ -46,18 +51,48 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
   os.execvp(pargs[0], pargs)
 
 
-def join_process(process: Process, timeout: float) -> None:
+def _pgid_alive(pgid: int) -> bool:
+  try:
+    os.killpg(pgid, 0)
+  except ProcessLookupError:
+    return False
+  except PermissionError:
+    pass
+
+  if not os.path.isdir("/proc"):
+    return True
+
+  for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+      continue
+    try:
+      with open(f"/proc/{entry}/stat") as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+      if int(fields[2]) == pgid and fields[0] != "Z":
+        return True
+    except (FileNotFoundError, ProcessLookupError, PermissionError, IndexError, ValueError):
+      continue
+  return False
+
+
+def join_process(process: Process, timeout: float, pgid: int | None = None) -> None:
   # Process().join(timeout) will hang due to a python 3 bug: https://bugs.python.org/issue28382
   # We have to poll the exitcode instead
   t = time.monotonic()
-  while time.monotonic() - t < timeout and process.exitcode is None:
-    time.sleep(0.001)
+  while time.monotonic() - t < timeout:
+    if process.exitcode is not None:
+      if pgid is None or not _pgid_alive(pgid):
+        break
+      time.sleep(0.05)
+    else:
+      time.sleep(0.001)
 
 
 class ManagerProcess(ABC):
   daemon = False
   should_run: Callable[[bool, Params, car.CarParams], bool]
   proc: Process | None = None
+  pgid: int | None = None
   enabled = True
   name = ""
   shutting_down = False
@@ -66,11 +101,26 @@ class ManagerProcess(ABC):
   def start(self) -> None:
     pass
 
+  def _set_process_group(self) -> None:
+    if self.proc is None or self.proc.pid is None:
+      return
+    pid = self.proc.pid
+    try:
+      os.setpgid(pid, pid)
+    except (ProcessLookupError, PermissionError):
+      pass
+    self.pgid = pid
+
+  def _is_group_alive(self) -> bool:
+    if self.proc is None:
+      return False
+    return self.proc.exitcode is None or (self.pgid is not None and _pgid_alive(self.pgid))
+
   def stop(self, retry: bool = True, block: bool = True, sig: signal.Signals | None = None) -> int | None:
     if self.proc is None:
       return None
 
-    if self.proc.exitcode is None:
+    if self._is_group_alive():
       if not self.shutting_down:
         cloudlog.info(f"killing {self.name}")
         if sig is None:
@@ -81,20 +131,24 @@ class ManagerProcess(ABC):
         if not block:
           return None
 
-      join_process(self.proc, 5)
+      join_process(self.proc, 5, pgid=self.pgid)
 
-      # If process failed to die send SIGKILL
-      if self.proc.exitcode is None and retry:
+      # If process or any child in its group failed to die, send SIGKILL
+      if self._is_group_alive() and retry:
         cloudlog.info(f"killing {self.name} with SIGKILL")
         self.signal(signal.SIGKILL)
-        self.proc.join()
+        if self.proc.exitcode is None:
+          self.proc.join()
+        if self.pgid is not None:
+          join_process(self.proc, 5, pgid=self.pgid)
 
     ret = self.proc.exitcode
     cloudlog.info(f"{self.name} is dead with {ret}")
 
-    if self.proc.exitcode is not None:
+    if not self._is_group_alive():
       self.shutting_down = False
       self.proc = None
+      self.pgid = None
 
     return ret
 
@@ -102,19 +156,22 @@ class ManagerProcess(ABC):
     if self.proc is None:
       return
 
-    # Don't signal if already exited
-    if self.proc.exitcode is not None and self.proc.pid is not None:
-      return
-
     # Can't signal if we don't have a pid
     if self.proc.pid is None:
       return
 
+    # Don't signal if leader and process group already exited
+    if not self._is_group_alive():
+      return
+
     cloudlog.info(f"sending signal {sig} to {self.name}")
-    if os.getpgid(self.proc.pid) == self.proc.pid:
-      os.killpg(self.proc.pid, sig)
-    else:
-      os.kill(self.proc.pid, sig)
+    try:
+      if self.pgid is not None:
+        os.killpg(self.pgid, sig)
+      else:
+        os.kill(self.proc.pid, sig)
+    except ProcessLookupError:
+      pass
 
   def get_process_state_msg(self):
     state = log.ManagerState.ProcessState.new_message()
@@ -150,6 +207,7 @@ class NativeProcess(ManagerProcess):
     cloudlog.info(f"starting process {self.name}")
     self.proc = Process(name=self.name, target=self.launcher, args=(self.cmdline, cwd, self.name))
     self.proc.start()
+    self._set_process_group()
     self.shutting_down = False
 
 
@@ -174,6 +232,7 @@ class PythonProcess(ManagerProcess):
     cloudlog.info(f"starting python {self.module}")
     self.proc = Process(name=self.name, target=self.launcher, args=(self.module, self.name))
     self.proc.start()
+    self._set_process_group()
     self.shutting_down = False
 
 
