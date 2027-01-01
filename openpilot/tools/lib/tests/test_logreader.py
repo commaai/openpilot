@@ -4,7 +4,6 @@ import io
 import shutil
 import tempfile
 import os
-import unittest
 import requests
 
 from openpilot.common.test import OpenpilotTestCase
@@ -106,9 +105,9 @@ class TestLogReader(OpenpilotTestCase):
     (f"https://useradmin.comma.ai/?onebox={TEST_ROUTE}", ALL_SEGS),
     (f"https://useradmin.comma.ai/?onebox={TEST_ROUTE.replace('/', '|')}", ALL_SEGS),
     (f"https://useradmin.comma.ai/?onebox={TEST_ROUTE.replace('/', '%7C')}", ALL_SEGS),
-  ])
-  @unittest.skip("this got flaky. internet tests are stupid.")
-  def test_indirect_parsing(self, identifier, expected):
+  ], names=("identifier", "expected"))
+  def test_indirect_parsing(self, mocker, identifier, expected):
+    mocker.patch("openpilot.tools.lib.route.get_max_seg_number_cached", return_value=NUM_SEGS - 1)
     parsed = parse_indirect(identifier)
     sr = SegmentRange(parsed)
     assert list(sr.seg_idxs) == expected, identifier
