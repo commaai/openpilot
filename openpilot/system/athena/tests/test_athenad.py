@@ -500,7 +500,12 @@ class TestAthenadMethods(OpenpilotTestCase):
     socket_thread = threading.Thread(target=echo_socket.run)
     socket_thread.start()
 
+    mock_ws.settimeout(30)  # as create_connection leaves it
+
     athenad.startLocalProxy('ws://localhost:1234', port)
+    # a stalled handshake can't hold an rpc worker forever, the open connection still blocks
+    assert mock_create_connection.call_args.kwargs['timeout'] is not None
+    assert mock_ws.sock.gettimeout() is None
 
     ws_recv.put_nowait(b'ping')
     try:
