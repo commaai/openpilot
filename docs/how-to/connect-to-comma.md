@@ -4,10 +4,7 @@ A comma device is a normal [Linux](https://github.com/commaai/agnos-builder) com
 
 ## Serial Console
 
-On the comma 3X, the serial console is accessible from the main OBD-C port, forwarded through the panda.
-Access it using `panda/scripts/som_debug.sh`.
-
-comma four also exposes a serial console, albeit through an internal debug connector. Dedicated debug hardware coming soon to the comma shop.
+comma four exposes a serial console through an internal debug connector. Dedicated debug hardware coming soon to the comma shop.
 
 Login to the default user with:
 
