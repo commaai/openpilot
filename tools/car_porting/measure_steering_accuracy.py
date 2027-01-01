@@ -39,14 +39,13 @@ class SteeringAccuracyTool:
     self.msg_cnt += 1
 
     lateralControlState = sm['controlsState'].lateralControlState
-    control_type = list(lateralControlState.to_dict().keys())[0]
-    control_state = lateralControlState.__getattr__(control_type)
+    control_state = getattr(lateralControlState, lateralControlState.which())
 
     v_ego = sm['carState'].vEgo
-    active = sm['controlsState'].active
+    active = sm['carControl'].latActive
     steer = sm['carOutput'].actuatorsOutput.torque
     standstill = sm['carState'].standstill
-    steer_limited_by_safety = abs(sm['carControl'].actuators.torque - sm['carControl'].actuatorsOutput.torque) > 1e-2
+    steer_limited_by_safety = abs(sm['carControl'].actuators.torque - steer) > 1e-2
     overriding = sm['carState'].steeringPressed
     changing_lanes = sm['modelV2'].meta.laneChangeState != 0
     model_points = sm['modelV2'].position.y
@@ -128,12 +127,14 @@ if __name__ == "__main__":
         sm['carState'] = msg.carState
       elif msg.which() == 'carControl':
         sm['carControl'] = msg.carControl
+      elif msg.which() == 'carOutput':
+        sm['carOutput'] = msg.carOutput
       elif msg.which() == 'controlsState':
         sm['controlsState'] = msg.controlsState
       elif msg.which() == 'modelV2':
         sm['modelV2'] = msg.modelV2
 
-      if msg.which() == 'carControl' and 'carState' in sm and 'controlsState' in sm and 'modelV2' in sm:
+      if msg.which() == 'carControl' and all(s in sm for s in ('carState', 'carOutput', 'controlsState', 'modelV2')):
         tool.update(sm)
 
   else:
