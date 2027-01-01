@@ -25,8 +25,7 @@ env:
 
 jobs:
   preview:
-    if: false # tmp disable due to GH API rate limiting flakiness
-    #if: github.repository == 'commaai/openpilot'
+    if: github.repository == 'commaai/openpilot'
     name: preview
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -46,12 +45,16 @@ jobs:
           check-name: ${{ env.UI_JOB_NAME }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           allowed-conclusions: success
-          wait-interval: 20
+          wait-interval: 60
 
       - name: Getting workflow run ID
         id: get_run_id
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "run_id=$(curl https://api.github.com/repos/${{ github.repository }}/commits/${{ env.SHA }}/check-runs | jq -r '.check_runs[] | select(.name == "${{ env.UI_JOB_NAME }}") | .html_url | capture("(?<number>[0-9]+)") | .number')" >> $GITHUB_OUTPUT
+          run_id=$(gh api -X GET "repos/${{ github.repository }}/commits/${{ env.SHA }}/check-runs" -f check_name="$UI_JOB_NAME" \
+            --jq '.check_runs[0].html_url | capture("/runs/(?<id>[0-9]+)") | .id')
+          echo "run_id=$run_id" >> $GITHUB_OUTPUT
 
       - name: Getting proposed ui
         uses: dawidd6/action-download-artifact@b6e2e70617bc3265edd6dab6c906732b2f1ae151
@@ -119,7 +122,7 @@ jobs:
             python3 ${{ github.workspace }}/openpilot/selfdrive/ui/tests/diff/diff.py \
               "${{ github.workspace }}/pr_ui/${video}_master.mp4" \
               "${{ github.workspace }}/pr_ui/${video}_proposed.mp4" \
-              "${diff_name}.html" --basedir "$baseurl" --no-open || diff_exit_code=$?
+              "${diff_name}.html" --basedir "$baseurl" --no-open --summary "${{ runner.temp }}/${diff_name}_ranges.txt" || diff_exit_code=$?
 
             cp "${{ github.workspace }}/openpilot/selfdrive/ui/tests/diff/report/${diff_name}.html" "${{ github.workspace }}/pr_ui/"
             cp "${{ github.workspace }}/openpilot/selfdrive/ui/tests/diff/report/${diff_name}.mp4" "${{ github.workspace }}/pr_ui/"
@@ -129,7 +132,7 @@ jobs:
               BODY+="**${name}**: videos are identical, [diff report]($REPORT_URL)"$'\n'
             else
               DIFFS+=("$name")
-              BODY+="**${name}**: videos differ, [diff report]($REPORT_URL)"$'\n'
+              BODY+="**${name}**: videos differ at $(cat "${{ runner.temp }}/${diff_name}_ranges.txt" || true), [diff report]($REPORT_URL)"$'\n'
             fi
           done
 
