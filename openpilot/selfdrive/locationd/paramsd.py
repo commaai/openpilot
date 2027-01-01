@@ -133,11 +133,11 @@ class VehicleParamsLearner:
 
   def get_msg(self, valid: bool, debug: bool = False) -> capnp._DynamicStructBuilder:
     x = self.kf.x
-    P = np.sqrt(self.kf.P.diagonal())
-    if not np.all(np.isfinite(x)):
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(self.kf.P)) and np.all(self.kf.P.diagonal() >= 0)):
       cloudlog.error("NaN in vehicleParameters estimate. Resetting to default values")
       self.reset(self.kf.t)
       x = self.kf.x
+    P = np.sqrt(self.kf.P.diagonal())
 
     self.avg_angle_offset = np.clip(np.degrees(x[States.ANGLE_OFFSET].item()),
                                 self.avg_angle_offset - MAX_ANGLE_OFFSET_DELTA, self.avg_angle_offset + MAX_ANGLE_OFFSET_DELTA)
