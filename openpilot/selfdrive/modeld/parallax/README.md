@@ -140,6 +140,7 @@ V4.2.2 keeps V4.2.1's base stage and trains its personal stage again with the ta
 - V4.4.7: from the fine-tuned model of V4.4.5 again, two new rounds of practice in Shim, about 1,480 drives each, the same drives in both: the first driven by V4.4.6, the second by the first round's net. No drive of
   an older net. Practice counts as much as the owner's takeovers. In a third of the turns the teacher takes over only 8 to 12 ft beside the path; turns out of a stop begin before the stop; at 33 places the other
   cars come at another time. Same net and inputs
+- V4.4.8: Fine-tune DC1230a plus three rounds of practice in Shim (r449), on top of the same base as V4.4.7. The practice was driven after two Shim faults were mended: the stale steering while the teacher drove, and the swerve when the model got the wheel back
 
 The side view's net (weights with `side_new.*`, vision/sidenet.py): the newest history slot reads three pictures of each side strip (now, 0.5 s and
 0.2 s before) through a net of its own, which gives the head a root term and that slot's look cells. It runs on the comma's own GPU in a process of

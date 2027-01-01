@@ -1,8 +1,8 @@
 {
-  "name": "V4.4.7",
-  "id": "f31145631241",
-  "date": "2026-12-30",
-  "summary": "New simulator practice, counted in full, wider mistakes in turns. To go back: V4.4.6",
+  "name": "V4.4.8",
+  "id": "86ff7f71d06c",
+  "date": "2027-01-01",
+  "summary": "Fine-tune DC1230a + three rounds of practice in Shim. To go back: V4.4.7",
   "sections": [
     {
       "title": "watch for",
