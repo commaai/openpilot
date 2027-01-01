@@ -6,11 +6,11 @@ msgstr ""
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid " Steering torque response calibration is complete."
-msgstr " 스티어링 토크 응답 보정이 완료되었습니다."
+msgstr " 스티어링 토크 응답 캘리브레이션이 완료되었습니다."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid " Steering torque response calibration is {}% complete."
-msgstr " 스티어링 토크 응답 보정이 {}% 완료되었습니다."
+msgstr " 스티어링 토크 응답 캘리브레이션이 {}% 완료되었습니다."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid " Your device is pointed {:.1f}° {} and {:.1f}° {}."
@@ -42,11 +42,11 @@ msgstr "5G"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "<br><br>Steering lag calibration is complete."
-msgstr "<br><br>스티어링 지연 보정이 완료되었습니다."
+msgstr "<br><br>스티어링 지연 캘리브레이션이 완료되었습니다."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "<br><br>Steering lag calibration is {}% complete."
-msgstr "<br><br>스티어링 지연 보정이 {}% 완료되었습니다."
+msgstr "<br><br>스티어링 지연 캘리브레이션이 {}% 완료되었습니다."
 
 #: openpilot/selfdrive/ui/widgets/ssh_key.py
 msgid "ADD"
@@ -86,7 +86,7 @@ msgstr "정말 재시작하시겠습니까?"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Are you sure you want to reset calibration?"
-msgstr "정말 보정을 재설정하시겠습니까?"
+msgstr "정말 캘리브레이션을 재설정하시겠습니까?"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "Are you sure you want to uninstall?"
@@ -124,7 +124,7 @@ msgstr "연결 중..."
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Cabin Camera"
-msgstr ""
+msgstr "실내 카메라"
 
 #: openpilot/system/ui/widgets/confirm_dialog.py
 #: openpilot/system/ui/widgets/keyboard.py
@@ -328,7 +328,7 @@ msgstr "IP 주소"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Initial Max Speed"
-msgstr ""
+msgstr "최대 속도 기본값"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "Install Update"
@@ -348,11 +348,11 @@ msgstr "LTE"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "Lateral Maneuver Mode"
-msgstr ""
+msgstr "조향 테스트 모드"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "Longitudinal Maneuver Mode"
-msgstr "롱컨 기동 모드"
+msgstr "가감속 테스트 모드"
 
 #: openpilot/selfdrive/ui/onroad/hud_renderer.py
 msgid "MAX"
@@ -430,7 +430,7 @@ msgstr "장치를 귀하의 comma 계정에 페어링하세요"
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 #: openpilot/selfdrive/ui/widgets/setup.py
 msgid "Pair your device with comma connect (connect.comma.ai) and claim your comma prime offer."
-msgstr "장치를 comma connect(connect.comma.ai)와 페어링하고 comma 프라임 혜택을 받으세요."
+msgstr "장치를 comma connect(connect.comma.ai)와 페어링하고 comma prime 혜택을 받으세요."
 
 #: openpilot/selfdrive/ui/widgets/setup.py
 msgid "Please connect to Wi-Fi to complete initial pairing"
@@ -450,7 +450,7 @@ msgstr "종량제 셀룰러 연결 시 대용량 업로드 방지"
 
 #: openpilot/selfdrive/ui/layouts/settings/device.py
 msgid "Preview the cabin camera to ensure that driver monitoring has good visibility. (vehicle must be off)"
-msgstr ""
+msgstr "실내 카메라 미리보기로 운전자 모니터링 시야가 잘 확보되는지 확인합니다. (차량 전원이 꺼져 있어야 합니다)"
 
 #: openpilot/selfdrive/ui/widgets/pairing_dialog.py
 msgid "QR Code Error"
@@ -482,7 +482,7 @@ msgstr "재시작 및 업데이트"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Record and Upload Cabin Camera"
-msgstr ""
+msgstr "실내 카메라 녹화 및 업로드"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Record and Upload Microphone Audio"
@@ -498,7 +498,7 @@ msgstr "규제 정보"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Relaxed"
-msgstr "편안한"
+msgstr "컴포트"
 
 #: openpilot/selfdrive/ui/widgets/prime.py
 msgid "Remote access"
@@ -610,7 +610,7 @@ msgstr "제거"
 
 #: openpilot/selfdrive/ui/layouts/sidebar.py
 msgid "Unknown"
-msgstr "알수없음"
+msgstr "알 수 없음"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "Updates are only downloaded while the car is off."
@@ -622,7 +622,7 @@ msgstr "지금 업그레이드"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr ""
+msgstr "실내 카메라 데이터를 업로드하여 운전자 모니터링 알고리즘 개선에 도움을 주세요."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"
@@ -678,7 +678,7 @@ msgstr "확인 중..."
 
 #: openpilot/selfdrive/ui/widgets/prime.py
 msgid "comma prime"
-msgstr "comma 프라임"
+msgstr "comma prime"
 
 #: openpilot/system/ui/widgets/network.py
 msgid "default"
@@ -736,7 +736,7 @@ msgstr "지금"
 
 #: openpilot/selfdrive/ui/layouts/settings/developer.py
 msgid "openpilot Longitudinal Control (Alpha)"
-msgstr "openpilot 롱컨 제어(알파)"
+msgstr "openpilot 가감속 제어(알파)"
 
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "openpilot Unavailable"
@@ -760,11 +760,11 @@ msgstr "위"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "up to date, last checked never"
-msgstr "최신입니다. 마지막 확인: 없음"
+msgstr "소프트웨어가 최신 버전입니다. 마지막 확인: 없음"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "up to date, last checked {}"
-msgstr "최신입니다. 마지막 확인: {}"
+msgstr "소프트웨어가 최신 버전입니다. 마지막 확인: {}"
 
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "update available"
