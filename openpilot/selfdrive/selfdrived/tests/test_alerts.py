@@ -11,7 +11,10 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import Alert, EVENTS, ET
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationType
 from openpilot.selfdrive.test.process_replay.process_replay import CONFIGS
+from openpilot.system.hardware.chestnut.status import ChestnutStatus
+from openpilot.system.updated.updated import HOURS_NO_CONNECTIVITY_PROMPT, ROUTES_NO_CONNECTIVITY_MAX, Updater
 
 AlertSize = log.SelfdriveState.AlertSize
 
@@ -94,3 +97,20 @@ class TestAlerts(OpenpilotTestCase):
       written_alert = params.get(a)
       assert "a"*i == written_alert['extra']
       assert alert["text"] == written_alert['text']
+
+  def test_offroad_alerts_extras(self, mocker):
+    extras = {a: alert["extras"] for a, alert in self.offroad_alerts.items() if "extras" in alert}
+    assert extras["Offroad_ExcessiveActuation"] == sorted(ExcessiveActuationType)
+
+    params = Params()
+    params.put("RouteCount", ROUTES_NO_CONNECTIVITY_MAX, block=True)
+    params.put("UptimeOnroad", (HOURS_NO_CONNECTIVITY_PROMPT + 0.1) * 60 * 60, block=True)
+    Updater().set_params(False, 1, None)
+    assert params.get("Offroad_ConnectivityNeededPrompt")["extra"] == extras["Offroad_ConnectivityNeededPrompt"][-1]
+
+    set_alert = mocker.Mock()
+    for power in ({}, {"power_lost": True}, {"power_lost": True, "power_unavailable": True}, {"power_lost": True, "power_restored": True}):
+      status = ChestnutStatus()
+      vars(status).update(power, pcie_failed=True)
+      status.update(True, "", [], False, False, None, None, set_alert)
+    assert {c.args[2] for c in set_alert.call_args_list if c.args[0] == "Offroad_ChestnutPcieUnavailable"} == set(extras["Offroad_ChestnutPcieUnavailable"])
