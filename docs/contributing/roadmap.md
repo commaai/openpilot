@@ -1,6 +1,6 @@
 # Roadmap
 
-This is the roadmap for the next major openpilot releases. Also check out
+For upcoming releases and ongoing work, see:
 
 * [Milestones](https://github.com/commaai/openpilot/milestones) for minor releases
 * [Projects](https://github.com/commaai/openpilot/projects?query=is%3Aopen) for shorter-term projects not tied to releases
@@ -9,9 +9,4 @@ This is the roadmap for the next major openpilot releases. Also check out
 
 ## openpilot 1.0
 
-openpilot 1.0 will feature a fully end-to-end driving policy.
-
-* End-to-end longitudinal control in Chill mode
-* Driver monitoring with sleep detection
-* Rolling updates/releases pushed out by CI
-* [panda safety 1.0](https://github.com/orgs/commaai/projects/27)
+openpilot 1.0 was released on December 15, 2026. See the [release notes](https://blog.comma.ai/1.0release/) for what shipped.
