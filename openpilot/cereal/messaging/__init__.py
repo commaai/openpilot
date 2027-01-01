@@ -154,8 +154,9 @@ class FrequencyTracker:
     if self.prev_time > 1e-5:
       dt = cur_time - self.prev_time
 
-      self.avg_dt.add_value(dt)
-      self.recent_avg_dt.add_value(dt)
+      if dt > 0.0:
+        self.avg_dt.add_value(dt)
+        self.recent_avg_dt.add_value(dt)
 
     self.prev_time = cur_time
 
