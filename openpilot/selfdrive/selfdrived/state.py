@@ -58,7 +58,10 @@ class StateMachine:
 
         # PRE ENABLING
         elif self.state == State.preEnabled:
-          if not events.contains(ET.PRE_ENABLE):
+          if events.contains(ET.SOFT_DISABLE):
+            self.state = State.disabled
+            self.current_alert_types.append(ET.SOFT_DISABLE)
+          elif not events.contains(ET.PRE_ENABLE):
             self.state = State.enabled
           else:
             self.current_alert_types.append(ET.PRE_ENABLE)
