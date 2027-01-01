@@ -77,12 +77,11 @@ openpilot/tools/replay/replay <route-name>
 cd openpilot/selfdrive/ui && ./ui.py
 ```
 
-## Work with plotjuggler
-If you want to use replay with plotjuggler, you can stream messages by running:
+## Plot logs
+To plot any log field of a route (carState, controlsState, ...), open the route in cabana:
 
 ```bash
-openpilot/tools/replay/replay <route-name>
-openpilot/tools/plotjuggler/juggle.py --stream
+openpilot/tools/cabana/cabana <route-name> --layout tuning
 ```
 
 ## watch3

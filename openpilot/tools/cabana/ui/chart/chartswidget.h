@@ -72,6 +72,9 @@ public:
   size_t chartCount() const { return charts_.size(); }
   void showChart(const MessageId &id, const cabana::Signal *sig, bool show, bool merge);
   inline bool hasSignal(const MessageId &id, const cabana::Signal *sig) { return findChart(id, sig) != nullptr; }
+  void showLogSeries(const std::string &path, bool show, bool merge);
+  bool hasLogSeries(const std::string &path);
+  bool loadLayout(const std::string &file, std::string *error);
   std::vector<std::string> serializeChartIds() const;
   void restoreChartsFromIds(const std::vector<std::string> &chart_ids);
   std::string whatsThis() const;
@@ -90,6 +93,8 @@ private:
   void splitChart(ChartView *chart);
   ImRect chartVisibleRect(ChartView *chart);
   void eventsMerged(const MessageEventsMap &new_events);
+  void logSeriesMerged(const std::vector<int> &changed);
+  void removeCanSignals();
   void updateState();
   void zoomReset();
   void startChartDrag(ChartView *chart, const ImVec2 &global_pos);
@@ -120,6 +125,7 @@ private:
 
   std::vector<std::unique_ptr<ChartView>> charts_;
   std::unordered_map<int, std::vector<ChartView *>> tab_charts_;
+  std::unordered_map<int, std::string> tab_names_;
   TabBar tabbar_;
   ChartsContainer charts_container_{this};
   ImGuiWindow *charts_scroll_ = nullptr;  // the scroll area child window

@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <future>
 
+#include "json11/json11.hpp"
+#include "common/util.h"
 #include "tools/cabana/settings.h"
 #include "tools/cabana/ui/chart/chart.h"
 #include "tools/cabana/ui/icons.h"
@@ -34,8 +36,9 @@ ChartsWidget::ChartsWidget() {
   display_range_ = std::make_pair(can->minSeconds(), can->minSeconds() + max_chart_range_);
   range_slider_.setValue(max_chart_range_);
 
-  connections_.push_back(dbc()->fileChanged.connect([this]() { removeAll(); }));
+  connections_.push_back(dbc()->fileChanged.connect([this]() { removeCanSignals(); }));
   connections_.push_back(can->eventsMerged.connect([this](const MessageEventsMap &events) { eventsMerged(events); }));
+  connections_.push_back(can->logSeriesMerged.connect([this](const std::vector<int> &changed) { logSeriesMerged(changed); }));
   connections_.push_back(can->msgsReceived.connect([this](const std::set<MessageId> *, bool) { updateState(); }));
   connections_.push_back(can->seeking.connect([this](double) { updateState(); }));
   connections_.push_back(can->timeRangeChanged.connect([this](const auto &) { updateState(); }));
@@ -85,6 +88,7 @@ void ChartsWidget::removeTab(int index) {
     removeChart(c);
   }
   tab_charts_.erase(id);
+  tab_names_.erase(id);
   tabbar_.removeTab(index);
   updateTabBar();
 }
@@ -92,7 +96,9 @@ void ChartsWidget::removeTab(int index) {
 void ChartsWidget::updateTabBar() {
   for (int i = 0; i < tabbar_.count(); ++i) {
     const auto &charts_in_tab = tab_charts_[tabbar_.tabData(i)];
-    tabbar_.setTabText(i, "Tab " + std::to_string(i + 1) + " (" + std::to_string((int)charts_in_tab.size()) + ")");
+    auto name = tab_names_.find(tabbar_.tabData(i));
+    const std::string title = name != tab_names_.end() ? name->second : "Tab " + std::to_string(i + 1);
+    tabbar_.setTabText(i, title + " (" + std::to_string((int)charts_in_tab.size()) + ")");
   }
 }
 
@@ -102,6 +108,16 @@ void ChartsWidget::eventsMerged(const MessageEventsMap &new_events) {
     futures.push_back(ThreadPool::instance().run([c = c.get(), &new_events]() { c->updateSeries(nullptr, &new_events); }));
   }
   for (auto &f : futures) f.get();
+}
+
+void ChartsWidget::logSeriesMerged(const std::vector<int> &changed) {
+  for (auto &c : charts_) c->updateLogSeries(changed);
+}
+
+void ChartsWidget::removeCanSignals() {
+  std::vector<ChartView *> all;
+  for (auto &c : charts_) all.push_back(c.get());
+  for (auto c : all) c->removeIf([](auto &s) { return !isLogSeriesId(s.msg_id); });
 }
 
 void ChartsWidget::zoomReset() {
@@ -296,13 +312,89 @@ void ChartsWidget::splitChart(ChartView *src_chart) {
   }
 }
 
+void ChartsWidget::showLogSeries(const std::string &path, bool show, bool merge) {
+  LogSeriesStore &store = can->logSeries();
+  const int index = show ? store.ensure(path) : store.find(path);
+  if (index < 0) return;
+  showChart(MessageId{.source = LOG_SOURCE, .address = (uint32_t)index}, store.signal(index), show, merge);
+}
+
+bool ChartsWidget::hasLogSeries(const std::string &path) {
+  const int index = can->logSeries().find(path);
+  return index >= 0 && hasSignal(MessageId{.source = LOG_SOURCE, .address = (uint32_t)index}, can->logSeries().signal(index));
+}
+
+static std::optional<CabanaColor> parseHexColor(const std::string &hex) {
+  unsigned int rgb = 0;
+  if (hex.size() != 7 || hex[0] != '#' || sscanf(hex.c_str() + 1, "%06x", &rgb) != 1) return std::nullopt;
+  return CabanaColor((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+}
+
+bool ChartsWidget::loadLayout(const std::string &file, std::string *error) {
+  std::string err;
+  const json11::Json root = json11::Json::parse(util::read_file(file), err);
+  if (!err.empty() || !root["tabs"].is_array() || root["tabs"].array_items().empty()) {
+    *error = "Failed to read layout " + file;
+    return false;
+  }
+
+  removeAll();
+  tab_names_.clear();
+  LogSeriesStore &store = can->logSeries();
+  int skipped = 0;
+  bool first_tab = true;
+  for (const json11::Json &tab : root["tabs"].array_items()) {
+    if (!first_tab) newTab();
+    first_tab = false;
+    tab_names_[tabbar_.tabData(tabbar_.currentIndex())] = tab["name"].string_value();
+
+    std::function<void(const json11::Json &)> add_pane = [&](const json11::Json &node) {
+      if (node["children"].is_array()) {
+        for (const auto &child : node["children"].array_items()) add_pane(child);
+        return;
+      }
+      const std::string kind = node["kind"].string_value();
+      if (!kind.empty() && kind != "plot") {
+        ++skipped;
+        return;
+      }
+      ChartView *chart = nullptr;
+      for (const auto &curve : node["curves"].array_items()) {
+        const std::string &name = curve["name"].string_value();
+        if (name.empty() || name[0] != '/' || !curve["custom_python"].is_null()) {
+          ++skipped;
+          continue;
+        }
+        std::string path = name;
+        if (curve["transform"].string_value() == "derivative") {
+          path += ":deriv";
+          if (curve["derivative_dt"].number_value() > 0) path += "=" + utils::toString(curve["derivative_dt"].number_value());
+        } else if (curve["transform"].string_value() == "scale") {
+          path += ":scale=" + utils::toString(curve["scale"].is_number() ? curve["scale"].number_value() : 1.0) +
+                  ":offset=" + utils::toString(curve["offset"].number_value());
+        }
+        if (!chart) chart = createChart(charts_.size());
+        const int index = store.ensure(path);
+        chart->addSignal(MessageId{.source = LOG_SOURCE, .address = (uint32_t)index}, store.signal(index),
+                         parseHexColor(curve["color"].string_value()));
+      }
+    };
+    add_pane(tab["root"]);
+  }
+  tabbar_.setCurrentIndex(std::clamp(root["current_tab_index"].int_value(), 0, tabbar_.count() - 1));
+  updateTabBar();
+  updateState();
+  if (skipped > 0) *error = std::to_string(skipped) + " custom math series and non-plot panes were skipped";
+  return true;
+}
+
 std::vector<std::string> ChartsWidget::serializeChartIds() const {
   std::vector<std::string> chart_ids;
   for (auto &c : charts_) {
     std::string ids;
     for (const auto &s : c->signals()) {
       if (!ids.empty()) ids += ',';
-      ids += s.msg_id.toString() + "|" + s.sig->name;
+      ids += (isLogSeriesId(s.msg_id) ? std::string("log") : s.msg_id.toString()) + "|" + s.sig->name;
     }
     chart_ids.push_back(ids);
   }
@@ -316,6 +408,10 @@ void ChartsWidget::restoreChartsFromIds(const std::vector<std::string> &chart_id
     for (const auto &part : utils::split(chart_id, ',')) {
       const size_t sep = part.find('|');
       if (sep == std::string::npos) continue;
+      if (part.substr(0, sep) == "log") {
+        showLogSeries(part.substr(sep + 1), true, index++ > 0);
+        continue;
+      }
       MessageId msg_id = MessageId::fromString(part.substr(0, sep));
       if (auto *msg = dbc()->msg(msg_id))
         if (auto *sig = msg->sig(part.substr(sep + 1)))

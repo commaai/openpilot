@@ -1,4 +1,5 @@
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include "tools/cabana/core/heatmap.h"
 #include "tools/cabana/dbc/dbcmanager.h"
 #include "tools/cabana/routes.h"
+#include "tools/cabana/streams/logseries.h"
 #include "tools/cabana/ui/qtstate.h"
 #include "tools/cabana/ui/threadpool.h"
 #include "tools/cabana/ui/chart/downsample.h"
@@ -436,7 +438,83 @@ void test_heatmap_counts() {
   REQUIRE(HeatmapCounts(0).bits.empty());
 }
 
+static LogSeries makeSeries(const std::string &path, std::vector<double> times, std::vector<double> values) {
+  return LogSeries{.path = path, .times = std::move(times), .values = std::move(values)};
+}
+
+void test_log_series_store() {
+  LogSeriesStore store;
+  const int speed = store.ensure("/carState/vEgo");
+  REQUIRE(store.series(speed).times.empty());
+  REQUIRE(store.signal(speed)->name == "/carState/vEgo");
+  REQUIRE(store.ensure("/carState/vEgo") == speed);
+  const int accel = store.ensure("/carState/vEgo:deriv");
+  const int scaled = store.ensure("/carState/vEgo:scale=2:offset=1");
+  REQUIRE(store.find("/carState/vEgo:deriv") == accel);
+
+  std::vector<LogSeries> later;
+  later.push_back(makeSeries("/carState/vEgo", {2.0, 3.0}, {4.0, 6.0}));
+  auto changed = store.merge(std::move(later));
+  REQUIRE(std::count(changed.begin(), changed.end(), speed) == 1);
+  REQUIRE(std::count(changed.begin(), changed.end(), accel) == 1);
+  REQUIRE(std::count(changed.begin(), changed.end(), scaled) == 1);
+  std::vector<LogSeries> earlier;
+  earlier.push_back(makeSeries("/carState/vEgo", {0.0, 1.0}, {0.0, 2.0}));
+  store.merge(std::move(earlier));
+  REQUIRE(store.series(speed).times == std::vector<double>({0.0, 1.0, 2.0, 3.0}));
+  REQUIRE(store.series(speed).values == std::vector<double>({0.0, 2.0, 4.0, 6.0}));
+
+  REQUIRE(store.series(accel).times == std::vector<double>({1.0, 2.0, 3.0}));
+  REQUIRE(store.series(accel).values == std::vector<double>({2.0, 2.0, 2.0}));
+  REQUIRE(store.series(scaled).values == std::vector<double>({1.0, 5.0, 9.0, 13.0}));
+  REQUIRE(store.signal(speed)->precision == 0);
+
+  LogSeries a = makeSeries("/deviceState/networkType", {0.0, 1.0}, {0.0, 1.0});
+  a.text = true;
+  a.enum_names = {"wifi", "cell4G"};
+  LogSeries b = makeSeries("/deviceState/networkType", {2.0, 3.0}, {0.0, 1.0});
+  b.text = true;
+  b.enum_names = {"cell4G", "none"};
+  std::vector<LogSeries> batch_a, batch_b;
+  batch_a.push_back(std::move(a));
+  batch_b.push_back(std::move(b));
+  store.merge(std::move(batch_a));
+  store.merge(std::move(batch_b));
+  const int net = store.find("/deviceState/networkType");
+  REQUIRE(store.series(net).enum_names == std::vector<std::string>({"wifi", "cell4G", "none"}));
+  REQUIRE(store.series(net).values == std::vector<double>({0.0, 1.0, 1.0, 2.0}));
+  REQUIRE(store.signal(net)->formatValue(2.0) == "none");
+}
+
+void test_log_series_extract() {
+  LogReader log;
+  REQUIRE(log.load(TEST_RLOG_URL));
+  REQUIRE(!log.events.empty());
+  const uint64_t begin = log.events.front().mono_time;
+  auto batch = LogSeriesStore::extract(log.events, begin);
+  LogSeriesStore store;
+  store.merge(std::move(batch));
+
+  const int speed = store.find("/carState/vEgo");
+  REQUIRE(speed >= 0);
+  const LogSeries &s = store.series(speed);
+  REQUIRE(s.times.size() > 1000);
+  REQUIRE(std::is_sorted(s.times.begin(), s.times.end()));
+  REQUIRE(s.times.front() >= 0 && s.times.back() < 70);
+  REQUIRE(*std::max_element(s.values.begin(), s.values.end()) > 1.0);
+
+  const int state = store.find("/controlsState/longControlState");
+  REQUIRE(state >= 0 && store.series(state).times.size() > 1000);
+  REQUIRE(store.signal(state)->formatValue(0) == "off");
+  for (size_t i = 0; i < store.size(); ++i) {
+    REQUIRE(store.series(i).path.rfind("/can/", 0) != 0);
+    REQUIRE(store.series(i).path.rfind("/sendcan/", 0) != 0);
+  }
+}
+
 void test_cabana_core() {
+  test_log_series_store();
+  test_log_series_extract();
   test_heatmap_counts();
   test_pixel_envelope();
   test_format_seconds();
