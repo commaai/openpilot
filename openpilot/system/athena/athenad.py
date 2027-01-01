@@ -60,6 +60,9 @@ LOCAL_PORT_WHITELIST = {22, }  # SSH
 LOG_ATTR_NAME = 'user.upload'
 LOG_ATTR_VALUE_MAX_UNIX_TIME = int.to_bytes(2147483647, 4, sys.byteorder)
 RECONNECT_TIMEOUT_S = 70
+# idle offroad on cellular, hang up and let the modem sleep; athena wakes us via a doorbell the modem holds (ModemDoorbell)
+SLEEP_IDLE_S = 60
+DOORBELL_WAIT_S = 30
 
 RETRY_DELAY = 10  # seconds
 MAX_RETRY_COUNT = 30  # Try for at most 5 minutes if upload fails immediately
@@ -78,6 +81,7 @@ UPLOAD_TOS = 0x20  # CS1, low priority background traffic
 SSH_TOS = 0x90  # AF42, DSCP of 36/HDD_LINUX_AC_VI with the minimum delay flag
 
 NetworkType = log.DeviceState.NetworkType
+CELL_NETWORK_TYPES = (NetworkType.cell2G, NetworkType.cell3G, NetworkType.cell4G, NetworkType.cell5G)
 
 UploadFileDict = dict[str, str | int | float | bool]
 UploadItemDict = dict[str, str | bool | int | float | dict[str, str]]
@@ -155,6 +159,7 @@ log_recv_queue: Queue[str] = queue.Queue()
 cancelled_uploads: set[str] = set()
 
 cur_upload_items: dict[int, UploadItem | None] = {}
+last_active = 0.0  # last RPC from athena, or last time we couldn't sleep
 
 send_seq = itertools.count()
 def send_queue_push(data: str, priority: int) -> None:
@@ -206,6 +211,31 @@ def get_route_source() -> str | None:
     return None
 
 
+def can_sleep() -> bool:
+  params = Params()
+  network_type = HARDWARE.get_network_type()
+  if not (params.get_bool("IsOffroad") and network_type in CELL_NETWORK_TYPES):
+    return False
+  metered = HARDWARE.get_network_metered(network_type)
+  return not (any(t.name == "ws_proxy" for t in threading.enumerate()) or params.get_bool("IsLiveStreaming") or
+              any(list(cur_upload_items.values())) or any(i.allow_cellular or not metered for i in list(upload_queue.queue)))
+
+
+def sleep_until_woken(rings: int, exit_event: threading.Event) -> None:
+  params = Params()
+  route_source = get_route_source()
+  for i in itertools.count():  # the ring often, the rest every 5 s
+    if i % 150 == 0:  # asleep is not offline
+      params.put("LastAthenaPingTime", int(time.monotonic() * 1e9))
+    if exit_event.wait(0.2):
+      break
+    state = HARDWARE.get_modem_state()
+    if (state.get("doorbell_rings") != rings or state.get("doorbell") is not True or
+        (i % 25 == 0 and (not can_sleep() or get_route_source() != route_source))):
+      break
+  cloudlog.event("athenad.wake")
+
+
 def die_with_parent() -> None:
   if sys.platform == "linux":
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
@@ -217,7 +247,7 @@ def fork(target: Callable, *args) -> multiprocessing.process.BaseProcess:
   return process
 
 
-def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
+def run_session(ws_uri: str, dongle_id: str, retries: int, sleep_rings) -> None:
   # each connection gets a fresh process. killing it, like on a network change, drops all of its sockets and threads at once
   die_with_parent()
   start = time.monotonic()
@@ -234,7 +264,7 @@ def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
 
   end_event = threading.Event()
   threads = [
-    threading.Thread(target=ws_manage, args=(ws, end_event), name='ws_manage'),
+    threading.Thread(target=ws_manage, args=(ws, end_event, sleep_rings), name='ws_manage'),
     threading.Thread(target=ws_recv, args=(ws, end_event), name='ws_recv'),
     threading.Thread(target=ws_send, args=(ws, end_event), name='ws_send'),
     threading.Thread(target=upload_handler, args=(end_event,), name='upload_handler'),
@@ -254,13 +284,16 @@ def run_session(ws_uri: str, dongle_id: str, retries: int) -> None:
 
 
 def jsonrpc_handler(end_event: threading.Event) -> None:
+  global last_active
   while not end_event.is_set():
     try:
       data = recv_queue.get(timeout=1)
       msg = loads(data)
       if is_call(msg):
         cloudlog.event("athena.jsonrpc_handler.call_method", data=data)
+        last_active = time.monotonic()
         send_queue_push(handle(msg, dispatcher), SEND_PRIORITY_HIGH)
+        last_active = time.monotonic()
       elif is_response(msg):
         log_recv_queue.put_nowait(data)
       else:
@@ -802,8 +835,8 @@ def startLocalProxy(remote_ws_uri: str, local_port: int) -> dict[str, int]:
 
     proxy_end_event = threading.Event()
     threads = [
-      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event)),
-      threading.Thread(target=ws_proxy_send, args=(ws, local_sock, csock, proxy_end_event))
+      threading.Thread(target=ws_proxy_recv, args=(ws, local_sock, ssock, proxy_end_event), name="ws_proxy"),
+      threading.Thread(target=ws_proxy_send, args=(ws, local_sock, csock, proxy_end_event), name="ws_proxy"),
     ]
     for thread in threads:
       thread.start()
@@ -1047,10 +1080,13 @@ def ws_send(ws: WebSocket, end_event: threading.Event) -> None:
       end_event.set()
 
 
-def ws_manage(ws: WebSocket, end_event: threading.Event) -> None:
+def ws_manage(ws: WebSocket, end_event: threading.Event, sleep_rings) -> None:
+  """sleep_rings is shared with main: when it hangs up to sleep, the doorbell's ring count at that point."""
+  global last_active
   params = Params()
   onroad_prev = None
   sock = ws.sock
+  last_active = time.monotonic()
 
   while True:
     onroad = not params.get_bool("IsOffroad")
@@ -1068,6 +1104,27 @@ def ws_manage(ws: WebSocket, end_event: threading.Event) -> None:
           sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, 7 if onroad else 30)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 7 if onroad else 10)
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 2 if onroad else 3)
+
+    if not can_sleep():
+      last_active = time.monotonic()
+    elif time.monotonic() >= last_active + SLEEP_IDLE_S:
+      dongle_id = params.get("DongleId")
+      token = Api(dongle_id).get_token({'identity': f'{dongle_id}/doorbell'}, expiry_hours=7*24)
+      params.put("ModemDoorbell", f"{ATHENA_HOST}/ws/v2/{dongle_id}/doorbell {token}", block=True)
+      state: dict = {}
+      asked = time.monotonic()
+      for _ in range(DOORBELL_WAIT_S):  # still connected while AGNOS opens it
+        if (state := HARDWARE.get_modem_state()).get("doorbell") is True or end_event.wait(1):
+          break
+      if state.get("doorbell") is True and last_active < asked and not end_event.is_set():
+        sleep_rings.value = state.get("doorbell_rings", 0)
+        cloudlog.event("athenad.sleep", rings=sleep_rings.value)
+        end_event.set()
+        with suppress(OSError):
+          sock.shutdown(socket.SHUT_RDWR)  # athena must not send to a sleeping modem
+        break
+      params.remove("ModemDoorbell")
+      last_active = time.monotonic()  # try again after another idle minute
 
     if end_event.wait(5):
       break
@@ -1087,6 +1144,8 @@ def main(exit_event: threading.Event | None = None):
   params = Params()
   dongle_id = params.get("DongleId")
   ws_uri = ATHENA_HOST + "/ws/v2/" + dongle_id
+  sleep_rings = multiprocessing.Value('q', -1)  # set by a session that hung up to sleep
+  params.remove("ModemDoorbell")  # in case we died asleep
 
   # this process only supervises, it has no threads so forking is safe
   session = route_source = None
@@ -1097,13 +1156,15 @@ def main(exit_event: threading.Event | None = None):
       if (new_source := get_route_source()) != route_source:
         route_source, conn_retries = new_source, 0  # a new network starts over without backoff
 
-      session, started = fork(run_session, ws_uri, dongle_id, conn_retries), time.monotonic()
+      session, started = fork(run_session, ws_uri, dongle_id, conn_retries, sleep_rings), time.monotonic()
       retry_at = math.inf
       # back off once the session ends, but reconnect right away when the network changes
       while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(0.1):
         if not clip_worker.is_alive():
           clip_worker = fork(video_clips.worker)
         if retry_at == math.inf and not session.is_alive():
+          if sleep_rings.value >= 0:
+            break
           # a connection that ends right away, like the server closing it, still backs off
           conn_retries = 0 if session.exitcode == 0 and time.monotonic() - started > 10 else conn_retries + 1
           if conn_retries:
@@ -1111,6 +1172,10 @@ def main(exit_event: threading.Event | None = None):
           retry_at = time.monotonic() + backoff(conn_retries)
       session.kill()
       session.join()
+      if sleep_rings.value >= 0:
+        sleep_until_woken(sleep_rings.value, exit_event)
+        sleep_rings.value = -1
+      params.remove("ModemDoorbell")  # also after a session that died while asking for it
   finally:
     for process in (session, clip_worker):
       if process is not None:

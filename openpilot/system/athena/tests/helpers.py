@@ -38,7 +38,7 @@ class MockApi:
   def __init__(self, dongle_id):
     pass
 
-  def get_token(self):
+  def get_token(self, *args, **kwargs):
     return "fake-token"
 
 
