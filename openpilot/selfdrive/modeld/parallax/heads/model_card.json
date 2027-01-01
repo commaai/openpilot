@@ -1,8 +1,8 @@
 {
-  "name": "V4.4.7",
-  "id": "f31145631241",
-  "date": "2026-12-30",
-  "summary": "New simulator practice, counted in full, wider mistakes in turns. To go back: V4.4.6",
+  "name": "V4.4.8a",
+  "id": "bc197348e3ca",
+  "date": "2026-12-31",
+  "summary": "Newest driving data, fine-tuned, no simulator practice. To go back: V4.4.7",
   "sections": [
     {
       "title": "watch for",
