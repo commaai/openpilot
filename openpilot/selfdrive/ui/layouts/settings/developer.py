@@ -185,7 +185,8 @@ class DeveloperLayout(Widget):
   def _on_alpha_long_enabled(self, state: bool):
     if state:
       def confirm_callback(result: DialogResult):
-        if result == DialogResult.CONFIRM:
+        # Check engaged again in case it changed while the dialog was open
+        if not ui_state.engaged and result == DialogResult.CONFIRM:
           self._params.put_bool("AlphaLongitudinalEnabled", True, block=True)
           self._params.put_bool("OnroadCycleRequested", True, block=True)
           self._update_toggles()

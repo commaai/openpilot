@@ -192,6 +192,10 @@ class DeveloperLayoutMici(NavScroller):
 
   def _on_alpha_long_enabled(self, state: bool):
     def do_toggle(_state: bool):
+      # Check engaged again in case it changed while the page was open
+      if ui_state.engaged:
+        return
+
       ui_state.params.put_bool("AlphaLongitudinalEnabled", _state, block=True)
       restart_needed_callback()
       self._update_toggles()
