@@ -2,7 +2,6 @@
 import sys
 import numpy as np
 import matplotlib.pyplot as plt
-from sklearn import linear_model
 from opendbc.car.toyota.values import STEER_THRESHOLD
 
 from openpilot.tools.lib.logreader import LogReader
@@ -45,9 +44,9 @@ def get_eps_factor(lr, plot=False):
   if len(cmds) < MIN_SAMPLES:
     raise Exception("too few samples found in route")
 
-  lm = linear_model.LinearRegression(fit_intercept=False)
-  lm.fit(np.array(cmds).reshape(-1, 1), eps)
-  scale_factor = 1. / lm.coef_[0]
+  # least squares fit through the origin
+  coef = np.linalg.lstsq(np.array(cmds).reshape(-1, 1), np.array(eps), rcond=None)[0]
+  scale_factor = 1. / coef[0]
 
   if plot:
     plt.plot(np.array(eps) * scale_factor)
