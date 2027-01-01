@@ -28,7 +28,7 @@ def can_printer(bus, max_msg, ascii_decode):
         x = binascii.hexlify(msgs[_addr][-1]).decode('ascii')
         freq = len(msgs[_addr]) / (time.monotonic() - start)
         if max_msg is None or _addr < max_msg:
-          dd += f"{_addr:04X}({_addr:4d})({len(msgs[_addr]):6d})({freq:3}dHz) {x.ljust(20)} {a}\n"
+          dd += f"{_addr:04X}({_addr:4d})({len(msgs[_addr]):6d})({freq:3.0f}Hz) {x.ljust(20)} {a}\n"
       print(dd)
       lp = time.monotonic()
 
