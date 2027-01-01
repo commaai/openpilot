@@ -2,10 +2,10 @@
 
 import argparse
 from collections import defaultdict
-from opendbc.car.debug.format_fingerprints import format_brand_fw_versions
 
-from opendbc.car.fingerprints import MIGRATION
+from opendbc.car.fingerprints import FW_VERSIONS, MIGRATION
 from opendbc.car.fw_versions import MODEL_TO_BRAND, match_fw_to_car
+from opendbc.car.structs import CarParams
 from openpilot.tools.lib.logreader import LogReader, ReadMode
 
 if __name__ == "__main__":
@@ -29,17 +29,23 @@ if __name__ == "__main__":
     assert len(matches) == 1, f"Unable to auto-determine platform, matches: {matches}"
     platform = list(matches)[0]
 
-  print("Attempting to add fw version for:", platform)
-
-  fw_versions: dict[str, dict[tuple, list[bytes]]] = defaultdict(lambda: defaultdict(list))
   brand = MODEL_TO_BRAND[platform]
+  ecu_name = {v: k for k, v in CarParams.Ecu.schema.enumerants.items()}
+
+  fw_versions: dict[tuple, set[bytes]] = defaultdict(set)
+  for key, versions in FW_VERSIONS.get(platform, {}).items():
+    fw_versions[key] |= set(versions)
 
   for fw in CP.carFw:
     if fw.brand == brand and not fw.logging:
-      addr = fw.address
       subAddr = None if fw.subAddress == 0 else fw.subAddress
-      key = (fw.ecu.raw, addr, subAddr)
+      fw_versions[(fw.ecu.raw, fw.address, subAddr)].add(fw.fwVersion)
 
-      fw_versions[platform][key].append(fw.fwVersion)
-
-  format_brand_fw_versions(brand, fw_versions)
+  print(f"FW versions for {platform}, update opendbc/car/{brand}/fingerprints.py with:\n")
+  print(f"  CAR.{platform}: {{")
+  for (ecu, addr, subAddr), versions in fw_versions.items():
+    print(f"    (Ecu.{ecu_name[ecu]}, {addr:#x}, {subAddr if subAddr is None else hex(subAddr)}): [")
+    for version in sorted(versions):
+      print(f"      {version!r},")
+    print("    ],")
+  print("  },")
