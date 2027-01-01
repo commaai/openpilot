@@ -86,8 +86,8 @@ UploadFilesToUrlResponse = dict[str, int | list[UploadItemDict] | list[str]]
 
 # param validators for RPC inputs
 DATA_PATH = r'(?!.*\.\.)[\w\-.][\w\-./]*'  # relative to log root
-UPLOAD_URL = regex(r'https?://[\x21-\x7e]+')
-UPLOAD_HEADERS = dict_of(regex(r'[\w\-]+'), regex(r'[\x20-\x7e]*'))
+UPLOAD_URL = regex(r'https://commaincoming\.blob\.core\.windows\.net/[\x21-\x7e]+')
+UPLOAD_HEADERS = dict_of(one_of('x-ms-blob-type'), one_of('BlockBlob'))
 UPLOAD_ID = regex(r'[0-9a-f]{40}')
 CLIP_FILENAME = regex(r'[\w\-][\w\-.]*')
 UPLOAD_FILE = struct({"fn": regex(DATA_PATH), "url": UPLOAD_URL, "headers": UPLOAD_HEADERS},
@@ -370,9 +370,21 @@ def upload_handler(end_event: threading.Event) -> None:
       finish_upload(tid)
 
 
+def _within_log_root(path: str) -> bool:
+  log_root = os.path.realpath(Paths.log_root())
+  return os.path.commonpath([log_root, os.path.realpath(path)]) == log_root
+
+
 def _do_upload(upload_item: UploadItem, callback: Callable | None = None) -> requests.Response:
   path = upload_item.path
   compress = False
+
+  if not UPLOAD_URL(upload_item.url):
+    raise ValueError("upload URL not allowed")
+  if not UPLOAD_HEADERS(upload_item.headers):
+    raise ValueError("upload headers not allowed")
+  if not _within_log_root(path) or not _within_log_root(strip_zst_extension(path)):
+    raise ValueError("upload path outside log root")
 
   # If file does not exist, but does exist without the .zst extension we will compress on the fly
   if not os.path.exists(path) and os.path.exists(strip_zst_extension(path)):
@@ -385,7 +397,8 @@ def _do_upload(upload_item: UploadItem, callback: Callable | None = None) -> req
     response = UPLOAD_SESS.put(upload_item.url,
                                data=CallbackReader(stream, callback, content_length) if callback else stream,
                                headers={**upload_item.headers, 'Content-Length': str(content_length)},
-                               timeout=30)
+                               timeout=30,
+                               allow_redirects=False)
     return response
   finally:
     if stream:
@@ -695,6 +708,9 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
   for file in files:
     path = os.path.join(Paths.log_root(), file.fn)
     if not os.path.exists(path) and not os.path.exists(strip_zst_extension(path)):
+      failed.append(file.fn)
+      continue
+    if not _within_log_root(path) or not _within_log_root(strip_zst_extension(path)):
       failed.append(file.fn)
       continue
 
