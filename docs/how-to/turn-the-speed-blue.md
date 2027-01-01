@@ -3,7 +3,7 @@
 
 In 30 minutes, we'll get an openpilot development environment set up on your computer and make some changes to openpilot's UI.
 
-And if you have a comma four, we'll deploy the change to your device for testing.
+And if you have a comma four, we'll deploy the change to your device for testing. The comma four's UI doesn't show the current speed, so you'll change the lane line color instead (see step 3).
 
 ## 1. Set up your development environment
 
@@ -30,8 +30,8 @@ We'll run the `replay` tool with the demo route to get data streaming for testin
 # in terminal 1
 openpilot/tools/replay/replay --demo
 
-# in terminal 2
-./openpilot/selfdrive/ui/ui.py
+# in terminal 2 (BIG=1 opens the comma 3X UI, which shows the speed)
+BIG=1 ./openpilot/selfdrive/ui/ui.py
 ```
 
 The openpilot UI should launch and show a replay of the demo route.
@@ -66,13 +66,22 @@ Change `COLORS.white` to make it **blue** instead of white. A nice soft blue is 
 + rl.draw_text_ex(self._font_bold, speed_text, speed_pos, FONT_SIZES.current_speed, 0, rl.Color(0x80, 0x80, 0xFF, 255))
 ```
 
+**On a comma four**, change the lane line color in `openpilot/selfdrive/ui/mici/onroad/model_renderer.py` instead:
+
+```diff
+- UIStatus.ENGAGED: rl.Color(0, 255, 64, 255),
++ UIStatus.ENGAGED: rl.Color(128, 128, 255, 255),
+```
+
+Then run the UI without `BIG=1` to see the blue lane lines.
+
 ---
 
 ## 4. Re-run the UI
 
 After making changes, re-run the UI to see your new UI:
 ```bash
-./openpilot/selfdrive/ui/ui.py
+BIG=1 ./openpilot/selfdrive/ui/ui.py
 ```
 ![](https://blog.comma.ai/img/blue_speed_ui.png)
 
