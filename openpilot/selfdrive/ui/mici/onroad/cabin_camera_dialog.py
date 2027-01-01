@@ -314,10 +314,7 @@ class BaseCabinCameraDialog(Widget):
 
 
 class CabinCameraDialog(NavWidget, BaseCabinCameraDialog):
-  def __init__(self):
-    super().__init__()
-    # TODO: this can grow unbounded, should be given some thought
-    device.add_interactive_timeout_callback(gui_app.pop_widget)
+  pass
 
 
 if __name__ == "__main__":
