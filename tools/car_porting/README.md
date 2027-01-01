@@ -17,12 +17,13 @@ Example:
 
 ### [tools/car_porting/auto_fingerprint.py](/tools/car_porting/auto_fingerprint.py)
 
-Given a route and platform, automatically inserts FW fingerprints from the platform into the correct place in fingerprints.py
+Given a route and platform, prints the platform's FW versions with the ones from the route added, ready to paste into the brand's fingerprints.py
 
 Example:
 ```bash
-> python3 tools/car_porting/auto_fingerprint.py '1bbe6bf2d62f58a8|2022-07-14--17-11-43' 'OUTBACK'
-Attempting to add fw version for:  OUTBACK
+> python3 tools/car_porting/auto_fingerprint.py '1bbe6bf2d62f58a8|2022-07-14--17-11-43' 'SUBARU_OUTBACK'
+FW versions for SUBARU_OUTBACK, update opendbc/car/subaru/fingerprints.py with:
+...
 ```
 
 ### [openpilot/selfdrive/car/tests/test_car_interfaces.py](/openpilot/selfdrive/car/tests/test_car_interfaces.py)
