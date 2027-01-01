@@ -185,7 +185,7 @@ void VideoWriter::write_audio(uint8_t *data, int len, long long timestamp, int s
 }
 
 void VideoWriter::encode_and_write_audio_frame(AVFrame* frame) {
-  if (!remuxing || !audio_codec_ctx) return;
+  if (!header_written || !audio_codec_ctx) return;
   int send_result = avcodec_send_frame(audio_codec_ctx, frame); // encode frame
   if (send_result >= 0) {
     AVPacket *pkt = av_packet_alloc();
@@ -226,7 +226,7 @@ VideoWriter::~VideoWriter() {
       encode_and_write_audio_frame(NULL); // flush encoder
       avcodec_free_context(&this->audio_codec_ctx);
     }
-    int err = av_write_trailer(this->ofmt_ctx);
+    int err = this->header_written ? av_write_trailer(this->ofmt_ctx) : 0;  // crashes without a header
     if (err != 0) LOGE("av_write_trailer failed %d", err);
     avcodec_free_context(&this->codec_ctx);
     if (this->audio_frame) av_frame_free(&this->audio_frame);
