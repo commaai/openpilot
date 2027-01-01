@@ -263,6 +263,10 @@ def create_adv_maneuvers(kwargs):
 
 
 class TestLongitudinalControl(OpenpilotTestCase):
+  def test_constant_speed_lead(self):
+    maneuver = Maneuver("constant speed lead", duration=1., lead_relevancy=True, speed_lead_values=[20., 20.])
+    assert (maneuver.model_a_lead == 0.).all()
+
   @parameterized.expand([m for force_decel in (True, False) for m in create_maneuvers({"force_decel": force_decel})],
                         ids=lambda m: f"{m.title}_force_decel_{m.force_decel}")
   def test_maneuver(self, maneuver):
