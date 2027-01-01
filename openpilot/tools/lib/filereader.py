@@ -24,7 +24,7 @@ def internal_source_available(url: str) -> bool:
       s.settimeout(0.5)
       s.connect((hostname, port))
     return True
-  except (socket.gaierror, ConnectionRefusedError):
+  except OSError:
     pass
   return False
 
