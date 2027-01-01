@@ -13,7 +13,8 @@ class _MessageConverter:
   """Cache schema field handles and destination columns for one service.
 
   Read directly into columns instead of building and flattening a dictionary for
-  every message. Union branches are initialized only when they are active.
+  every message. Union branches are initialized only when they are active, and
+  inactive branches are filled with None so every column stays aligned with "t".
   """
   def __init__(self, schema, group, prefix=""):
     self.schema = schema
@@ -21,6 +22,7 @@ class _MessageConverter:
     self.prefix = prefix
     self.fields = [self._field(name) for name in schema.non_union_fields]
     self.union_fields = {}
+    self.rows = 0
 
   def _field(self, name):
     field = self.schema.fields[name]
@@ -32,12 +34,29 @@ class _MessageConverter:
       dest = self.group[key] = []
     return field, kind, dest
 
+  @staticmethod
+  def _pad_field(field, n):
+    _, kind, dest = field
+    if kind == 'struct':
+      dest.pad(n)
+    else:
+      dest.extend([None] * n)
+
+  def pad(self, n):
+    for field in (*self.fields, *self.union_fields.values()):
+      self._pad_field(field, n)
+    self.rows += n
+
   def append(self, message):
     fields = self.fields
     if self.schema.union_fields:
       name = message.which()
       if name not in self.union_fields:
         self.union_fields[name] = self._field(name)
+        self._pad_field(self.union_fields[name], self.rows)
+      for other_name, other_field in self.union_fields.items():
+        if other_name != name:
+          self._pad_field(other_field, 1)
       fields = [self.union_fields[name], *fields]
     for field, kind, dest in fields:
       value = message._get_by_field(field)
@@ -49,6 +68,7 @@ class _MessageConverter:
         elif kind == 'enum':
           value = str(value)
         dest.append(value)
+    self.rows += 1
 
 
 def potentially_ragged_array(arr, dtype=None, **kwargs):
