@@ -38,7 +38,6 @@ def cycle_alerts(duration=200, is_metric=False):
 
   # debug alerts
   alerts = [
-    #(EventName.highCpuUsage, ET.NO_ENTRY),
     #(EventName.lowMemory, ET.PERMANENT),
     #(EventName.overheat, ET.PERMANENT),
     #(EventName.outOfSpace, ET.PERMANENT),
@@ -57,6 +56,9 @@ def cycle_alerts(duration=200, is_metric=False):
   sm = messaging.SubMaster(['deviceState', 'pandaStates', 'narrowRoadCameraState', 'modelV2', 'extrinsicsCalibration',
                             'driverMonitoringState', 'longitudinalPlan', 'deviceMotion',
                             'managerState'] + cameras)
+  # SubMaster data is read-only, make the services we modify writable
+  for s in ('deviceState', 'modelV2', 'managerState', 'extrinsicsCalibration'):
+    sm.data[s] = sm.data[s].as_builder()
 
   pm = messaging.PubMaster(['selfdriveState', 'pandaStates', 'deviceState'])
 
@@ -95,9 +97,10 @@ def cycle_alerts(duration=200, is_metric=False):
         sm.valid[s] = random.random() > prob
         sm.freq_ok[s] = random.random() > prob
 
-      a = events.create_alerts([et, ], [CP, CS, sm, is_metric, 0])
+      a = events.create_alerts([et, ], [CP, CS, sm, is_metric, 0, log.LongitudinalPersonality.standard])
       AM.add_many(frame, a)
-      alert = AM.process_alerts(frame, [])
+      AM.process_alerts(frame, [])
+      alert = AM.current_alert
       print(alert)
       for _ in range(duration):
         dat = messaging.new_message('selfdriveState')
