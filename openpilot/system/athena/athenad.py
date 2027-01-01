@@ -698,10 +698,13 @@ def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlRespo
       failed.append(file.fn)
       continue
 
-    # Skip item if already in queue
+    # Skip item if already uploading, replace it if queued: its URL may have expired, or it may now allow cellular
     url = file.url.split('?')[0]
-    if any(url == item['url'].split('?')[0] for item in listUploadQueue()):
-      continue
+    with UploadQueueCache.lock:  # so the upload handler can't take the queued one meanwhile
+      same_file = [item for item in listUploadQueue() if url == item['url'].split('?')[0]]
+      if any(item['current'] for item in same_file):
+        continue
+      cancelled_uploads.update(item['id'] for item in same_file)
 
     item = UploadItem(
       path=path,
