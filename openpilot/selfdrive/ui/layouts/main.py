@@ -26,7 +26,6 @@ class MainLayout(Widget):
 
     self._sidebar = Sidebar()
     self._current_mode = MainState.HOME
-    self._prev_onroad = False
 
     # Initialize layouts
     self._home_layout = HomeLayout()
@@ -52,7 +51,6 @@ class MainLayout(Widget):
       gui_app.push_widget(self._onboarding_window)
 
   def _render(self, _):
-    self._handle_onroad_transition()
     self._render_main_content()
 
   def _setup_callbacks(self):
@@ -66,6 +64,7 @@ class MainLayout(Widget):
       layout.set_click_callback(self._on_onroad_clicked)
 
     device.add_interactive_timeout_callback(self._set_mode_for_state)
+    ui_state.add_offroad_transition_callback(self._handle_onroad_transition)
     ui_state.add_on_body_changed_callbacks(self._on_body_changed)
 
   def _update_layout_rects(self):
@@ -75,10 +74,10 @@ class MainLayout(Widget):
     self._content_rect = rl.Rectangle(self._rect.x + x_offset, self._rect.y, self._rect.width - x_offset, self._rect.height)
 
   def _handle_onroad_transition(self):
-    if ui_state.started != self._prev_onroad:
-      self._prev_onroad = ui_state.started
-
-      self._set_mode_for_state()
+    # An open dialog would cover the road view
+    if ui_state.started:
+      gui_app.pop_widgets_to(self)
+    self._set_mode_for_state()
 
   def _set_mode_for_state(self):
     # Don't go onroad if body, home is onroad
