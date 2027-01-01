@@ -13,7 +13,7 @@ from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp
+from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp, same_vehicle
 
 BLOCK_SIZE = 100
 BLOCK_NUM = 50
@@ -369,8 +369,8 @@ def retrieve_initial_lag(params: Params, CP: car.CarParams):
     try:
       with log.Event.from_bytes(last_lag_data) as last_lag_msg, car.CarParams.from_bytes(last_carparams_data) as last_CP:
         ld = last_lag_msg.lateralDelay
-        if last_CP.carFingerprint != CP.carFingerprint:
-          raise Exception("Car model mismatch")
+        if not same_vehicle(last_CP, CP):
+          raise Exception("Car model or VIN mismatch")
 
         lag, valid_blocks, status, version = ld.lateralDelayEstimate, ld.validBlocks, ld.status, ld.version
         assert valid_blocks <= BLOCK_NUM, "Invalid number of valid blocks"
