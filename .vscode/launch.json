@@ -7,7 +7,7 @@
       "description": "Select the process to debug",
       "options": [
         "openpilot/selfdrive/controls/controlsd.py",
-        "openpilot/system/timed/timed.py",
+        "openpilot/system/timed.py",
         "openpilot/tools/sim/run_bridge.py"
       ]
     },
@@ -16,7 +16,7 @@
       "type": "pickString",
       "description": "Select the process to debug",
       "options": [
-        "openpilot/selfdrive/ui/ui"
+        "openpilot/system/loggerd/loggerd"
       ]
     },
     {
