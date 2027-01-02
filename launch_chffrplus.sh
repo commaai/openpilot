@@ -23,26 +23,6 @@ function agnos_init {
       "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
     done
   fi
-
-  # boot cDSP and mount its firmware (AGNOS >= 21.1 no longer does either, agnos-builder #814)
-  if [ -e /sys/kernel/boot_cdsp/boot ]; then
-    CDSP_STATE=$(grep -lx cdsp /sys/bus/msm_subsys/devices/*/name 2>/dev/null | sed 's/name$/state/;q')
-    if [ -n "$CDSP_STATE" ] && [ "$(< "$CDSP_STATE")" != "ONLINE" ]; then
-      echo 1 | sudo tee /sys/kernel/boot_cdsp/boot >/dev/null
-      for _ in $(seq 500); do [ "$(< "$CDSP_STATE")" = "ONLINE" ] && break; sleep 0.02; done
-    fi
-    if [ ! -f /dsp/cdsp/fastrpc_shell_3 ] && [ ! -f /tmp/dsp_firmware/cdsp/fastrpc_shell_3 ]; then
-      mkdir -p /tmp/dsp_firmware
-      SLOTS="_a _b"; grep -q "androidboot.slot_suffix=_b" /proc/cmdline && SLOTS="_b _a"
-      for s in $SLOTS; do
-        DEV=$(grep -lx "PARTNAME=dsp$s" /sys/class/block/sd*/uevent 2>/dev/null | sed 's|.*/\(sd[^/]*\)/uevent|/dev/\1|;q')
-        if [ -n "$DEV" ] && sudo mount -t ext4 -o ro,noload,nosuid,nodev "$DEV" /tmp/dsp_firmware; then
-          [ -f /tmp/dsp_firmware/cdsp/fastrpc_shell_3 ] && break
-          sudo umount /tmp/dsp_firmware 2>/dev/null || true
-        fi
-      done
-    fi
-  fi
 }
 
 function launch {

@@ -1,10 +1,11 @@
 """Springbok's vision on the compute DSP (cDSP) through stock tinygrad ops_dsp.
 
-launch_chffrplus.sh boots the cDSP and mounts its firmware partition; this module ensures testsig, opens the DSP, verifies a known answer, and runs frames.
+Boots the cDSP and mounts its firmware partition if needed (AGNOS >= 21.1), ensures testsig, opens the DSP, verifies a known answer, and runs frames.
 """
 import contextlib
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -37,6 +38,34 @@ class VisionResult(NamedTuple):
   tag: Any         # what came with the image
   raw: np.ndarray  # [32, 512] uint16 with one scale and zero (Vision.scale, Vision.zero)
   dsp_time: float
+
+
+def ensure_dsp() -> Path:
+  """Boot cDSP and mount its firmware partition if needed (AGNOS >= 21.1, agnos-builder #814)."""
+  if Path("/sys/kernel/boot_cdsp/boot").exists():
+    state = next((p.with_name("state") for p in Path("/sys/bus/msm_subsys/devices").glob("*/name") if p.read_text().strip() == "cdsp"), None)
+    if state is not None and state.read_text().strip() != "ONLINE":
+      subprocess.run(["sudo", "tee", "/sys/kernel/boot_cdsp/boot"], input=b"1\n", stdout=subprocess.DEVNULL, check=True)
+      for _ in range(500):
+        if state.read_text().strip() == "ONLINE":
+          break
+        time.sleep(0.02)
+      else:
+        raise RuntimeError(f"cDSP failed to come online (state={state.read_text().strip()!r})")
+  if (shell := next((p for p in SHELL_PATHS if p.is_file()), None)) is None:
+    mnt = SHELL_PATHS[1].parents[1]
+    mnt.mkdir(parents=True, exist_ok=True)
+    slots = ("_b", "_a") if "androidboot.slot_suffix=_b" in Path("/proc/cmdline").read_text() else ("_a", "_b")
+    for s in slots:
+      dev = next((f"/dev/{p.parent.name}" for p in Path("/sys/class/block").glob("sd*/uevent") if f"PARTNAME=dsp{s}" in p.read_text().splitlines()), None)
+      if dev and subprocess.run(["sudo", "mount", "-t", "ext4", "-o", "ro,noload,nosuid,nodev", dev, str(mnt)], check=False).returncode == 0:
+        if SHELL_PATHS[1].is_file():
+          break
+        subprocess.run(["sudo", "umount", str(mnt)], check=False)
+    shell = next((p for p in SHELL_PATHS if p.is_file()), None)
+  if shell is None:
+    raise RuntimeError("DSP firmware not found (expected /dsp or /tmp/dsp_firmware)")
+  return shell
 
 
 def ensure_testsig() -> Path:
@@ -98,9 +127,7 @@ class Vision:
     dev, program, inited = None, None, False
     try:
       t = time.monotonic()
-      shell = next((p for p in SHELL_PATHS if p.is_file()), None)
-      if shell is None:
-        raise RuntimeError("DSP firmware not found (expected /dsp or /tmp/dsp_firmware; run launch_openpilot.sh)")
+      shell = ensure_dsp()
       sig = ensure_testsig()
       dev = DSP(shell)
       lib = self.arrays["lib"].tobytes()
