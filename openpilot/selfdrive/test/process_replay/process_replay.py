@@ -508,11 +508,11 @@ CONFIGS = [
   ProcessConfig(
     proc_name="locationd",
     pubs=[
-      "cameraOdometry", "accelerometer", "gyroscope", "extrinsicsCalibration", "carState"
+      "modelV2", "cameraOdometry", "accelerometer", "gyroscope", "extrinsicsCalibration", "carState"
     ],
     subs=["deviceMotion"],
     ignore=["logMonoTime"],
-    should_recv_callback=MessageBasedRcvCallback("cameraOdometry"),
+    should_recv_callback=MessageBasedRcvCallback("modelV2"),
     tolerance=NUMPY_TOLERANCE,
     processing_time=0.01,
   ),

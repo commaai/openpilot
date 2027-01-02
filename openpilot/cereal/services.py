@@ -60,7 +60,7 @@ _services: dict[str, tuple] = {
   "ubloxRaw": (True, 20.),
   "deviceMotion": (True, 20., 4),
   "vehicleParameters": (True, 20., 5),
-  "cameraOdometry": (True, 20., 10),
+  "cameraOdometry": (True, 10., 5),
   "thumbnail": (True, 1 / 60., 1),
   "onroadEvents": (True, 1., 1),
   "carParams": (True, 0.02, 1),

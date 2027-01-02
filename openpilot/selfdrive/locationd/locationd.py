@@ -27,7 +27,7 @@ YAWRATE_CROSS_ERR_CHECK_FACTOR = 30
 INPUT_INVALID_LIMIT = 10.0  # 0.5 s of bad inputs at the 20 Hz reference rate
 INPUT_INVALID_RECOVERY = 10.0 # ~10 secs to resume after exceeding allowed bad inputs by one
 POSENET_STD_INITIAL_VALUE = 10.0
-POSENET_STD_HIST_HALF = 20
+POSENET_STD_HIST_HALF = round(1. * SERVICE_LIST['cameraOdometry'].frequency)  # 1 s
 CAM_ODO_POSE_DELAY = 0.1 # dependent on the vision model context frames and temporal frequency (current model is 5 fps with 2 context frames)
 CAM_ODO_ROT_STD_MULT = 10
 CAM_ODO_TRANS_STD_MULT = 4
@@ -268,7 +268,8 @@ def main():
   SIMULATION = bool(int(os.getenv("SIMULATION", "0")))
 
   pm = messaging.PubMaster(['deviceMotion'])
-  sm = messaging.SubMaster(['carState', 'extrinsicsCalibration', 'cameraOdometry'], poll='cameraOdometry')
+  # cameraOdometry comes at 10 Hz and is used once; deviceMotion goes out at 20 Hz with modelV2, the learners behind it rely on that
+  sm = messaging.SubMaster(['carState', 'extrinsicsCalibration', 'cameraOdometry', 'modelV2'], poll='modelV2')
   # separate sensor sockets for efficiency
   sensor_sockets = [messaging.sub_sock(which, timeout=20) for which in ['accelerometer', 'gyroscope']]
   sensor_alive, sensor_valid, sensor_recv_time = defaultdict(bool), defaultdict(bool), defaultdict(float)
@@ -327,7 +328,7 @@ def main():
     else:
       filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
 
-    if sm.updated["cameraOdometry"]:
+    if sm.updated["modelV2"]:
       critical_service_inputs_valid = all(observation_input_invalid[s] < input_invalid_threshold[s] for s in critical_services)
       inputs_valid = sm.all_valid() and critical_service_inputs_valid
       sensors_valid = sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)

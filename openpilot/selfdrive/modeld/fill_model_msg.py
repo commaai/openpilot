@@ -3,6 +3,7 @@ import fastcapnp as capnp
 import numpy as np
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta
+from openpilot.selfdrive.modeld.delay import FRAME_STEP
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -73,7 +74,8 @@ def fill_driving_model_data(msg: capnp._DynamicStructBuilder, modelv2_send: capn
 def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, np.ndarray], action: log.ModelDataV2.Action,
                    publish_state: PublishState, vipc_frame_id: int, vipc_frame_id_extra: int,
                    frame_id: int, frame_drop: float, timestamp_eof: int, model_execution_time: float,
-                   valid: bool) -> None:
+                   valid: bool, new_result: bool = True) -> None:
+  # new_result: False for the second message of a result
   frame_age = frame_id - vipc_frame_id if frame_id > vipc_frame_id else 0
   frame_drop_perc = frame_drop * 100
   msg.valid = valid
@@ -148,7 +150,8 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
   meta.hardBrakePredicted = hard_brake_predicted.item()
 
   # confidence
-  if vipc_frame_id % (2*ModelConstants.MODEL_RUN_FREQ) == 0:
+  # every 2 s. Only every FRAME_STEP-th camera frame comes here, even or odd ones
+  if new_result and vipc_frame_id % (2*ModelConstants.MODEL_RUN_FREQ) < FRAME_STEP:
     # any disengage prob
     brake_disengage_probs = net_output_data['meta'][0,Meta.BRAKE_DISENGAGE]
     gas_disengage_probs = net_output_data['meta'][0,Meta.GAS_DISENGAGE]

@@ -1,23 +1,17 @@
 #!/usr/bin/env python3
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, cast
-import base64
-import ctypes
+"""Runs comma's big driving model Springbok on the comma four itself: vision on the DSP (80 ms), policy on the GPU (22 ms), 10 Hz.
+
+  main thread     every 2nd camera frame: warp on the GPU -> image history -> vision thread (dsp.py)
+  policy thread   vision's features -> policy on the GPU, meanwhile the small heads on the CPU -> cameraOdometry
+                  policy's result -> modelV2, and a second modelV2 50 ms later (delay.py)
+
+Vision works on one image while the policy works on the one before.
+If the DSP or the GPU fails, modeld ends and modelV2 stops: there is no other model to fall back to.
+"""
+import atexit
 import gc
-from functools import cached_property
 import os
-os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
-os.environ.setdefault('AM_POWER_LIMIT', '100')
-from tinygrad.device import Buffer, Device
-from tinygrad.dtype import DType, dtypes
-from tinygrad.engine.realize import run_linear
 from tinygrad.tensor import Tensor
-from tinygrad.helpers import round_up
-from tinygrad.uop.ops import UOp
-if TYPE_CHECKING:
-  from tinygrad.runtime.ops_amd import AMDDevice
-import math
-import pickle
 import threading
 import time
 import numpy as np
@@ -25,31 +19,32 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.cereal.messaging import PubMaster, SubMaster
-from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType
-from msgq.visionipc import VisionIpcClient, VisionBuf
+from msgq.visionipc import VisionIpcClient
 from opendbc.car.car_helpers import get_demo_car_params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
-from openpilot.common.hardware.usb import cable_connected, usb_host_connected
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
-from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
+from openpilot.selfdrive.modeld.delay import FRAME_STEP, MAX_AGE, ImageHistory, message, next_frame
+from openpilot.selfdrive.modeld.dsp import Vision, VisionResult
+from openpilot.selfdrive.modeld.gpu_policy import Policy, gpu_priority
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
-from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, wait_for_chestnut
+from openpilot.selfdrive.modeld.helpers import load_arrays, load_model
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
 LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
-BIG_MODEL_TIMEOUT = 60
+POLICY_TIMEOUT_MS = 200
+WARP_PRIORITY = 1  # of its GPU context: the DSP waits for the warp, it goes before the policy (4) and driver monitoring (8)
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -80,52 +75,6 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                 shouldStop=bool(stop))
 
 
-class ChestnutGpuState:
-  # GPU metrics require modeld's GPU context
-  def __init__(self, pm: PubMaster, big: bool):
-    self.pm = pm
-    self.big = big
-    self.valid = True
-    self.sends = 0
-    self.metrics = {}
-
-  @cached_property
-  def power_limit(self) -> int:
-    smu = cast("AMDDevice", Device["AMD"]).iface.dev_impl.smu
-    return smu._send_msg(smu.smu_mod.PPSMC_MSG_GetPptLimit, 0, read_back_arg=True, timeout=100)
-
-  def send(self) -> None:
-    msg = messaging.new_message('chestnutGpuState')
-    state = msg.chestnutGpuState
-    self.sends += 1
-    if self.big and "AMD" in Device._opened_devices and self.sends % 100 == 1:
-      try:
-        smu = cast("AMDDevice", Device["AMD"]).iface.dev_impl.smu
-        metrics_t = smu.smu_mod.SmuMetricsExternal_t
-        smu._send_msg(smu.smu_mod.PPSMC_MSG_TransferTableSmu2Dram, smu.smu_mod.TABLE_SMU_METRICS, timeout=100)
-        metrics_buf = bytearray(smu.adev.vram.view(smu.driver_table_paddr, ctypes.sizeof(metrics_t))[:])
-        metrics = metrics_t.from_buffer(metrics_buf).SmuMetrics
-        self.metrics = {'tempC': metrics.AvgTemperature[smu.smu_mod.TEMP_HOTSPOT],
-                        'memoryTempC': metrics.AvgTemperature[smu.smu_mod.TEMP_MEM],
-                        'powerDrawW': metrics.AverageSocketPower,
-                        'powerLimitW': self.power_limit,
-                        'gpuUsagePercent': metrics.AverageGfxActivity,
-                        'gpuClockMhz': metrics.AverageGfxclkFrequencyPostDs,
-                        'fanSpeedRpm': metrics.AvgFanRpm}
-        self.valid = True
-      except Exception:
-        if self.valid:
-          cloudlog.exception("chestnut state read failed")
-        self.valid = False
-        self.metrics.clear()
-    if self.big:
-      for k, v in self.metrics.items():
-        setattr(state, k, v)
-
-    msg.valid = not self.big or (self.valid and bool(self.metrics))
-    self.pm.send('chestnutGpuState', msg)
-
-
 class FrameMeta:
   frame_id: int = 0
   timestamp_sof: int = 0
@@ -136,129 +85,105 @@ class FrameMeta:
       self.frame_id, self.timestamp_sof, self.timestamp_eof = vipc.frame_id, vipc.timestamp_sof, vipc.timestamp_eof
 
 
-def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
-  view = buffer.view(math.prod(shape) * dtype.itemsize, offset).ensure_allocated()
-  return Tensor(UOp.from_buffer(view, dtype)).reshape(shape)
+class Warp:
+  """both cameras -> the model's view [2, 6, 128, 256], uint8, on the GPU"""
+  def __init__(self, cam_w: int, cam_h: int):
+    jits = load_model(f'driving_warp_{cam_w}x{cam_h}')
+    self.run_warp = jits['run']
+    self.warp_inputs = {k: Tensor(np.zeros(shape, dtype=dtype), device=dev).realize()
+                        for k, (shape, dtype, dev) in jits['input_specs'].items()}
+    self.frames = np.frombuffer(self.warp_inputs['input_frame']._buffer().as_memoryview(allow_zero_copy=True),
+                                dtype=np.uint8).reshape(jits['input_specs']['input_frame'][0])
+    self.tfm = np.frombuffer(self.warp_inputs['M_inv']._buffer().as_memoryview(allow_zero_copy=True), dtype=np.float32).reshape(2, 3, 3)
+    self.frame_copy_size = self.frames.shape[1]
+    self.run([np.zeros(self.frame_copy_size, dtype=np.uint8)] * 2, [np.eye(3, dtype=np.float32)] * 2)  # the first run is slower
+
+  def run(self, frames: list[np.ndarray], transforms: list[np.ndarray]) -> np.ndarray:
+    for i in range(2):
+      np.copyto(self.frames[i], frames[i][:self.frame_copy_size])
+      self.tfm[i] = transforms[i]
+    return self.run_warp(**self.warp_inputs).numpy()
 
 
-def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
-  fn, externs = Tensor.export(tensor)
-  linked = Tensor.link(Tensor.compile(fn), externs)
+VISION_HEADS = ('lane_lines', 'lane_lines_prob', 'road_edges', 'meta', 'desire_pred', 'pose', 'wide_from_device_euler', 'road_transform')
 
-  def copy():
-    run_linear(linked, input_uops=externs, jit=True)
-    return tensor
-  return copy
+
+class VisionHeads:
+  """Small float32 heads behind Springbok's features (3 ms on CPU, overlapped with the 22 ms GPU policy)."""
+  def __init__(self, arrays: dict[str, np.ndarray], scale: float, zero: int):
+    self.w = {k.removeprefix('heads.'): np.array(v) for k, v in arrays.items() if k.startswith('heads.')}
+    self.scale, self.zero = np.float32(scale), np.float32(zero)
+
+  def _mlp(self, name: str, x: np.ndarray) -> np.ndarray:
+    w = self.w
+    y = x - x.mean()
+    y = y / np.sqrt(np.square(y).mean() + 1e-5) * w[f'{name}.norm.weight'] + w[f'{name}.norm.bias']
+    z = w[f'{name}.c_fc.weight'] @ y
+    return x + w[f'{name}.c_proj.weight'] @ (.5 * z * (1 + np.tanh(np.float32(.7978845608) * (z + np.float32(.044715) * z * z * z))))
+
+  def __call__(self, raw: np.ndarray) -> dict[str, np.ndarray]:
+    x = self._mlp('mlp2', self._mlp('mlp1', (raw.mean(0, dtype=np.float32) - self.zero) * self.scale))
+    p = self._mlp('pose_mlp', x)
+    return {n: ((self.w['pose.weight'] @ p + self.w['pose.bias']) * self.w['pose.scale'] if n == 'pose'
+                else self.w[f'{n}.weight'] @ x + self.w[f'{n}.bias'])[None] for n in VISION_HEADS}
 
 
 class ModelState:
+  """what comes after vision: the policy on the GPU, with the history of the features inside, and the small heads on the CPU"""
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
-    jits = load_model('driving', chestnut)
-    self.model_device = jits['input_specs']['new_img'][2]
-    self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
-    self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
-    self.vision_input_names = ('img', 'big_img')
-    self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
-
-    self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
-    self.chestnut = chestnut
-
-    stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
-    self.frame_copy_size = stride * (y_height + uv_height)
-    self.pack_inputs()
-    self.run_warp = load_model(f'driving_warp_{cam_w}x{cam_h}', chestnut)['run']
-    self.run_model = jits['run']
-    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
-    self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
+  def __init__(self, vision: Vision):
+    arrays, metadata = load_arrays('springbok_policy_gpu')
+    self.policy = Policy(arrays, metadata, vision.scale, vision.zero)
+    self.heads = VisionHeads(arrays, vision.scale, vision.zero)
     self.parser = Parser()
+    self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
+    self.last_frame = 0
+    self.run_time = 0.022  # s, running mean
+    for i in range(3):
+      self.policy.submit(np.full((32, 512), vision.zero, dtype=np.uint16), self.prev_desire, np.zeros(2), np.zeros(2), i)
+      self.policy.wait(POLICY_TIMEOUT_MS)
+    self.policy.reset()
 
-  def pack_inputs(self) -> None:
-    # Pack host inputs into one upload to reduce USB transfer overhead for the eGPU.
-    self.input_queues = {name: Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
-                         for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
-    shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
-                                   if name not in self.state_pairs and name != 'new_img'}
-    npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
-    self.input_host = Tensor(self.packed_input, device='NPY')
-    self.input_device = self.input_host.to(self.model_device)
-    self.copy_inputs = compile_copy(self.input_device)
-    self.copy_inputs()
-    if not self.chestnut:  # write straight to the GPU's memory
-      self.packed_input = np.frombuffer(self.input_device._buffer().as_memoryview(allow_zero_copy=True), dtype=np.uint8)
-    self.npy = {}
-    offset = 0
-    for name, shape in shapes.items():
-      self.npy[name] = np.ndarray(shape, dtype=np.float32, buffer=self.packed_input, offset=offset)
-      self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.float32, offset)
-      offset += round_up(self.npy[name].nbytes, 128)
-    self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
-    self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
-                        'M_inv': self.input_queues.pop('tfm')}
-
-  def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
-    return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
-
-  def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
-          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
-    for i, key in enumerate(self.vision_input_names):
-      np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
-      self.npy['tfm'][i] = transforms[key]
+  def run(self, frame: int, vision_result: VisionResult, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    started = time.monotonic()
+    if frame <= self.last_frame or (frame - self.last_frame) % FRAME_STEP:  # another clock or the other half of the frames
+      self.policy.reset()
+    self.last_frame = frame
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
-    self.npy['desire'][:] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
+    desire = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
     self.prev_desire[:] = inputs['desire_pulse']
-    self.npy['traffic_convention'][:] = inputs['traffic_convention']
-    self.npy['action_t'][:] = inputs['action_t']
+    self.policy.submit(vision_result.raw, desire, inputs['traffic_convention'], inputs['action_t'], frame=frame // FRAME_STEP)
 
-    if self.chestnut:
-      self.copy_inputs()
-    self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-    self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
-      raise RuntimeError(f"chestnut failed with {err}")
-    if after_enqueue is not None:
-      after_enqueue()
-    model_output = self.copy_outputs().numpy()[0]
-    if self.chestnut and not np.all(np.isfinite(model_output)):
-      raise RuntimeError("model output not finite")
-    for name, next_name in self.state_pairs.items():
-      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
-    outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
-
-    if SEND_RAW_PRED:
-      outputs_dict['raw_pred'] = model_output.copy()
+    # the GPU works meanwhile
+    raw_vision = self.heads(vision_result.raw)
+    policy = {k: v[np.newaxis] for k, v in self.policy.wait(POLICY_TIMEOUT_MS).items()}
+    self.run_time += .1 * (min(time.monotonic() - started, .1) - self.run_time)
+    raw_pred = np.concatenate([*raw_vision.values(), *policy.values()], axis=1) if SEND_RAW_PRED else None
+    outputs_dict = self.parser.parse_outputs(raw_vision | policy)
+    if raw_pred is not None:
+      outputs_dict['raw_pred'] = raw_pred
     return outputs_dict
-
-  def warmup(self) -> None:
-    dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
-    eye = np.eye(3, dtype=np.float32)
-    dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
-    self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
-    self.packed_input[:] = 0
-    for key in self.state_pairs:
-      # assign(0) would compile a kernel
-      buf = self.input_queues[key]._buffer()
-      buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
-    self.prev_desire[:] = 0
 
 
 def main(demo=False):
   cloudlog.warning("modeld init")
 
-  # a cable is a chestnut on its way, unless a USB host is on it
-  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
-  if CHESTNUT:
-    from tinygrad.runtime.ops_amd import AMDDevice
-    AMDDevice.wait_timeout_ms = 3000
+  vision = Vision()
+  vision.start()
+  atexit.register(vision.stop)
+
   params = Params()
-  params.put_bool("ChestnutLoading", CHESTNUT)
+  params.put_bool("ChestnutLoading", False)
   params.remove("ChestnutActive")
 
   gc.disable()
+
+  st = time.monotonic()
+  cloudlog.warning("loading model")
+  model = ModelState(vision)
 
   # visionipc clients
   while True:
@@ -285,63 +210,10 @@ def main(demo=False):
   if use_extra_client:
     cloudlog.warning(f"connected extra cam with buffer size: {vipc_client_extra.buffer_len} ({vipc_client_extra.width} x {vipc_client_extra.height})")
 
-  st = time.monotonic()
-  cloudlog.warning("loading model")
-  model = None
-  if CHESTNUT:
-    big_model = None
-    def load_big():
-      nonlocal big_model
-      try:
-        wait_for_chestnut()
-        m = ModelState(cam_w, cam_h, True)
-        m.warmup()
-        big_model = m
-      except Exception:
-        cloudlog.exception("big model load failed")
-    loader = threading.Thread(target=load_big, daemon=True)
-    loader.start()
-    loader.join(BIG_MODEL_TIMEOUT)
-    model = big_model
-    if model is None and not params.get_bool("ChestnutRetry"):
-      # a crank can cut the chestnut power during the load, retry once with an onroad cycle
-      cloudlog.error("big model load failed, cycling onroad to retry")
-      params.put_bool("ChestnutRetry", True)
-      params.put_bool("OnroadCycleRequested", True)
-    else:
-      params.put_bool("ChestnutActive", model is not None)
-
-  small_model = ModelState(cam_w, cam_h, False) if model is None or CHESTNUT else None
-  if model is None:
-    model = small_model
-  assert model is not None
-  params.put_bool("ChestnutLoading", False)
+  with gpu_priority(WARP_PRIORITY):
+    warp = Warp(cam_w, cam_h)
+  vision.wait_ready()
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
-
-  config_realtime_process(7, 54)
-
-  # messaging
-  pub_socks = ["modelV2", "drivingModelData", "cameraOdometry"] + (["chestnutGpuState"] if CHESTNUT else [])
-  pm = PubMaster(pub_socks)
-  sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
-
-  publish_state = PublishState()
-  params = Params()
-  chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
-
-  # setup filter to track dropped frames
-  frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
-  frame_id = 0
-  last_vipc_frame_id = 0
-  run_count = 0
-
-  model_transform_main = np.zeros((3, 3), dtype=np.float32)
-  model_transform_extra = np.zeros((3, 3), dtype=np.float32)
-  extrinsics_calibration_seen = False
-  buf_main, buf_extra = None, None
-  meta_main = FrameMeta()
-  meta_extra = FrameMeta()
 
   if demo:
     CP = get_demo_car_params()
@@ -349,12 +221,25 @@ def main(demo=False):
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
 
-  # TODO this needs more thought, use .2s extra for now to estimate other delays
-  # TODO Move smooth seconds to action function
-  long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
-  prev_action = log.ModelDataV2.Action()
+  def policy_loop():
+    try:
+      run_policy(vision, model, CP)
+    except Exception:
+      cloudlog.exception("policy thread failed, exiting modeld")
+      os._exit(1)
+  threading.Thread(target=policy_loop, daemon=True).start()
+  config_realtime_process(7, 55)  # all modeld threads share Core 7; main + DSP preempt policy's CPU heads so the 80 ms DSP starts immediately
 
-  DH = DesireHelper()
+  sm = SubMaster(["deviceState", "narrowRoadCameraState", "extrinsicsCalibration"])
+  images = ImageHistory()
+  last_frame_id: int | None = None
+
+  model_transform_main = np.zeros((3, 3), dtype=np.float32)
+  model_transform_extra = np.zeros((3, 3), dtype=np.float32)
+  extrinsics_calibration_seen = False
+  buf_main, buf_extra = None, None
+  meta_main = FrameMeta()
+  meta_extra = FrameMeta()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -390,11 +275,6 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    desire = DH.desire
-    is_rhd = sm["driverMonitoringState"].isRHD
-    frame_id = sm["narrowRoadCameraState"].frameId
-    v_ego = max(sm["carState"].vEgo, 0.)
-    lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
@@ -405,6 +285,47 @@ def main(demo=False):
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
       extrinsics_calibration_seen = True
 
+    # the model's two images are 4 frames apart: always the even or always the odd frames
+    if next_frame(last_frame_id, meta_main.frame_id) != meta_main.frame_id:
+      continue
+    last_frame_id = meta_main.frame_id
+
+    warped = warp.run([np.frombuffer(buf.data, dtype=np.uint8) for buf in (buf_main, buf_extra)], [model_transform_main, model_transform_extra])
+    vision.put(images.update(meta_main.frame_id, warped), (meta_main, meta_extra, extrinsics_calibration_seen))
+
+
+def run_policy(vision: Vision, model: ModelState, CP: car.CarParams) -> None:
+  config_realtime_process(7, 54)
+
+  # messaging
+  pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
+  sm = SubMaster(["carState", "narrowRoadCameraState", "driverMonitoringState", "carControl", "controlsState", "lateralDelay"])
+
+  publish_state = PublishState()
+
+  # setup filter to track dropped frames
+  frame_dropped_filter = FirstOrderFilter(0., 10., FRAME_STEP / ModelConstants.MODEL_RUN_FREQ)
+  last_vipc_frame_id = 0
+  run_count = 0
+
+  # TODO this needs more thought, use .2s extra for now to estimate other delays
+  # TODO Move smooth seconds to action function
+  long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
+  prev_action = log.ModelDataV2.Action()
+
+  DH = DesireHelper()
+
+  while True:
+    vision_result = vision.get(.1)
+    if vision_result is None:
+      continue
+    meta_main, meta_extra, extrinsics_calibration_seen = vision_result.tag
+
+    sm.update(0)
+    desire = DH.desire
+    is_rhd = sm["driverMonitoringState"].isRHD
+    lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
 
@@ -413,7 +334,8 @@ def main(demo=False):
       vec_desire[desire] = 1
 
     # tracked dropped frames
-    vipc_dropped_frames = max(0, meta_main.frame_id - last_vipc_frame_id - 1)
+    vipc_dropped_frames = max(0, (meta_main.frame_id - last_vipc_frame_id) // FRAME_STEP - 1)
+    last_vipc_frame_id = meta_main.frame_id
     frames_dropped = frame_dropped_filter.update(min(vipc_dropped_frames, 10))
     if run_count < 10: # let frame drops warm up
       frame_dropped_filter.x = 0.
@@ -422,9 +344,8 @@ def main(demo=False):
 
     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
 
-    bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
-    transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
-    frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
+    # how old the image will be when the first message leaves
+    frame_delay = time.monotonic() + model.run_time - meta_main.timestamp_eof * 1e-9
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
     lat_action_t = lat_delay + frame_delay + action_delay
     long_action_t = long_delay + frame_delay + action_delay
@@ -435,29 +356,33 @@ def main(demo=False):
     }
 
     mt1 = time.perf_counter()
-    try:
-      send_chestnut = (chestnut_state is not None and
-                       run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
-      model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
-    except Exception:
-      if not model.chestnut:
-        raise
-      # fallback to small model
-      cloudlog.exception("big model failed, fall back to small")
-      params.put_bool("ChestnutActive", False)
-      model = small_model
-      assert model is not None
-      if chestnut_state is not None:
-        chestnut_state.big = False
-      run_count = 0
-      model_output = None
+    result = model.run(meta_main.frame_id, vision_result, inputs)
     mt2 = time.perf_counter()
-    model_execution_time = mt2 - mt1
+    model_execution_time = vision_result.dsp_time + mt2 - mt1
+    if run_count % 100 == 0:  # the DSP must stay below 100 ms
+      cloudlog.event("modeld_times", dsp=vision_result.dsp_time, policy=mt2 - mt1)
 
-    if model_output is not None:
+    posenet_send = messaging.new_message('cameraOdometry')
+    fill_pose_msg(posenet_send, result, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
+    pm.send('cameraOdometry', posenet_send)
+
+    # a result is used for 100 ms: a second message 50 ms after the first
+    first_sent = time.monotonic()
+    for first in (True, False):
+      if not first:
+        time.sleep(max(0., first_sent + DT_MDL - time.monotonic()))
+      now = time.monotonic()
+      age = now - meta_main.timestamp_eof * 1e-9
+      if not 0. <= age <= MAX_AGE:
+        cloudlog.error(f"model result of frame {meta_main.frame_id} is {age:.3f} s old, not sent")
+        break
+      sm.update(0)
+      v_ego = max(sm["carState"].vEgo, 0.)
+      frame_id = sm["narrowRoadCameraState"].frameId
+      model_output = message(result, age, v_ego, lat_action_t, 0. if first else now - first_sent)
+
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
-      posenet_send = messaging.new_message('cameraOdometry')
 
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
@@ -465,8 +390,8 @@ def main(demo=False):
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
-                     frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
-      modelv2_send.modelV2.big = model.chestnut
+                     frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen, new_result=first)
+      modelv2_send.modelV2.big = True
 
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
@@ -477,11 +402,8 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
-      fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
-      pm.send('cameraOdometry', posenet_send)
-    last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":
   try:

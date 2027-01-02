@@ -12,6 +12,7 @@ import numpy as np
 from typing import NoReturn
 
 from openpilot.cereal import log
+from openpilot.cereal.services import SERVICE_LIST
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.common.hardware import HARDWARE
@@ -27,9 +28,11 @@ MAX_YAW_RATE_FILTER = np.radians(2)  # per second
 
 MAX_HEIGHT_STD = np.exp(-3.5)
 
-# This is at model frequency, blocks needed for efficiency
-SMOOTH_CYCLES = 10
-BLOCK_SIZE = 100
+# This is at the frequency of cameraOdometry, blocks needed for efficiency
+ODOMETRY_FREQ = SERVICE_LIST['cameraOdometry'].frequency
+SMOOTH_CYCLES = round(0.5 * ODOMETRY_FREQ)
+BLOCK_SIZE = round(5. * ODOMETRY_FREQ)
+CYCLES_PER_MSG = ODOMETRY_FREQ / SERVICE_LIST['extrinsicsCalibration'].frequency  # 2.5: every 2nd and 3rd in turn
 INPUTS_NEEDED = 5   # Minimum blocks needed for valid calibration
 INPUTS_WANTED = 50   # We want a little bit more than we need for stability
 MAX_ALLOWED_YAW_SPREAD = np.radians(2)
@@ -284,7 +287,7 @@ def main() -> NoReturn:
   calibrator.not_car = CP.notCar
 
   while 1:
-    timeout = 0 if sm.frame == -1 else 100
+    timeout = 0 if sm.frame == -1 else 200  # two periods of cameraOdometry
     sm.update(timeout)
 
     if sm.updated['cameraOdometry']:
@@ -300,7 +303,7 @@ def main() -> NoReturn:
         print('got new rpy', new_rpy)
 
     # 4Hz driven by cameraOdometry
-    if sm.frame % 5 == 0:
+    if sm.frame // CYCLES_PER_MSG != (sm.frame - 1) // CYCLES_PER_MSG:
       calibrator.send_data(pm, sm.all_checks())
 
 
