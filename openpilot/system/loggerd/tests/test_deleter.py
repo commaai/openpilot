@@ -79,3 +79,15 @@ class TestDeleter(UploaderTestCase):
 
     assert deleter.deleter_step() == (True, None)
     assert f_path.exists(), "File deleted when locked"
+
+  def test_delete_order_with_locked_oldest_segment(self):
+    segment_10 = self.make_file_with_data(self.seg_format.format(10), self.f_type)
+    locked_segment = self.make_file_with_data(self.seg_format.format(0), self.f_type, lock=True)
+    segment_2 = self.make_file_with_data(self.seg_format.format(2), self.f_type)
+
+    for segment in (segment_2, segment_10):
+      result = deleter.deleter_step()
+      assert result == (True, str(segment.parent)), f"Expected deletion of {segment.parent}, got {result}"
+      assert not segment.exists(), f"File not deleted: {segment}"
+      assert locked_segment.exists(), "File deleted when locked"
+    assert deleter.deleter_step() == (True, None)
