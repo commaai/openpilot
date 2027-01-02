@@ -11,13 +11,13 @@ from openpilot.tools.sim.lib.common import W, H
 def rgb_to_nv12(rgb):
   """Convert RGB image to NV12 (YUV420) format using BT.601 coefficients."""
   h, w = rgb.shape[:2]
-  r = rgb[:, :, 0].astype(np.int32)
-  g = rgb[:, :, 1].astype(np.int32)
-  b = rgb[:, :, 2].astype(np.int32)
+  # uint16 is enough, every result below ends up between 0 and 65535
+  r = rgb[:, :, 0].astype(np.uint16)
+  g = rgb[:, :, 1].astype(np.uint16)
+  b = rgb[:, :, 2].astype(np.uint16)
 
   # Y plane - BT.601 coefficients (matches original OpenCL kernel)
-  y = (((b * 13 + g * 65 + r * 33) + 64) >> 7) + 16
-  y = np.clip(y, 0, 255).astype(np.uint8)
+  y = ((((b * 13 + g * 65 + r * 33) + 64) >> 7) + 16).astype(np.uint8)
 
   # Subsample RGB for UV (2x2 box filter)
   r_sub = (r[0::2, 0::2] + r[0::2, 1::2] + r[1::2, 0::2] + r[1::2, 1::2] + 2) >> 2
@@ -25,8 +25,8 @@ def rgb_to_nv12(rgb):
   b_sub = (b[0::2, 0::2] + b[0::2, 1::2] + b[1::2, 0::2] + b[1::2, 1::2] + 2) >> 2
 
   # Interleave U and V planes for NV12 format
-  u = np.clip((b_sub * 56 - g_sub * 37 - r_sub * 19 + 0x8080) >> 8, 0, 255).astype(np.uint8)
-  v = np.clip((r_sub * 56 - g_sub * 47 - b_sub * 9 + 0x8080) >> 8, 0, 255).astype(np.uint8)
+  u = ((b_sub * 56 - g_sub * 37 - r_sub * 19 + 0x8080) >> 8).astype(np.uint8)
+  v = ((r_sub * 56 - g_sub * 47 - b_sub * 9 + 0x8080) >> 8).astype(np.uint8)
   uv = np.stack((u, v), axis=-1).reshape(h // 2, w)
 
   # Copy the visible image into the aligned NV12 buffer
