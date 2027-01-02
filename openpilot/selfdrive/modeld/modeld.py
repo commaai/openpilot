@@ -306,6 +306,7 @@ def run_policy(vision: Vision, model: ModelState, CP: car.CarParams) -> None:
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., FRAME_STEP / ModelConstants.MODEL_RUN_FREQ)
   last_vipc_frame_id = 0
+  prev_long: float | None = None
   run_count = 0
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
@@ -334,6 +335,7 @@ def run_policy(vision: Vision, model: ModelState, CP: car.CarParams) -> None:
       vec_desire[desire] = 1
 
     # tracked dropped frames
+    contiguous = meta_main.frame_id - last_vipc_frame_id == FRAME_STEP
     vipc_dropped_frames = max(0, (meta_main.frame_id - last_vipc_frame_id) // FRAME_STEP - 1)
     last_vipc_frame_id = meta_main.frame_id
     frames_dropped = frame_dropped_filter.update(min(vipc_dropped_frames, 10))
@@ -358,6 +360,8 @@ def run_policy(vision: Vision, model: ModelState, CP: car.CarParams) -> None:
     mt1 = time.perf_counter()
     result = model.run(meta_main.frame_id, vision_result, inputs)
     mt2 = time.perf_counter()
+    msg_prev_long = prev_long if contiguous else None
+    prev_long = float(result['action'][0, 1])
     model_execution_time = vision_result.dsp_time + mt2 - mt1
     if run_count % 100 == 0:  # the DSP must stay below 100 ms
       cloudlog.event("modeld_times", dsp=vision_result.dsp_time, policy=mt2 - mt1)
@@ -379,7 +383,7 @@ def run_policy(vision: Vision, model: ModelState, CP: car.CarParams) -> None:
       sm.update(0)
       v_ego = max(sm["carState"].vEgo, 0.)
       frame_id = sm["narrowRoadCameraState"].frameId
-      model_output = message(result, age, v_ego, lat_action_t, 0. if first else now - first_sent)
+      model_output = message(result, age, v_ego, lat_action_t, 0. if first else now - first_sent, msg_prev_long)
 
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')

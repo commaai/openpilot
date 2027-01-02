@@ -5,7 +5,6 @@ Every result makes two modelV2 messages, 50 ms apart. message() is the only plac
 import numpy as np
 
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.controls.lib.drive_helpers import get_curvature_from_plan
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 
 T_IDXS = np.array(ModelConstants.T_IDXS)
@@ -93,20 +92,16 @@ def move(outputs: dict[str, np.ndarray], s: float, v_ego: float) -> dict[str, np
   return out
 
 
-def lateral_accel_from_plan(plan: np.ndarray, action_t: float, v_ego: float) -> float:
-  """what the action head's first value means (lateral acceleration at action_t), from the plan"""
-  curv = get_curvature_from_plan(plan[:, Plan.T_FROM_CURRENT_EULER][:, 2], plan[:, Plan.ORIENTATION_RATE][:, 2], ModelConstants.T_IDXS, v_ego, action_t)
-  return float(curv) * max(2.5, v_ego)**2
-
-
-def message(outputs: dict[str, np.ndarray], age: float, v_ego: float, lat_action_t: float, later: float) -> dict[str, np.ndarray]:
+def message(outputs: dict[str, np.ndarray], age: float, v_ego: float, lat_action_t: float,
+            later: float = 0., prev_long: float | None = None) -> dict[str, np.ndarray]:
   """The outputs for one message. age: of the image when the message is sent; later: seconds since the first message of this result (0: this is the first);
-  lat_action_t: the lateral action_t the model was asked for. The action itself is for the time of the first message, its acceleration stays:
-  neither the action head nor the plan knows how it changes within 50 ms."""
+  lat_action_t: the lateral action_t the model was asked for; prev_long: raw longitudinal action of the previous 10 Hz run if contiguous."""
   out = move(outputs, age - STOCK_AGE, v_ego)
   if later > 0. and v_ego >= MIN_SPEED:
-    plan = outputs['plan'][0]
+    or_z = outputs['plan'][0][:, Plan.ORIENTATION_RATE][:, 2]
     action = outputs['action'].copy()
-    action[0, 0] += lateral_accel_from_plan(plan, lat_action_t + later, v_ego) - lateral_accel_from_plan(plan, lat_action_t, v_ego)
+    action[0, 0] += (np.interp(lat_action_t + later, T_IDXS, or_z) - np.interp(lat_action_t, T_IDXS, or_z)) * v_ego
+    if prev_long is not None:
+      action[0, 1] += .25 * (action[0, 1] - prev_long)
     out = out | {'action': action}
   return out
